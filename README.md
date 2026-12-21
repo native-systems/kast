@@ -144,7 +144,7 @@ up on missed messages 4.5–8.3 s after returning to the screen (four sessions).
   interception.
 - **Only the latest 127 messages per side are kept in the DHT.** A peer that
   stays offline while more than 127 messages are sent to it loses the oldest.
-  Missed messages are fetched one at a time, at roughly half a second each.
+  Missed messages are fetched sixteen at a time.
 - **No push notifications.** In the default on-demand mode nothing is received,
   and nothing is notified, until the app is opened. Staying connected in the
   background keeps the node and the CPU awake, which costs battery and data.

@@ -54,6 +54,8 @@ fn max_value(slots: u16) -> usize {
     (1_048_576 / (2 * slots as usize)).min(32_768) - VALUE_OVERHEAD
 }
 const POLL_INTERVAL: Duration = Duration::from_secs(20);
+/// How many missed messages to fetch from the DHT at the same time.
+const FETCH_BATCH: usize = 16;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -631,24 +633,45 @@ impl Chat {
         }
 
         let oldest = header.next.saturating_sub(slots as u64 - 1).max(1);
-        for seq in oldest.max(self.contact.seen.floor + 1)..header.next {
-            if self.contact.seen.contains(seq) {
-                continue;
+        let wanted: Vec<u64> = (oldest.max(self.contact.seen.floor + 1)..header.next)
+            .filter(|seq| !self.contact.seen.contains(*seq))
+            .collect();
+        // Fetch a batch at a time in parallel, but deliver in order
+        for batch in wanted.chunks(FETCH_BATCH) {
+            let fetches: Vec<_> = batch
+                .iter()
+                .map(|&seq| {
+                    let (rc, key) = (rc.clone(), key.clone());
+                    tokio::spawn(async move {
+                        retry("read message", || async {
+                            rc.get_dht_value(key.clone(), slot(peer, seq, slots), true).await
+                        })
+                        .await
+                    })
+                })
+                .collect();
+            let mut values = Vec::new();
+            for fetch in fetches {
+                values.push(fetch.await?);
             }
-            let value = retry("read message", || async {
-                rc.get_dht_value(key.clone(), slot(peer, seq, slots), true).await
-            })
-            .await?;
-            let Some(value) = value else { continue };
-            let opened = serde_json::from_slice::<Envelope>(value.data())
-                .map_err(Into::into)
-                .and_then(|env| unseal(&self.node.api, &self.contact, &env));
-            match opened {
-                Ok(msg) if msg.seq == seq => self.deliver(&msg, "dht")?,
-                // The slot holds an older or newer message; a later sync will retry
-                Ok(_) => {}
-                Err(e) => status(format!("unreadable message #{seq}: {e}")),
+            for (&seq, value) in batch.iter().zip(values) {
+                self.take_stored(seq, value?)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Open one message read from the peer's side of the record and deliver it.
+    fn take_stored(&mut self, seq: u64, value: Option<ValueData>) -> AnyResult<()> {
+        let Some(value) = value else { return Ok(()) };
+        let opened = serde_json::from_slice::<Envelope>(value.data())
+            .map_err(Into::into)
+            .and_then(|env| unseal(&self.node.api, &self.contact, &env));
+        match opened {
+            Ok(msg) if msg.seq == seq => self.deliver(&msg, "dht")?,
+            // The slot holds an older or newer message; a later sync will retry
+            Ok(_) => {}
+            Err(e) => status(format!("unreadable message #{seq}: {e}")),
         }
         Ok(())
     }

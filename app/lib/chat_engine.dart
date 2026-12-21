@@ -45,6 +45,9 @@ const maxTextBytes = 4096;
 /// Bytes Veilid adds to a value when it encrypts it for the record
 const _valueOverhead = 64;
 const _pollInterval = Duration(seconds: 20);
+
+/// How many missed messages to fetch from the DHT at the same time
+const _fetchBatch = 16;
 final _domain = utf8.encode('kast1');
 const _native = MethodChannel('kast/native');
 
@@ -985,25 +988,41 @@ class ChatEngine extends ChangeNotifier {
     var first = next - c.ring;
     if (first < 1) first = 1;
     if (first < c.seenFloor + 1) first = c.seenFloor + 1;
-    for (var seq = first; seq < next; seq++) {
-      if (c.seen(seq)) continue;
-      final v = await _retry(
-        'read message',
-        () => _rc.getDHTValue(c.key, c.slot(c.peerSide, seq), forceRefresh: true),
+    final wanted = [
+      for (var seq = first; seq < next; seq++)
+        if (!c.seen(seq)) seq,
+    ];
+    // Fetch a batch at a time in parallel, but deliver in order
+    for (var i = 0; i < wanted.length; i += _fetchBatch) {
+      final batch = wanted.sublist(i, min(i + _fetchBatch, wanted.length));
+      final values = await Future.wait(
+        batch.map(
+          (seq) => _retry(
+            'read message',
+            () => _rc.getDHTValue(c.key, c.slot(c.peerSide, seq), forceRefresh: true),
+          ),
+        ),
       );
-      if (v == null) continue;
-      try {
-        final msg = await _unseal(
-          c,
-          jsonDecode(utf8.decode(v.data)) as Map<String, dynamic>,
-        );
-        // Otherwise the slot holds another message; a later sync will retry
-        if (msg['seq'] == seq) {
-          await _deliver(c, msg, 'dht');
-        }
-      } on Object catch (e) {
-        _log('${c.name}: unreadable message #$seq: $e');
+      for (var j = 0; j < batch.length; j++) {
+        await _takeStored(c, batch[j], values[j]);
       }
+    }
+  }
+
+  /// Open one message read from the peer's side of the record and deliver it.
+  Future<void> _takeStored(Conversation c, int seq, ValueData? v) async {
+    if (v == null) return;
+    try {
+      final msg = await _unseal(
+        c,
+        jsonDecode(utf8.decode(v.data)) as Map<String, dynamic>,
+      );
+      // Otherwise the slot holds another message; a later sync will retry
+      if (msg['seq'] == seq) {
+        await _deliver(c, msg, 'dht');
+      }
+    } on Object catch (e) {
+      _log('${c.name}: unreadable message #$seq: $e');
     }
   }
 
