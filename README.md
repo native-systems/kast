@@ -51,7 +51,7 @@ Requires a Rust toolchain.
 
 ```
 cargo build
-./target/debug/kast -p alice invite bob        # prints an invite code
+./target/debug/kast -p alice invite bob        # prints an invite code and its QR code
 ./target/debug/kast -p bob accept alice <code>
 ./target/debug/kast -p alice chat bob          # type lines to send; ctrl-c to quit
 ./target/debug/kast -p bob send alice "hello"  # send one message and exit
@@ -76,7 +76,10 @@ adb install -r build/app/outputs/flutter-apk/app-release.apk
 The first build compiles Veilid for Android and takes roughly 25 minutes; later
 builds take a few minutes.
 
-The app shows a contact list with **Invite** and **Accept invite**.
+The app shows a contact list with **Invite** and **Accept invite**. An invite
+is shown as a QR code and as text; accepting one can scan a QR code with the
+camera (from another phone or from the Linux client's terminal) or take pasted
+text.
 
 By default the app is connected only while it is on screen. It leaves the
 network when it goes to the background, and rejoins and fetches missed messages

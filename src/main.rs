@@ -248,6 +248,20 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Print an invite as a QR code for the phone app to scan. Drawn for a dark
+/// terminal: filled blocks are the code's light modules.
+fn print_qr(code: &str) {
+    use qrcode::render::unicode::Dense1x2;
+    if let Ok(qr) = qrcode::QrCode::new(code.as_bytes()) {
+        let image = qr
+            .render::<Dense1x2>()
+            .dark_color(Dense1x2::Light)
+            .light_color(Dense1x2::Dark)
+            .build();
+        eprintln!("{image}");
+    }
+}
+
 fn status(msg: impl AsRef<str>) {
     eprintln!("[kast] {}", msg.as_ref());
 }
@@ -797,7 +811,10 @@ async fn run() -> AnyResult<()> {
     let mut node = Node::start(&cli).await?;
     let result = match &cli.command {
         Command::Invite { name } => {
-            let r = node.invite(name).await.map(|code| println!("{code}"));
+            let r = node.invite(name).await.map(|code| {
+                print_qr(&code);
+                println!("{code}");
+            });
             node.shutdown().await;
             r
         }

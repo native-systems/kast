@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 import 'chat_engine.dart';
 
@@ -282,8 +284,21 @@ Future<void> showInviteCode(BuildContext context, String name, String code) =>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                'Send this code to them privately. Anyone who has it can read '
-                'and join this conversation.',
+                'Let them scan this, or send them the code privately. Anyone '
+                'who has it can join this conversation.',
+              ),
+              const SizedBox(height: 12),
+              Center(
+                // White behind the code in both themes, so cameras can read it
+                child: SizedBox(
+                  width: 240,
+                  height: 240,
+                  child: QrImageView(
+                    data: code,
+                    backgroundColor: Colors.white,
+                    semanticsLabel: 'Invite QR code',
+                  ),
+                ),
               ),
               const SizedBox(height: 12),
               SelectableText(
@@ -347,6 +362,19 @@ class _AcceptDialogState extends State<_AcceptDialog> {
             enableSuggestions: false,
             decoration: const InputDecoration(labelText: 'Invite code'),
           ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            icon: const Icon(Icons.qr_code_scanner),
+            label: const Text('Scan QR code'),
+            onPressed: () async {
+              final code = await Navigator.of(context).push(
+                MaterialPageRoute<String>(builder: (_) => const ScanPage()),
+              );
+              if (code != null) {
+                _code.text = code;
+              }
+            },
+          ),
         ],
       ),
     ),
@@ -360,6 +388,45 @@ class _AcceptDialogState extends State<_AcceptDialog> {
         child: const Text('Join'),
       ),
     ],
+  );
+}
+
+/// Full-screen camera view that returns the first QR code it reads.
+class ScanPage extends StatefulWidget {
+  const ScanPage({super.key});
+
+  @override
+  State<ScanPage> createState() => _ScanPageState();
+}
+
+class _ScanPageState extends State<ScanPage> {
+  bool _done = false;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Scan invite')),
+    body: MobileScanner(
+      onDetect: (capture) {
+        final value = capture.barcodes
+            .map((b) => b.rawValue)
+            .whereType<String>()
+            .firstOrNull;
+        if (value != null && !_done) {
+          _done = true;
+          Navigator.of(context).pop(value);
+        }
+      },
+      errorBuilder: (context, error) => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Text(
+            'The camera is not available. Allow camera access for kast in '
+            'the phone\'s settings, or paste the code instead.',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      ),
+    ),
   );
 }
 
