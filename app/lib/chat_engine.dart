@@ -192,6 +192,14 @@ class ChatEngine extends ChangeNotifier {
   /// Whether the app is on screen; when it is not, new messages are notified
   bool inForeground = true;
 
+  /// Whether to stay connected while the app is in the background. Off by
+  /// default: a connected node moves hundreds of megabytes per hour.
+  bool backgroundReceive = false;
+
+  /// Whether the node is detached because the app is in the background
+  bool _suspended = false;
+  Timer? _routeRetry;
+
   late File _profileFile;
   late VeilidRoutingContext _rc;
   late VeilidCryptoSystem _cs;
@@ -229,14 +237,18 @@ class ChatEngine extends ChangeNotifier {
     _log(s);
   }
 
-  Future<T> _retry<T>(String what, Future<T> Function() f) async {
+  Future<T> _retry<T>(
+    String what,
+    Future<T> Function() f, {
+    int attempts = 60,
+  }) async {
     for (var attempt = 0; ; attempt++) {
       try {
         return await f();
       } on VeilidAPIExceptionTryAgain {
-        if (attempt >= 60) rethrow;
+        if (attempt >= attempts) rethrow;
       } on VeilidAPIExceptionTimeout {
-        if (attempt >= 60) rethrow;
+        if (attempt >= attempts) rethrow;
       }
       if (attempt == 0) {
         _log('$what: network not ready, retrying');
@@ -254,6 +266,7 @@ class ChatEngine extends ChangeNotifier {
       return;
     }
     final j = jsonDecode(await _profileFile.readAsString()) as Map<String, dynamic>;
+    backgroundReceive = (j['background_receive'] as bool?) ?? false;
     conversations.addAll(
       ((j['contacts'] as List?) ?? []).map(
         (c) => Conversation.fromJson(c as Map<String, dynamic>),
@@ -264,7 +277,10 @@ class ChatEngine extends ChangeNotifier {
   Future<void> _saveProfile() async {
     final tmp = File('${_profileFile.path}.tmp');
     await tmp.writeAsString(
-      jsonEncode({'contacts': conversations.map((c) => c.toJson()).toList()}),
+      jsonEncode({
+        'background_receive': backgroundReceive,
+        'contacts': conversations.map((c) => c.toJson()).toList(),
+      }),
     );
     await tmp.rename(_profileFile.path);
   }
@@ -318,10 +334,8 @@ class ChatEngine extends ChangeNotifier {
       );
       _rc = await Veilid.instance.routingContext();
       _cs = await Veilid.instance.getCryptoSystem(cryptoKindVLD0);
-      try {
-        await _native.invokeMethod<void>('startService');
-      } on Object catch (e) {
-        _log('background service not started: $e');
+      if (backgroundReceive) {
+        await _setService(running: true);
       }
       unawaited(_logNodeInfo());
 
@@ -419,6 +433,96 @@ class ChatEngine extends ChangeNotifier {
     ].join(' ');
   }
 
+  // ------------------------------------------------------------- lifecycle
+
+  Future<void> _setService({required bool running}) async {
+    try {
+      await _native.invokeMethod<void>(running ? 'startService' : 'stopService');
+    } on Object catch (e) {
+      _log('background service change failed: $e');
+    }
+  }
+
+  Future<void> setBackgroundReceive(bool value) async {
+    backgroundReceive = value;
+    await _saveProfile();
+    await _setService(running: value);
+    _log('stay connected in background: ${value ? 'on' : 'off'}');
+    notifyListeners();
+  }
+
+  /// Called when the app moves on or off the screen.
+  void setForeground(bool foreground) {
+    if (inForeground == foreground) {
+      return;
+    }
+    inForeground = foreground;
+    _log(foreground ? 'app on screen' : 'app left the screen');
+    if (foreground) {
+      final v = viewing;
+      if (v != null) {
+        markRead(v);
+      }
+      // Always queued: it runs after any disconnect still in progress, and
+      // does nothing if the node is connected
+      _serial('reconnect', _resume);
+    } else if (!backgroundReceive) {
+      // No grace period: Android may freeze the app within seconds
+      _serial('disconnect', _suspend);
+    }
+  }
+
+  /// Leave the network while the app is in the background.
+  Future<void> _suspend() async {
+    if (_suspended || inForeground || backgroundReceive || phase != EnginePhase.ready) {
+      return;
+    }
+    _suspended = true;
+    _pollTimer?.cancel();
+    _routeRetry?.cancel();
+    final sw = Stopwatch()..start();
+    await Veilid.instance.detach();
+    _setStatus(
+      EnginePhase.starting,
+      'Disconnected in background (${sw.elapsedMilliseconds} ms)',
+    );
+  }
+
+  /// Rejoin the network and catch up on every conversation.
+  Future<void> _resume() async {
+    if (!_suspended) {
+      return;
+    }
+    final sw = Stopwatch()..start();
+    _setStatus(EnginePhase.starting, 'Reconnecting…');
+    await Veilid.instance.attach();
+    await Veilid.instance.waitForAttachmentCondition(
+      condition: const VeilidStateAttachmentCondition(
+        optMinState: AttachmentState.attachedWeak,
+        optPublicInternetReady: true,
+      ),
+      timeout: const Duration(seconds: 180),
+    );
+    _suspended = false;
+    _log('reattached in ${sw.elapsedMilliseconds} ms');
+    // Routes and watches do not survive a detach
+    await _newRoute();
+    for (final c in conversations) {
+      if (c.open) {
+        try {
+          await _writeHeader(c);
+          await _sync(c);
+          await _rc.watchDHTValues(c.key);
+        } on Object catch (e) {
+          _log('${c.name}: could not refresh: $e');
+        }
+      }
+    }
+    _pollTimer = Timer.periodic(_pollInterval, (_) => _syncAll());
+    _setStatus(EnginePhase.ready, 'Ready');
+    _log('caught up in ${sw.elapsedMilliseconds} ms');
+  }
+
   void _syncAll() {
     for (final c in conversations) {
       if (c.open) {
@@ -427,7 +531,11 @@ class ChatEngine extends ChangeNotifier {
     }
   }
 
+  /// Create our private route. Veilid sometimes cannot build one for a while;
+  /// that must not block anything, because the DHT path works without it, so
+  /// on failure this keeps retrying in the background.
   Future<void> _newRoute() async {
+    _routeRetry?.cancel();
     final old = _ownRoute;
     _ownRoute = null;
     if (old != null) {
@@ -436,8 +544,31 @@ class ChatEngine extends ChangeNotifier {
       } on Object catch (_) {}
     }
     final sw = Stopwatch()..start();
-    _ownRoute = await _retry('create route', Veilid.instance.newPrivateRoute);
-    _log('route created in ${sw.elapsedMilliseconds} ms');
+    try {
+      _ownRoute = await _retry(
+        'create route',
+        Veilid.instance.newPrivateRoute,
+        attempts: 5,
+      );
+      _log('route created in ${sw.elapsedMilliseconds} ms');
+    } on Object catch (_) {
+      _log('no route yet; receiving through the DHT until one can be built');
+      _routeRetry = Timer(const Duration(seconds: 15), () {
+        _serial('create route', () async {
+          if (_ownRoute != null || _suspended) {
+            return;
+          }
+          await _newRoute();
+          if (_ownRoute != null) {
+            for (final c in conversations) {
+              if (c.open) {
+                await _writeHeader(c);
+              }
+            }
+          }
+        });
+      });
+    }
   }
 
   Future<void> _writeHeader(Conversation c) async {

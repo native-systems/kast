@@ -76,10 +76,14 @@ adb install -r build/app/outputs/flutter-apk/app-release.apk
 The first build compiles Veilid for Android and takes roughly 25 minutes; later
 builds take a few minutes.
 
-The app shows a contact list with **Invite** and **Accept invite**. While it is
-running it keeps a foreground service (with a permanent notification) and a
-wake lock so the Veilid node stays connected in the background, and it posts a
-notification for each message that arrives while the app is not on screen.
+The app shows a contact list with **Invite** and **Accept invite**.
+
+By default the app is connected only while it is on screen. It leaves the
+network when it goes to the background, and rejoins and fetches missed messages
+from the DHT when it returns. The switch in the app bar turns on **stay
+connected in background** instead: a foreground service (with a permanent
+notification) and a wake lock keep the Veilid node running, and each message
+that arrives while the app is not on screen posts a notification.
 
 Code shrinking is disabled for release builds, because Veilid loads its Android
 key-storage classes from native code and the shrinker would remove them.
@@ -98,22 +102,36 @@ A single run of each; indicative, not a benchmark.
 Messages not delivered over a route arrived through the DHT instead. Writing a
 message to the DHT took a median of 0.8–0.9 s, with one outlier of 20 s.
 
+Data use, from Android's per-app counters:
+
+| Mode | Data |
+|---|---|
+| Connected, offering relay, routing and DHT storage (Veilid's defaults) | about 1.2 GB per hour |
+| Connected, with those capabilities disabled (what the app does) | about 270 MB per hour idle |
+| On-demand: a 90-second session including reconnecting | 10–12 MB |
+| On-demand: in the background | 0 MB |
+
+In on-demand mode, rejoining the network took 1.1–2.5 s and the app had caught
+up on missed messages 4.5–8.3 s after returning to the screen (four sessions).
+
 ## Limits
 
 - **Invite codes are bearer secrets.** Compare safety codes to rule out
   interception.
 - **Only the latest 31 messages per side are kept in the DHT.** A peer that
   stays offline while more than 31 messages are sent to it loses the oldest.
+- **No push notifications.** In the default on-demand mode nothing is received,
+  and nothing is notified, until the app is opened. Staying connected in the
+  background keeps the node and the CPU awake, which costs battery and data.
+- **Heavy data use while connected.** A connected Veilid node is constantly
+  pinged by other nodes: roughly 7 MB per minute on screen. Staying connected in
+  the background is realistic on Wi-Fi only.
 - **Background receiving stops if the app is swiped away** from the recent-apps
   list, because the Veilid node lives in the app's screen process. Nothing is
   received after a reboot until the app is opened.
-- **No push notifications.** Receiving in the background means keeping the node
-  and the CPU awake, which costs battery and data.
-- **Heavy data use while running.** A connected Veilid node is constantly pinged
-  by other nodes. On a Pixel 10a on Wi-Fi, Android counted about 270 MB per hour
-  for the idle app, and about 1.2 GB per hour before the app stopped offering
-  relay, routing and DHT storage to other nodes (see the `capabilities` setting
-  in `app/lib/chat_engine.dart`). Treat it as Wi-Fi only.
+- **Private routes are sometimes unavailable.** Veilid occasionally fails to
+  build one for a minute or more; the app keeps retrying and uses the DHT path
+  meanwhile.
 - **One device per identity.** There is no multi-device sync, no groups, no
   attachments, and no message deletion.
 - **Linux client stores keys in plain files** under `.kast/`.

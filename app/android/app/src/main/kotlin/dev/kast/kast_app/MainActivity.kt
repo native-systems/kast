@@ -38,6 +38,10 @@ class MainActivity : FlutterActivity() {
                         startForegroundService(Intent(this, KeepAliveService::class.java))
                         result.success(null)
                     }
+                    "stopService" -> {
+                        stopService(Intent(this, KeepAliveService::class.java))
+                        result.success(null)
+                    }
                     "notify" -> {
                         val id = call.argument<Int>("id") ?: 0
                         val open = PendingIntent.getActivity(

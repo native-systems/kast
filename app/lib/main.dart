@@ -38,10 +38,12 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    engine.inForeground = state == AppLifecycleState.resumed;
-    final viewing = engine.viewing;
-    if (engine.inForeground && viewing != null) {
-      engine.markRead(viewing);
+    // Ignore `inactive`: it also covers dialogs and the notification shade
+    if (state == AppLifecycleState.resumed) {
+      engine.setForeground(true);
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      engine.setForeground(false);
     }
   }
 
@@ -89,6 +91,37 @@ class ContactsPage extends StatelessWidget {
     }
   }
 
+  Future<void> _toggleBackground(BuildContext context) async {
+    if (engine.backgroundReceive) {
+      await engine.setBackgroundReceive(false);
+      return;
+    }
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Stay connected in background?'),
+        content: const Text(
+          'Messages will arrive while the app is closed, but staying connected '
+          'uses a lot of data (hundreds of megabytes per hour) and more '
+          'battery. Best kept for Wi-Fi.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Stay connected'),
+          ),
+        ],
+      ),
+    );
+    if (ok ?? false) {
+      await engine.setBackgroundReceive(true);
+    }
+  }
+
   Future<void> _accept(BuildContext context) async {
     final result = await showDialog<(String, String)>(
       context: context,
@@ -112,6 +145,15 @@ class ContactsPage extends StatelessWidget {
         appBar: AppBar(
           title: const Text('kast'),
           actions: [
+            IconButton(
+              tooltip: engine.backgroundReceive
+                  ? 'Staying connected in background'
+                  : 'Disconnecting in background',
+              icon: Icon(
+                engine.backgroundReceive ? Icons.sync : Icons.sync_disabled,
+              ),
+              onPressed: () => _toggleBackground(context),
+            ),
             IconButton(
               tooltip: 'Activity log',
               icon: const Icon(Icons.receipt_long),
