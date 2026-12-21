@@ -12,10 +12,8 @@ import androidx.core.app.NotificationCompat
 
 /**
  * Keeps the app process alive and the CPU awake so the Veilid node inside the
- * Flutter engine can keep receiving while the app is in the background.
- *
- * PoC limit: the node lives in the activity's Flutter engine, so removing the
- * app from the recent-apps list stops it even though this service remains.
+ * Flutter engine can keep receiving while the app is in the background,
+ * including after the app is removed from the recent-apps list.
  */
 class KeepAliveService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
@@ -23,6 +21,8 @@ class KeepAliveService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // If the system restarted this service in a fresh process, bring the node back up
+        MainActivity.engine(this)
         val channel = "kast_service"
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(channel, "Connection", NotificationManager.IMPORTANCE_LOW)

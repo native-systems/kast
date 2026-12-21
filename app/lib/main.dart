@@ -44,7 +44,9 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       engine.setForeground(true);
     } else if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.hidden) {
+        state == AppLifecycleState.hidden ||
+        // The screen was destroyed but the engine lives on in the process
+        state == AppLifecycleState.detached) {
       engine.setForeground(false);
     }
   }

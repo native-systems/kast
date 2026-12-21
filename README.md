@@ -129,9 +129,9 @@ up on missed messages 4.5–8.3 s after returning to the screen (four sessions).
 - **Heavy data use while connected.** A connected Veilid node is constantly
   pinged by other nodes: roughly 7 MB per minute on screen. Staying connected in
   the background is realistic on Wi-Fi only.
-- **Background receiving stops if the app is swiped away** from the recent-apps
-  list, because the Veilid node lives in the app's screen process. Nothing is
-  received after a reboot until the app is opened.
+- **Nothing is received after a reboot** until the app is opened, even with
+  stay connected turned on. (Swiping the app out of recent apps is fine: the
+  node belongs to the process, which the foreground service keeps alive.)
 - **Private routes are sometimes unavailable.** Veilid occasionally fails to
   build one for a minute or more; the app keeps retrying and uses the DHT path
   meanwhile.
