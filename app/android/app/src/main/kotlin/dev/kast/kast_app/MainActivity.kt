@@ -41,6 +41,8 @@ class MainActivity : FlutterActivity() {
         const val MESSAGE_CHANNEL = "kast_messages"
         private const val ENGINE_ID = "kast"
         private const val CHECK_WORK = "kast_check"
+        private const val NETWORK_CHANNEL = "kast_network"
+        const val ASK_ID = 999
         private var current = WeakReference<MainActivity>(null)
 
         // The Dart side says when it can take calls; until then they wait here
@@ -143,6 +145,43 @@ class MainActivity : FlutterActivity() {
                                         TimeUnit.SECONDS
                                     ).build()
                             )
+                            result.success(null)
+                        }
+                        // Ask whether to use the metered network just joined
+                        "askMetered" -> {
+                            manager.createNotificationChannel(
+                                NotificationChannel(
+                                    NETWORK_CHANNEL, "Metered networks",
+                                    NotificationManager.IMPORTANCE_DEFAULT
+                                )
+                            )
+                            fun button(action: String, code: Int) = PendingIntent.getBroadcast(
+                                app, code,
+                                Intent(app, MeteredReceiver::class.java).setAction(action),
+                                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                            )
+                            val open = PendingIntent.getActivity(
+                                app, 0,
+                                Intent(app, MainActivity::class.java)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                            )
+                            manager.notify(
+                                ASK_ID,
+                                NotificationCompat.Builder(app, NETWORK_CHANNEL)
+                                    .setSmallIcon(R.drawable.ic_notification)
+                                    .setContentTitle("Kast is paused on a metered network")
+                                    .setContentText("Use this network to keep receiving messages?")
+                                    .setContentIntent(open)
+                                    .setAutoCancel(true)
+                                    .addAction(0, "Use this network", button(MeteredReceiver.ALLOW, 1))
+                                    .addAction(0, "Stay paused", button(MeteredReceiver.DENY, 2))
+                                    .build()
+                            )
+                            result.success(null)
+                        }
+                        "cancelAsk" -> {
+                            manager.cancel(ASK_ID)
                             result.success(null)
                         }
                         "startService" -> {

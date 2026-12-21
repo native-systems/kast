@@ -220,6 +220,19 @@ class Conversation {
 
 enum EnginePhase { starting, ready, failed }
 
+/// What to do on a metered network: mobile data, or Wi-Fi that Android treats
+/// as metered, such as a phone hotspot
+enum MeteredPolicy {
+  /// Treat it like any other network
+  use,
+
+  /// Hold back until the user agrees, in the app or from a notification
+  ask,
+
+  /// Never connect on it
+  never,
+}
+
 /// The connection as the user should see it
 enum Link { connecting, online, offline, metered, failed }
 
@@ -258,8 +271,19 @@ class ChatEngine extends ChangeNotifier {
   /// Forgotten as soon as the network stops being metered.
   bool allowMetered = false;
 
+  MeteredPolicy meteredPolicy = MeteredPolicy.ask;
+
+  /// Whether the user was already asked about the current metered network
+  bool _askedMetered = false;
+
   /// Whether the app is holding back from the network because it is metered
-  bool get meteredHold => metered && !allowMetered;
+  bool get meteredHold =>
+      metered &&
+      switch (meteredPolicy) {
+        MeteredPolicy.use => false,
+        MeteredPolicy.ask => !allowMetered,
+        MeteredPolicy.never => true,
+      };
 
   /// Whether chat bubbles show how each message travelled
   bool showDetails = false;
@@ -356,6 +380,9 @@ class ChatEngine extends ChangeNotifier {
     backgroundReceive = (j['background_receive'] as bool?) ?? false;
     offline = (j['offline'] as bool?) ?? false;
     checkMinutes = (j['check_minutes'] as int?) ?? 0;
+    meteredPolicy = MeteredPolicy.values.asNameMap()[j['metered_policy']] ?? MeteredPolicy.ask;
+    allowMetered = (j['metered_allowed'] as bool?) ?? false;
+    _askedMetered = (j['metered_asked'] as bool?) ?? false;
     showDetails = (j['show_details'] as bool?) ?? false;
     conversations.addAll(
       ((j['contacts'] as List?) ?? []).map(
@@ -371,6 +398,9 @@ class ChatEngine extends ChangeNotifier {
         'background_receive': backgroundReceive,
         'offline': offline,
         'check_minutes': checkMinutes,
+        'metered_policy': meteredPolicy.name,
+        'metered_allowed': allowMetered,
+        'metered_asked': _askedMetered,
         'show_details': showDetails,
         'contacts': conversations.map((c) => c.toJson()).toList(),
       }),
@@ -389,6 +419,9 @@ class ChatEngine extends ChangeNotifier {
             _onMetered(call.arguments as bool);
           case 'backgroundCheck':
             return backgroundCheck();
+          case 'meteredAnswer':
+            // "Use this network" was tapped on the notification
+            await setAllowMetered(true);
         }
         return null;
       });
@@ -431,11 +464,7 @@ class ChatEngine extends ChangeNotifier {
       _updates = stream.listen(_onUpdate);
       _rc = await Veilid.instance.routingContext();
       _cs = await Veilid.instance.getCryptoSystem(cryptoKindVLD0);
-      try {
-        metered = (await _native.invokeMethod<bool>('isMetered')) ?? false;
-      } on Object catch (e) {
-        _log('could not tell whether the network is metered: $e');
-      }
+      await _refreshMetered();
       if (backgroundReceive && !offline) {
         await _setService(running: true);
       }
@@ -616,6 +645,7 @@ class ChatEngine extends ChangeNotifier {
     if (phase == EnginePhase.failed) return 'skipped: not started';
     if (inForeground) return 'skipped: app on screen';
     if (offline) return 'skipped: offline';
+    await _refreshMetered();
     if (meteredHold) return 'skipped: metered network';
     if (backgroundReceive || !_suspended) return 'skipped: already connected';
     final sw = Stopwatch()..start();
@@ -701,22 +731,77 @@ class ChatEngine extends ChangeNotifier {
     }
   }
 
-  void _onMetered(bool value) {
-    if (metered == value) {
-      return;
-    }
+  /// Record whether the network is metered. Returns whether that changed.
+  bool _noteMetered(bool value) {
+    final changed = metered != value;
     metered = value;
-    if (!value) {
+    if (!value && (allowMetered || _askedMetered)) {
+      // An answer only holds for the metered network it was given on
       allowMetered = false;
+      _askedMetered = false;
+      unawaited(_saveProfile());
+      unawaited(_native.invokeMethod<void>('cancelAsk').catchError((Object _) {}));
+    }
+    return changed;
+  }
+
+  void _onMetered(bool value) {
+    if (!_noteMetered(value)) {
+      return;
     }
     _log(value ? 'network is metered' : 'network is not metered');
     notifyListeners();
+    _maybeAskMetered();
     _serial(value ? 'disconnect' : 'reconnect', value ? _suspend : _resume);
+  }
+
+  /// Ask Android directly, because its notice of a network change may not
+  /// have arrived yet when the app has been asleep.
+  Future<void> _refreshMetered() async {
+    try {
+      final now = (await _native.invokeMethod<bool>('isMetered')) ?? false;
+      if (_noteMetered(now)) {
+        _log(now ? 'network is metered' : 'network is not metered');
+        notifyListeners();
+      }
+    } on Object catch (e) {
+      _log('could not tell whether the network is metered: $e');
+    }
+    _maybeAskMetered();
+  }
+
+  /// Post the "use this metered network?" notification, once per network,
+  /// when the app is closed and would otherwise be receiving.
+  void _maybeAskMetered() {
+    if (!metered ||
+        meteredPolicy != MeteredPolicy.ask ||
+        allowMetered ||
+        _askedMetered ||
+        inForeground ||
+        offline ||
+        !(backgroundReceive || checkMinutes > 0)) {
+      return;
+    }
+    _askedMetered = true;
+    unawaited(_saveProfile());
+    unawaited(_native.invokeMethod<void>('askMetered').catchError((Object _) {}));
+    _log('asked whether to use the metered network');
+  }
+
+  Future<void> setMeteredPolicy(MeteredPolicy value) async {
+    meteredPolicy = value;
+    _askedMetered = false;
+    await _saveProfile();
+    unawaited(_native.invokeMethod<void>('cancelAsk').catchError((Object _) {}));
+    _log('metered networks: ${value.name}');
+    notifyListeners();
+    await _serial('apply metered setting', meteredHold ? _suspend : _resume);
   }
 
   /// Connect on the current metered network anyway, or stop doing so.
   Future<void> setAllowMetered(bool value) async {
     allowMetered = value;
+    await _saveProfile();
     _log(value ? 'connecting on a metered network' : 'leaving the metered network');
     notifyListeners();
     await _serial(value ? 'reconnect' : 'disconnect', value ? _resume : _suspend);
@@ -730,6 +815,8 @@ class ChatEngine extends ChangeNotifier {
     inForeground = foreground;
     _log(foreground ? 'app on screen' : 'app left the screen');
     if (foreground) {
+      // The banner in the app takes over from the notification
+      unawaited(_native.invokeMethod<void>('cancelAsk').catchError((Object _) {}));
       final v = viewing;
       if (v != null) {
         markRead(v);

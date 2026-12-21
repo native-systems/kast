@@ -58,6 +58,12 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
     final scheme = ColorScheme.fromSeed(seedColor: _brand, brightness: brightness);
     return ThemeData(
       colorScheme: scheme,
+      // Material's type scale spreads letters apart (up to half a pixel each);
+      // keep the font's own spacing instead
+      typography: Typography.material2021(
+        colorScheme: scheme,
+        englishLike: Typography.englishLike2021.apply(letterSpacingFactor: 0),
+      ),
       scaffoldBackgroundColor: scheme.surface,
       appBarTheme: AppBarTheme(
         backgroundColor: scheme.surface,
@@ -66,6 +72,10 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
         shadowColor: scheme.shadow,
       ),
       snackBarTheme: const SnackBarThemeData(behavior: SnackBarBehavior.floating),
+      // Every popup menu gets the same rounded frame
+      popupMenuTheme: PopupMenuThemeData(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      ),
     );
   }
 
@@ -93,7 +103,7 @@ const _avatarColors = [
 ];
 
 class _Avatar extends StatelessWidget {
-  const _Avatar(this.conversation, {this.radius = 24});
+  const _Avatar(this.conversation, {this.radius = 28});
 
   final Conversation conversation;
   final double radius;
@@ -314,7 +324,9 @@ Future<String?> _askName(
 
 /// Go online. On a metered network this asks first.
 Future<void> _connect(BuildContext context, ChatEngine engine) async {
-  if (engine.metered && !engine.allowMetered) {
+  if (engine.metered &&
+      engine.meteredPolicy == MeteredPolicy.ask &&
+      !engine.allowMetered) {
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -623,7 +635,6 @@ class ContactsPage extends StatelessWidget {
               tooltip: 'New contact',
               icon: const Icon(Icons.person_add_alt_1_outlined),
               position: PopupMenuPosition.under,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
               onSelected: (choice) => _newContact(context, choice),
               itemBuilder: (context) => [
                 _choice(
@@ -732,6 +743,13 @@ class _LinkBanner extends StatelessWidget {
         message = 'You are offline. Messages will arrive when you reconnect.';
         action = 'Go online';
         onAction = () => _connect(context, engine);
+      case Link.metered when engine.meteredPolicy == MeteredPolicy.never:
+        icon = Icons.data_saver_on_outlined;
+        message = 'Kast is set not to use metered networks.';
+        action = 'Settings';
+        onAction = () => Navigator.of(context).push(
+          MaterialPageRoute<void>(builder: (_) => SettingsPage(engine: engine)),
+        );
       case Link.metered:
         icon = Icons.data_saver_on_outlined;
         message = 'Paused to save data on a metered network.';
@@ -743,8 +761,10 @@ class _LinkBanner extends StatelessWidget {
       case Link.online when engine.metered:
         icon = Icons.data_usage;
         message = 'Connected on a metered network.';
-        action = 'Pause';
-        onAction = () => engine.setAllowMetered(false);
+        if (engine.meteredPolicy == MeteredPolicy.ask) {
+          action = 'Pause';
+          onAction = () => engine.setAllowMetered(false);
+        }
       default:
         return const SizedBox.shrink();
     }
@@ -767,7 +787,7 @@ class _LinkBanner extends StatelessWidget {
           ),
           if (action != null)
             TextButton(
-              onPressed: engine.canSwitchConnection ? onAction : null,
+              onPressed: onAction,
               child: Text(action),
             ),
         ],
@@ -1098,6 +1118,107 @@ class SettingsPage extends StatelessWidget {
 
   final ChatEngine engine;
 
+  String _meteredLabel() => switch (engine.meteredPolicy) {
+    MeteredPolicy.use => 'Use like any network',
+    MeteredPolicy.ask => 'Ask first',
+    MeteredPolicy.never => 'Never use',
+  };
+
+  Future<void> _chooseMetered(BuildContext context) async {
+    final scheme = Theme.of(context).colorScheme;
+    Widget option(BuildContext context, MeteredPolicy value, String hint) {
+      final selected = engine.meteredPolicy == value;
+      final label = switch (value) {
+        MeteredPolicy.use => 'Use like any network',
+        MeteredPolicy.ask => 'Ask first',
+        MeteredPolicy.never => 'Never use',
+      };
+      return ListTile(
+        leading: Icon(
+          selected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+          color: selected ? scheme.primary : null,
+        ),
+        title: Text(label),
+        subtitle: Text(hint),
+        onTap: () => Navigator.of(context).pop(value),
+      );
+    }
+
+    final choice = await showModalBottomSheet<MeteredPolicy>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 4),
+              child: Text(
+                'On metered networks',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+              child: Text(
+                'Mobile data, or Wi-Fi shared from a phone.',
+                style: TextStyle(color: scheme.onSurfaceVariant),
+              ),
+            ),
+            option(
+              context,
+              MeteredPolicy.use,
+              'Connect and receive while closed exactly as on Wi-Fi.',
+            ),
+            option(
+              context,
+              MeteredPolicy.ask,
+              'Pause, then ask in the app or with a notification before '
+                  'using the network.',
+            ),
+            option(
+              context,
+              MeteredPolicy.never,
+              'Stay disconnected until you are back on an unmetered network.',
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !context.mounted) return;
+    if (choice == MeteredPolicy.use &&
+        engine.backgroundReceive &&
+        engine.meteredPolicy != MeteredPolicy.use) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          icon: const Icon(Icons.warning_amber_rounded),
+          title: const Text('Stay connected on metered networks?'),
+          content: const Text(
+            'Kast is set to stay connected while closed. With this choice it '
+            'will do so on mobile data and phone hotspots too, which uses '
+            'hundreds of megabytes per hour.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Use anyway'),
+            ),
+          ],
+        ),
+      );
+      if (!(ok ?? false)) return;
+    }
+    await engine.setMeteredPolicy(choice);
+  }
+
   String _backgroundLabel() => engine.backgroundReceive
       ? 'Stay connected'
       : engine.checkMinutes == 0
@@ -1178,10 +1299,15 @@ class SettingsPage extends StatelessWidget {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Stay connected?'),
-        content: const Text(
+        icon: engine.meteredPolicy == MeteredPolicy.use
+            ? const Icon(Icons.warning_amber_rounded)
+            : null,
+        content: Text(
           'Messages will arrive and notify you at once while the app is '
           'closed. Staying connected uses a lot of data, hundreds of '
-          'megabytes per hour, and more battery, so it is best kept for Wi-Fi.',
+          'megabytes per hour, and more battery, so it is best kept for Wi-Fi.'
+          '${engine.meteredPolicy == MeteredPolicy.use ? '\n\nMetered networks are set to "Use like any network", so this '
+                    'will also apply on mobile data and phone hotspots.' : ''}',
         ),
         actions: [
           TextButton(
@@ -1250,12 +1376,11 @@ class SettingsPage extends StatelessWidget {
                 leading: const Icon(Icons.data_saver_on_outlined),
                 title: const Text('Metered networks'),
                 subtitle: Text(
-                  engine.metered
-                      ? 'This network is metered. Kast waits for your go-ahead '
-                            'before connecting.'
-                      : 'On mobile data or a phone hotspot, Kast waits for '
-                            'your go-ahead before connecting.',
+                  '${_meteredLabel()}'
+                  '${engine.metered ? ' · this network is metered' : ''}',
                 ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _chooseMetered(context),
               ),
               _section(context, 'Advanced'),
               SwitchListTile(
@@ -1562,7 +1687,7 @@ class _ChatPageState extends State<ChatPage> {
           titleSpacing: 0,
           title: Row(
             children: [
-              _Avatar(conv, radius: 18),
+              _Avatar(conv, radius: 20),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
