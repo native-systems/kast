@@ -83,21 +83,23 @@ adb install -r build/app/outputs/flutter-apk/app-release.apk
 The first build compiles Veilid for Android and takes roughly 25 minutes; later
 builds take a few minutes.
 
-The app shows a contact list with **Invite** and **Accept invite**. An invite
-is shown as a QR code and as text; accepting one can scan a QR code with the
-camera (from another phone or from the Linux client's terminal) or take pasted
-text.
+The app opens on the contact list. **New contact** offers to invite someone
+(the invite is shown as a QR code, and the page turns into the chat when they
+join), to scan an invite with the camera (from another phone or from the Linux
+client's terminal), or to paste one as text. Chats show the time and a tick for
+each message: one tick once it is stored for the contact, two once their device
+confirmed it. Settings → Show delivery details adds how each message travelled.
 Long-press a contact to rename or delete it. Deleting removes the conversation
 from the phone only; the contact is not told.
 
 By default the app is connected only while it is on screen. It leaves the
 network when it goes to the background, and rejoins and fetches missed messages
-from the DHT when it returns. The switch in the app bar turns on **stay
-connected in background** instead: a foreground service (with a permanent
+from the DHT when it returns. Settings → **Receive in the background** stays
+connected instead: a foreground service (with a permanent
 notification) and a wake lock keep the Veilid node running, and each message
 that arrives while the app is not on screen posts a notification.
 
-The cloud icon in the app bar takes the app **offline** by hand, for example
+Settings → **Online** takes the app **offline** by hand, for example
 on a metered connection. Offline, the node is detached and uses no data, the
 background service is stopped, and nothing can be sent or received. The choice
 is kept across restarts, so the app does not join the network until it is
@@ -105,8 +107,8 @@ switched back on; it then fetches missed messages from the DHT.
 
 The app also holds back by itself on a **metered network**: mobile data, or
 Wi-Fi that Android treats as metered, such as a phone hotspot. It detaches when
-the network becomes metered and reconnects when it stops being so. Tapping the
-icon on a metered network asks for confirmation and then connects for as long
+the network becomes metered and reconnects when it stops being so. Tapping
+**Connect** on a metered network asks for confirmation and then connects for as long
 as that network stays in use.
 
 Code shrinking is disabled for release builds, because Veilid loads its Android

@@ -96,7 +96,7 @@ class MainActivity : FlutterActivity() {
                             manager.notify(
                                 call.argument<Int>("id") ?: 0,
                                 NotificationCompat.Builder(app, MESSAGE_CHANNEL)
-                                    .setSmallIcon(android.R.drawable.stat_notify_chat)
+                                    .setSmallIcon(R.drawable.ic_notification)
                                     .setContentTitle(call.argument<String>("title"))
                                     .setContentText(call.argument<String>("body"))
                                     .setContentIntent(open)

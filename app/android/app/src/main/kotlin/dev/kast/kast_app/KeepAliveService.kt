@@ -33,8 +33,8 @@ class KeepAliveService : Service() {
             PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(this, channel)
-            .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
-            .setContentTitle("kast is connected")
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Kast is connected")
             .setContentText("Listening for messages")
             .setContentIntent(open)
             .setOngoing(true)

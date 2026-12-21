@@ -75,8 +75,14 @@ class ChatMessage {
   final int ts;
   final String text;
 
-  /// How the message travelled, for display
+  /// How the message travelled; shown when delivery details are turned on
   String info;
+
+  /// Whether our message is safely stored on the network for the contact
+  bool get stored => info.contains('stored in DHT');
+
+  /// Whether the contact's device confirmed receiving our message
+  bool get delivered => info.contains('acknowledged');
 
   Map<String, dynamic> toJson() => {
     'mine': mine,
@@ -186,6 +192,9 @@ class Conversation {
 
   int get peerSide => 1 - side;
 
+  /// When the conversation last saw a message, for sorting
+  int get lastActivity => messages.isEmpty ? 0 : messages.last.ts;
+
   /// Stable id for this conversation's notification (the service uses 1000)
   int get notificationId =>
       id.codeUnits.fold(7, (h, u) => (h * 31 + u) & 0x3fffffff) | 0x40000000;
@@ -210,6 +219,9 @@ class Conversation {
 }
 
 enum EnginePhase { starting, ready, failed }
+
+/// The connection as the user should see it
+enum Link { connecting, online, offline, metered, failed }
 
 class ChatEngine extends ChangeNotifier {
   EnginePhase phase = EnginePhase.starting;
@@ -241,6 +253,19 @@ class ChatEngine extends ChangeNotifier {
 
   /// Whether the app is holding back from the network because it is metered
   bool get meteredHold => metered && !allowMetered;
+
+  /// Whether chat bubbles show how each message travelled
+  bool showDetails = false;
+
+  Link get link => offline
+      ? Link.offline
+      : meteredHold
+      ? Link.metered
+      : phase == EnginePhase.ready
+      ? Link.online
+      : phase == EnginePhase.failed
+      ? Link.failed
+      : Link.connecting;
 
   /// Whether the node is detached from the network
   bool _suspended = false;
@@ -323,6 +348,7 @@ class ChatEngine extends ChangeNotifier {
     final j = jsonDecode(await _profileFile.readAsString()) as Map<String, dynamic>;
     backgroundReceive = (j['background_receive'] as bool?) ?? false;
     offline = (j['offline'] as bool?) ?? false;
+    showDetails = (j['show_details'] as bool?) ?? false;
     conversations.addAll(
       ((j['contacts'] as List?) ?? []).map(
         (c) => Conversation.fromJson(c as Map<String, dynamic>),
@@ -336,6 +362,7 @@ class ChatEngine extends ChangeNotifier {
       jsonEncode({
         'background_receive': backgroundReceive,
         'offline': offline,
+        'show_details': showDetails,
         'contacts': conversations.map((c) => c.toJson()).toList(),
       }),
     );
@@ -523,6 +550,12 @@ class ChatEngine extends ChangeNotifier {
     await _saveProfile();
     await _setService(running: value && !offline);
     _log('stay connected in background: ${value ? 'on' : 'off'}');
+    notifyListeners();
+  }
+
+  Future<void> setShowDetails(bool value) async {
+    showDetails = value;
+    await _saveProfile();
     notifyListeners();
   }
 
