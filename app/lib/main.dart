@@ -178,41 +178,139 @@ Future<T> _withProgress<T>(
   }
 }
 
-Future<String?> _askText(
-  BuildContext context, {
-  required String title,
-  required String label,
-  required String action,
-  String initial = '',
-}) {
-  final controller = TextEditingController(text: initial);
-  return showDialog<String>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: Text(title),
-      content: TextField(
-        controller: controller,
+/// Show a form as a sheet that rises above the keyboard.
+Future<T?> _showFormSheet<T>(BuildContext context, Widget form) =>
+    showModalBottomSheet<T>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) => Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+        child: SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+            child: form,
+          ),
+        ),
+      ),
+    );
+
+InputDecoration _fieldDecoration(BuildContext context, String label, {Widget? suffix}) =>
+    InputDecoration(
+      hintText: label,
+      filled: true,
+      fillColor: Theme.of(context).colorScheme.surfaceContainerHighest,
+      suffixIcon: suffix,
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(16),
+        borderSide: BorderSide.none,
+      ),
+    );
+
+/// Icon, title and a line of explanation at the top of a form sheet.
+class _SheetHeader extends StatelessWidget {
+  const _SheetHeader({required this.icon, required this.title, required this.hint});
+
+  final IconData icon;
+  final String title;
+  final String hint;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            CircleAvatar(
+              radius: 22,
+              backgroundColor: scheme.primaryContainer,
+              child: Icon(icon, color: scheme.onPrimaryContainer),
+            ),
+            const SizedBox(width: 16),
+            Expanded(child: Text(title, style: text.titleLarge)),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Text(hint, style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant)),
+        const SizedBox(height: 20),
+      ],
+    );
+  }
+}
+
+/// Asks for a contact's name.
+class _NameSheet extends StatefulWidget {
+  const _NameSheet({
+    required this.icon,
+    required this.title,
+    required this.hint,
+    required this.action,
+    this.initial = '',
+  });
+
+  final IconData icon;
+  final String title;
+  final String hint;
+  final String action;
+  final String initial;
+
+  @override
+  State<_NameSheet> createState() => _NameSheetState();
+}
+
+class _NameSheetState extends State<_NameSheet> {
+  late final _name = TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final name = _name.text.trim();
+    if (name.isNotEmpty) Navigator.of(context).pop(name);
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      _SheetHeader(icon: widget.icon, title: widget.title, hint: widget.hint),
+      TextField(
+        controller: _name,
         autofocus: true,
         textCapitalization: TextCapitalization.words,
-        decoration: InputDecoration(
-          labelText: label,
-          border: const OutlineInputBorder(),
-        ),
-        onSubmitted: (v) => Navigator.of(context).pop(v),
+        textInputAction: TextInputAction.done,
+        decoration: _fieldDecoration(context, 'Name'),
+        onChanged: (_) => setState(() {}),
+        onSubmitted: (_) => _submit(),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(context).pop(controller.text),
-          child: Text(action),
-        ),
-      ],
-    ),
+      const SizedBox(height: 20),
+      FilledButton(
+        style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+        onPressed: _name.text.trim().isEmpty ? null : _submit,
+        child: Text(widget.action),
+      ),
+    ],
   );
 }
+
+Future<String?> _askName(
+  BuildContext context, {
+  required IconData icon,
+  required String title,
+  required String hint,
+  required String action,
+  String initial = '',
+}) => _showFormSheet<String>(
+  context,
+  _NameSheet(icon: icon, title: title, hint: hint, action: action, initial: initial),
+);
 
 /// Go online. On a metered network this asks first.
 Future<void> _connect(BuildContext context, ChatEngine engine) async {
@@ -249,10 +347,11 @@ Future<void> _connect(BuildContext context, ChatEngine engine) async {
 }
 
 Future<void> _rename(BuildContext context, ChatEngine engine, Conversation c) async {
-  final name = await _askText(
+  final name = await _askName(
     context,
+    icon: Icons.edit_outlined,
     title: 'Rename contact',
-    label: 'Name',
+    hint: 'Only you see this name.',
     action: 'Save',
     initial: c.name,
   );
@@ -319,11 +418,13 @@ class ContactsPage extends StatelessWidget {
   final ChatEngine engine;
 
   Future<void> _invite(BuildContext context) async {
-    final name = await _askText(
+    final name = await _askName(
       context,
+      icon: Icons.qr_code_2,
       title: 'Invite someone',
-      label: 'Their name',
-      action: 'Continue',
+      hint: 'Who are you inviting? Only you see this name. Next you get a '
+          'code for them to scan.',
+      action: 'Create invite',
     );
     if (name == null || !context.mounted) return;
     try {
@@ -366,63 +467,30 @@ class ContactsPage extends StatelessWidget {
       context,
     ).push(MaterialPageRoute<String>(builder: (_) => const ScanPage()));
     if (code == null || !context.mounted) return;
-    final name = await _askText(
+    final name = await _askName(
       context,
+      icon: Icons.check_circle_outline,
       title: 'Invite scanned',
-      label: 'Their name',
-      action: 'Join',
+      hint: 'Whose invite is this? Only you see this name.',
+      action: 'Join conversation',
     );
     if (name == null || !context.mounted) return;
     await _join(context, name, code);
   }
 
   Future<void> _paste(BuildContext context) async {
-    final result = await showDialog<(String, String)>(
-      context: context,
-      builder: (context) => const _PasteDialog(),
-    );
+    final result = await _showFormSheet<(String, String)>(context, const _PasteSheet());
     if (result == null || !context.mounted) return;
     await _join(context, result.$1, result.$2);
   }
 
-  Future<void> _newContact(BuildContext context) async {
+  Future<void> _newContact(BuildContext context, String choice) async {
     if (engine.link != Link.online) {
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(const SnackBar(content: Text('Connect first to add a contact')));
       return;
     }
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.qr_code_2),
-              title: const Text('Invite someone'),
-              subtitle: const Text('Show a code for them to scan'),
-              onTap: () => Navigator.of(context).pop('invite'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.qr_code_scanner),
-              title: const Text('Scan an invite'),
-              subtitle: const Text('Use the camera on their code'),
-              onTap: () => Navigator.of(context).pop('scan'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.content_paste),
-              title: const Text('Paste an invite code'),
-              subtitle: const Text('If they sent it to you as text'),
-              onTap: () => Navigator.of(context).pop('paste'),
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
-    );
-    if (!context.mounted) return;
     switch (choice) {
       case 'invite':
         await _invite(context);
@@ -432,6 +500,17 @@ class ContactsPage extends StatelessWidget {
         await _paste(context);
     }
   }
+
+  PopupMenuItem<String> _choice(String value, IconData icon, String title, String hint) =>
+      PopupMenuItem(
+        value: value,
+        child: ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(icon),
+          title: Text(title),
+          subtitle: Text(hint),
+        ),
+      );
 
   Future<void> _contactMenu(BuildContext context, Conversation c) async {
     final choice = await showModalBottomSheet<String>(
@@ -540,6 +619,33 @@ class ContactsPage extends StatelessWidget {
             ],
           ),
           actions: [
+            PopupMenuButton<String>(
+              tooltip: 'New contact',
+              icon: const Icon(Icons.person_add_alt_1_outlined),
+              position: PopupMenuPosition.under,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              onSelected: (choice) => _newContact(context, choice),
+              itemBuilder: (context) => [
+                _choice(
+                  'invite',
+                  Icons.qr_code_2,
+                  'Invite someone',
+                  'Show a code for them to scan',
+                ),
+                _choice(
+                  'scan',
+                  Icons.qr_code_scanner,
+                  'Scan an invite',
+                  'Use the camera on their code',
+                ),
+                _choice(
+                  'paste',
+                  Icons.content_paste,
+                  'Paste an invite code',
+                  'If they sent it to you as text',
+                ),
+              ],
+            ),
             IconButton(
               tooltip: 'Settings',
               icon: const Icon(Icons.settings_outlined),
@@ -558,18 +664,13 @@ class ContactsPage extends StatelessWidget {
                 child: contacts.isEmpty
                     ? const _EmptyState()
                     : ListView.builder(
-                        padding: const EdgeInsets.only(top: 4, bottom: 96),
+                        padding: const EdgeInsets.only(top: 4, bottom: 16),
                         itemCount: contacts.length,
                         itemBuilder: (context, i) => _tile(context, contacts[i]),
                       ),
               ),
             ],
           ),
-        ),
-        floatingActionButton: FloatingActionButton.extended(
-          icon: const Icon(Icons.person_add_alt_1),
-          label: const Text('New contact'),
-          onPressed: () => _newContact(context),
         ),
       );
     },
@@ -706,7 +807,7 @@ class _EmptyState extends StatelessWidget {
             const SizedBox(height: 8),
             Text(
               'Kast sends messages straight between phones, with no server '
-              'in between. Add a contact to start.',
+              'in between. Add a contact with the button at the top.',
               textAlign: TextAlign.center,
               style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
             ),
@@ -770,7 +871,7 @@ class _InvitePageState extends State<InvitePage> {
           padding: const EdgeInsets.fromLTRB(32, 8, 32, 32),
           children: [
             Text(
-              'Ask ${conv.name} to open Kast, tap New contact and scan this code.',
+              'Ask ${conv.name} to open Kast, tap the add-contact button and scan this code.',
               textAlign: TextAlign.center,
               style: text.bodyLarge,
             ),
@@ -835,14 +936,15 @@ class _InvitePageState extends State<InvitePage> {
   }
 }
 
-class _PasteDialog extends StatefulWidget {
-  const _PasteDialog();
+/// Asks for a contact's name and the invite code they sent.
+class _PasteSheet extends StatefulWidget {
+  const _PasteSheet();
 
   @override
-  State<_PasteDialog> createState() => _PasteDialogState();
+  State<_PasteSheet> createState() => _PasteSheetState();
 }
 
-class _PasteDialogState extends State<_PasteDialog> {
+class _PasteSheetState extends State<_PasteSheet> {
   final _name = TextEditingController();
   final _code = TextEditingController();
 
@@ -853,49 +955,70 @@ class _PasteDialogState extends State<_PasteDialog> {
     super.dispose();
   }
 
+  Future<void> _pasteFromClipboard() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text?.trim() ?? '';
+    if (!mounted) return;
+    if (text.isEmpty) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('The clipboard is empty')));
+      return;
+    }
+    setState(() => _code.text = text);
+  }
+
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Paste an invite'),
-    content: SingleChildScrollView(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          TextField(
-            controller: _name,
-            autofocus: true,
-            textCapitalization: TextCapitalization.words,
-            textInputAction: TextInputAction.next,
-            decoration: const InputDecoration(
-              labelText: 'Their name',
-              border: OutlineInputBorder(),
+  Widget build(BuildContext context) {
+    final ready = _name.text.trim().isNotEmpty && _code.text.trim().isNotEmpty;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const _SheetHeader(
+          icon: Icons.content_paste,
+          title: 'Paste an invite',
+          hint: 'Use the code your contact sent you. Only you see the name '
+              'you give them.',
+        ),
+        TextField(
+          controller: _name,
+          autofocus: true,
+          textCapitalization: TextCapitalization.words,
+          textInputAction: TextInputAction.next,
+          decoration: _fieldDecoration(context, 'Their name'),
+          onChanged: (_) => setState(() {}),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _code,
+          minLines: 1,
+          maxLines: 3,
+          autocorrect: false,
+          enableSuggestions: false,
+          style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+          decoration: _fieldDecoration(
+            context,
+            'Invite code',
+            suffix: IconButton(
+              tooltip: 'Paste from clipboard',
+              icon: const Icon(Icons.content_paste_go),
+              onPressed: _pasteFromClipboard,
             ),
           ),
-          const SizedBox(height: 16),
-          TextField(
-            controller: _code,
-            minLines: 2,
-            maxLines: 4,
-            autocorrect: false,
-            enableSuggestions: false,
-            decoration: const InputDecoration(
-              labelText: 'Invite code',
-              border: OutlineInputBorder(),
-            ),
-          ),
-        ],
-      ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.of(context).pop(),
-        child: const Text('Cancel'),
-      ),
-      FilledButton(
-        onPressed: () => Navigator.of(context).pop((_name.text, _code.text)),
-        child: const Text('Join'),
-      ),
-    ],
-  );
+          onChanged: (_) => setState(() {}),
+        ),
+        const SizedBox(height: 20),
+        FilledButton(
+          style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+          onPressed: ready
+              ? () => Navigator.of(context).pop((_name.text, _code.text))
+              : null,
+          child: const Text('Join conversation'),
+        ),
+      ],
+    );
+  }
 }
 
 /// Full-screen camera view that returns the first QR code it reads.
