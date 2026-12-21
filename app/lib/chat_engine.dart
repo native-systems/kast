@@ -113,7 +113,7 @@ class Conversation {
   }
 
   /// Our name for the contact
-  final String name;
+  String name;
 
   /// Random id shared by both sides; tags direct messages
   final String id;
@@ -159,6 +159,10 @@ class Conversation {
   RouteId? peerRoute;
 
   int get peerSide => 1 - side;
+
+  /// Stable id for this conversation's notification (the service uses 1000)
+  int get notificationId =>
+      id.codeUnits.fold(7, (h, u) => (h * 31 + u) & 0x3fffffff) | 0x40000000;
   bool seen(int seq) => seq <= seenFloor || seenExtra.contains(seq);
 
   Map<String, dynamic> toJson() => {
@@ -196,8 +200,17 @@ class ChatEngine extends ChangeNotifier {
   /// default: a connected node moves hundreds of megabytes per hour.
   bool backgroundReceive = false;
 
-  /// Whether the node is detached because the app is in the background
+  /// Whether the user switched the connection off by hand. Kept across
+  /// restarts, so the app never joins the network until it is switched on.
+  bool offline = false;
+
+  /// Whether the node is detached from the network
   bool _suspended = false;
+
+  bool get _wantDetached => offline || (!inForeground && !backgroundReceive);
+
+  /// Whether the connection switch can be used right now
+  bool get canSwitchConnection => phase == EnginePhase.ready || _suspended;
   Timer? _routeRetry;
 
   late File _profileFile;
@@ -267,6 +280,7 @@ class ChatEngine extends ChangeNotifier {
     }
     final j = jsonDecode(await _profileFile.readAsString()) as Map<String, dynamic>;
     backgroundReceive = (j['background_receive'] as bool?) ?? false;
+    offline = (j['offline'] as bool?) ?? false;
     conversations.addAll(
       ((j['contacts'] as List?) ?? []).map(
         (c) => Conversation.fromJson(c as Map<String, dynamic>),
@@ -279,6 +293,7 @@ class ChatEngine extends ChangeNotifier {
     await tmp.writeAsString(
       jsonEncode({
         'background_receive': backgroundReceive,
+        'offline': offline,
         'contacts': conversations.map((c) => c.toJson()).toList(),
       }),
     );
@@ -319,6 +334,14 @@ class ChatEngine extends ChangeNotifier {
       final started = Stopwatch()..start();
       final stream = await Veilid.instance.startupVeilidCore(config);
       _updates = stream.listen(_onUpdate);
+      _rc = await Veilid.instance.routingContext();
+      _cs = await Veilid.instance.getCryptoSystem(cryptoKindVLD0);
+      if (offline) {
+        // Conversations are opened when the user goes online
+        _suspended = true;
+        _setStatus(EnginePhase.starting, 'Offline');
+        return;
+      }
       await Veilid.instance.attach();
       _setStatus(EnginePhase.starting, 'Attaching to the Veilid network…');
       final state = await Veilid.instance.waitForAttachmentCondition(
@@ -332,8 +355,6 @@ class ChatEngine extends ChangeNotifier {
         'attached in ${(started.elapsedMilliseconds / 1000).toStringAsFixed(1)}s '
         '(${state.state.name})',
       );
-      _rc = await Veilid.instance.routingContext();
-      _cs = await Veilid.instance.getCryptoSystem(cryptoKindVLD0);
       if (backgroundReceive) {
         await _setService(running: true);
       }
@@ -446,9 +467,29 @@ class ChatEngine extends ChangeNotifier {
   Future<void> setBackgroundReceive(bool value) async {
     backgroundReceive = value;
     await _saveProfile();
-    await _setService(running: value);
+    await _setService(running: value && !offline);
     _log('stay connected in background: ${value ? 'on' : 'off'}');
     notifyListeners();
+  }
+
+  /// Switch the connection off or back on by hand.
+  Future<void> setOffline(bool value) async {
+    if (offline == value) {
+      return;
+    }
+    offline = value;
+    await _saveProfile();
+    _log(value ? 'going offline' : 'going online');
+    notifyListeners();
+    if (value) {
+      await _setService(running: false);
+      await _serial('disconnect', _suspend);
+    } else {
+      if (backgroundReceive) {
+        await _setService(running: true);
+      }
+      await _serial('reconnect', _resume);
+    }
   }
 
   /// Called when the app moves on or off the screen.
@@ -472,9 +513,9 @@ class ChatEngine extends ChangeNotifier {
     }
   }
 
-  /// Leave the network while the app is in the background.
+  /// Leave the network: in the background, or because the user went offline.
   Future<void> _suspend() async {
-    if (_suspended || inForeground || backgroundReceive || phase != EnginePhase.ready) {
+    if (_suspended || !_wantDetached || phase != EnginePhase.ready) {
       return;
     }
     _suspended = true;
@@ -484,13 +525,13 @@ class ChatEngine extends ChangeNotifier {
     await Veilid.instance.detach();
     _setStatus(
       EnginePhase.starting,
-      'Disconnected in background (${sw.elapsedMilliseconds} ms)',
+      offline ? 'Offline' : 'Disconnected in background (${sw.elapsedMilliseconds} ms)',
     );
   }
 
   /// Rejoin the network and catch up on every conversation.
   Future<void> _resume() async {
-    if (!_suspended) {
+    if (!_suspended || _wantDetached) {
       return;
     }
     final sw = Stopwatch()..start();
@@ -507,17 +548,21 @@ class ChatEngine extends ChangeNotifier {
     _log('reattached in ${sw.elapsedMilliseconds} ms');
     // Routes and watches do not survive a detach
     await _newRoute();
-    for (final c in conversations) {
-      if (c.open) {
-        try {
-          await _writeHeader(c);
-          await _sync(c);
-          await _rc.watchDHTValues(c.key);
-        } on Object catch (e) {
-          _log('${c.name}: could not refresh: $e');
-        }
+    for (final c in List.of(conversations)) {
+      if (!c.open) {
+        // The app started offline, or the first attempt failed
+        await _open(c);
+        continue;
+      }
+      try {
+        await _writeHeader(c);
+        await _sync(c);
+        await _rc.watchDHTValues(c.key);
+      } on Object catch (e) {
+        _log('${c.name}: could not refresh: $e');
       }
     }
+    _pollTimer?.cancel();
     _pollTimer = Timer.periodic(_pollInterval, (_) => _syncAll());
     _setStatus(EnginePhase.ready, 'Ready');
     _log('caught up in ${sw.elapsedMilliseconds} ms');
@@ -720,10 +765,38 @@ class ChatEngine extends ChangeNotifier {
     });
   }
 
+  Future<void> renameContact(Conversation c, String rawName) async {
+    final name = rawName.trim();
+    if (name == c.name) {
+      return;
+    }
+    _checkNewName(name);
+    _log('${c.name}: renamed to $name');
+    c.name = name;
+    await _saveProfile();
+    notifyListeners();
+  }
+
+  /// Forget a contact and its messages on this device. The contact is not
+  /// told; to them it looks as if we never come online again.
+  Future<void> deleteContact(Conversation c) async {
+    markRead(c);
+    conversations.remove(c);
+    c.open = false;
+    if (identical(viewing, c)) {
+      viewing = null;
+    }
+    await _saveProfile();
+    _log('${c.name}: deleted');
+    notifyListeners();
+    // Queued, so it runs after any work on the record already under way
+    await _serial('forget ${c.name}', () => _rc.deleteDHTRecord(c.key));
+  }
+
   void markRead(Conversation c) {
     unawaited(
       _native
-          .invokeMethod<void>('cancel', {'id': conversations.indexOf(c) + 1})
+          .invokeMethod<void>('cancel', {'id': c.notificationId})
           .catchError((Object _) {}),
     );
     if (c.unread != 0) {
@@ -762,7 +835,7 @@ class ChatEngine extends ChangeNotifier {
       unawaited(
         _native
             .invokeMethod<void>('notify', {
-              'id': conversations.indexOf(c) + 1,
+              'id': c.notificationId,
               'title': c.name,
               'body': msg['text'] as String,
             })
@@ -776,6 +849,9 @@ class ChatEngine extends ChangeNotifier {
 
   /// Read the peer's side of the record: their route and any messages we lack.
   Future<void> _sync(Conversation c) async {
+    if (!c.open) {
+      return;
+    }
     final value = await _retry(
       'read peer header',
       () => _rc.getDHTValue(c.key, _headerSlot(c.peerSide), forceRefresh: true),
@@ -842,7 +918,7 @@ class ChatEngine extends ChangeNotifier {
 
   Future<void> send(Conversation c, String text) async {
     final trimmed = text.trim();
-    if (trimmed.isEmpty || !c.open || !c.peerJoined) {
+    if (trimmed.isEmpty || !c.open || !c.peerJoined || offline) {
       return;
     }
     if (utf8.encode(trimmed).length > maxTextBytes) {

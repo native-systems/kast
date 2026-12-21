@@ -126,6 +126,70 @@ class ContactsPage extends StatelessWidget {
     }
   }
 
+  Future<void> _contactMenu(BuildContext context, Conversation c) async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.edit),
+              title: const Text('Rename'),
+              onTap: () => Navigator.of(context).pop('rename'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete),
+              title: const Text('Delete'),
+              onTap: () => Navigator.of(context).pop('delete'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!context.mounted) return;
+    try {
+      if (choice == 'rename') {
+        final name = await _askText(
+          context,
+          title: 'Rename ${c.name}',
+          label: 'Name',
+          action: 'Rename',
+          initial: c.name,
+        );
+        if (name != null) {
+          await engine.renameContact(c, name);
+        }
+      } else if (choice == 'delete') {
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text('Delete ${c.name}?'),
+            content: Text(
+              'The conversation and its messages are removed from this phone '
+              'and cannot be recovered. ${c.name} is not told.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(context).pop(true),
+                child: const Text('Delete'),
+              ),
+            ],
+          ),
+        );
+        if (ok ?? false) {
+          await engine.deleteContact(c);
+        }
+      }
+    } on Object catch (e) {
+      if (context.mounted) _showError(context, e);
+    }
+  }
+
   Future<void> _accept(BuildContext context) async {
     final result = await showDialog<(String, String)>(
       context: context,
@@ -149,6 +213,15 @@ class ContactsPage extends StatelessWidget {
         appBar: AppBar(
           title: const Text('kast'),
           actions: [
+            IconButton(
+              tooltip: engine.offline
+                  ? 'Offline; tap to connect'
+                  : 'Connected; tap to go offline',
+              icon: Icon(engine.offline ? Icons.cloud_off : Icons.cloud_done),
+              onPressed: engine.canSwitchConnection
+                  ? () => engine.setOffline(!engine.offline)
+                  : null,
+            ),
             IconButton(
               tooltip: engine.backgroundReceive
                   ? 'Staying connected in background'
@@ -206,6 +279,7 @@ class ContactsPage extends StatelessWidget {
                           builder: (_) => ChatPage(engine: engine, conversation: c),
                         ),
                       ),
+                      onLongPress: () => _contactMenu(context, c),
                     );
                   },
                 ),
@@ -248,8 +322,10 @@ Future<String?> _askText(
   BuildContext context, {
   required String title,
   required String label,
+  String action = 'Create invite',
+  String initial = '',
 }) {
-  final controller = TextEditingController();
+  final controller = TextEditingController(text: initial);
   return showDialog<String>(
     context: context,
     builder: (context) => AlertDialog(
@@ -268,7 +344,7 @@ Future<String?> _askText(
         ),
         FilledButton(
           onPressed: () => Navigator.of(context).pop(controller.text),
-          child: const Text('Create invite'),
+          child: Text(action),
         ),
       ],
     ),
@@ -520,7 +596,10 @@ class _ChatPageState extends State<ChatPage> {
       final scheme = Theme.of(context).colorScheme;
       final invite = conv.invite;
       final String state;
-      if (conv.identityChanged) {
+      final canSend = conv.open && conv.peerJoined && !engine.offline;
+      if (engine.offline) {
+        state = 'You are offline; connect from the contact list';
+      } else if (conv.identityChanged) {
         state = 'Warning: their identity changed; new messages are ignored';
       } else if (!conv.peerJoined) {
         state = 'Waiting for them to accept the invite';
@@ -618,7 +697,7 @@ class _ChatPageState extends State<ChatPage> {
                       child: TextField(
                         controller: _textController,
                         focusNode: _messageFocus,
-                        enabled: conv.open && conv.peerJoined,
+                        enabled: canSend,
                         textInputAction: TextInputAction.send,
                         onSubmitted: (_) => _send(),
                         decoration: const InputDecoration(
@@ -631,7 +710,7 @@ class _ChatPageState extends State<ChatPage> {
                     IconButton(
                       tooltip: 'Send',
                       icon: const Icon(Icons.send),
-                      onPressed: conv.open && conv.peerJoined ? _send : null,
+                      onPressed: canSend ? _send : null,
                     ),
                   ],
                 ),
