@@ -7,7 +7,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import 'chat_engine.dart';
 
-const _brand = Color(0xFF00695C);
+const _brand = Color(0xFF3F51B5);
 const _green = Color(0xFF2E9E5B);
 
 void main() {
@@ -55,7 +55,10 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
   }
 
   ThemeData _theme(Brightness brightness) {
-    final scheme = ColorScheme.fromSeed(seedColor: _brand, brightness: brightness);
+    final scheme = ColorScheme.fromSeed(
+      seedColor: _brand,
+      brightness: brightness,
+    );
     return ThemeData(
       colorScheme: scheme,
       // Material's type scale spreads letters apart (up to half a pixel each);
@@ -71,7 +74,9 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
         scrolledUnderElevation: 0.5,
         shadowColor: scheme.shadow,
       ),
-      snackBarTheme: const SnackBarThemeData(behavior: SnackBarBehavior.floating),
+      snackBarTheme: const SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+      ),
       // Every popup menu gets the same rounded frame
       popupMenuTheme: PopupMenuThemeData(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -110,7 +115,8 @@ class _Avatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = _avatarColors[conversation.notificationId % _avatarColors.length];
+    final color =
+        _avatarColors[conversation.notificationId % _avatarColors.length];
     final name = conversation.name.trim();
     return CircleAvatar(
       radius: radius,
@@ -130,7 +136,8 @@ class _Avatar extends StatelessWidget {
 DateTime _day(DateTime t) => DateTime(t.year, t.month, t.day);
 
 String _time(BuildContext context, int ts) =>
-    TimeOfDay.fromDateTime(DateTime.fromMillisecondsSinceEpoch(ts)).format(context);
+    TimeOfDay.fromDateTime(DateTime.fromMillisecondsSinceEpoch(ts))
+        .format(context);
 
 /// "Today", "Yesterday" or a date, for separators in a chat.
 String _dayLabel(BuildContext context, DateTime day) {
@@ -195,7 +202,9 @@ Future<T?> _showFormSheet<T>(BuildContext context, Widget form) =>
       isScrollControlled: true,
       showDragHandle: true,
       builder: (context) => Padding(
-        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.viewInsetsOf(context).bottom,
+        ),
         child: SafeArea(
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
@@ -205,21 +214,28 @@ Future<T?> _showFormSheet<T>(BuildContext context, Widget form) =>
       ),
     );
 
-InputDecoration _fieldDecoration(BuildContext context, String label, {Widget? suffix}) =>
-    InputDecoration(
-      hintText: label,
-      filled: true,
-      fillColor: Theme.of(context).colorScheme.surfaceContainerHighest,
-      suffixIcon: suffix,
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(16),
-        borderSide: BorderSide.none,
-      ),
-    );
+InputDecoration _fieldDecoration(
+  BuildContext context,
+  String label, {
+  Widget? suffix,
+}) => InputDecoration(
+  hintText: label,
+  filled: true,
+  fillColor: Theme.of(context).colorScheme.surfaceContainerHighest,
+  suffixIcon: suffix,
+  border: OutlineInputBorder(
+    borderRadius: BorderRadius.circular(16),
+    borderSide: BorderSide.none,
+  ),
+);
 
 /// Icon, title and a line of explanation at the top of a form sheet.
 class _SheetHeader extends StatelessWidget {
-  const _SheetHeader({required this.icon, required this.title, required this.hint});
+  const _SheetHeader({
+    required this.icon,
+    required this.title,
+    required this.hint,
+  });
 
   final IconData icon;
   final String title;
@@ -244,7 +260,10 @@ class _SheetHeader extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 12),
-        Text(hint, style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant)),
+        Text(
+          hint,
+          style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
+        ),
         const SizedBox(height: 20),
       ],
     );
@@ -319,7 +338,13 @@ Future<String?> _askName(
   String initial = '',
 }) => _showFormSheet<String>(
   context,
-  _NameSheet(icon: icon, title: title, hint: hint, action: action, initial: initial),
+  _NameSheet(
+    icon: icon,
+    title: title,
+    hint: hint,
+    action: action,
+    initial: initial,
+  ),
 );
 
 /// Go online. On a metered network this asks first.
@@ -358,7 +383,11 @@ Future<void> _connect(BuildContext context, ChatEngine engine) async {
   }
 }
 
-Future<void> _rename(BuildContext context, ChatEngine engine, Conversation c) async {
+Future<void> _rename(
+  BuildContext context,
+  ChatEngine engine,
+  Conversation c,
+) async {
   final name = await _askName(
     context,
     icon: Icons.edit_outlined,
@@ -376,7 +405,11 @@ Future<void> _rename(BuildContext context, ChatEngine engine, Conversation c) as
 }
 
 /// Ask, then delete. Returns whether the contact was deleted.
-Future<bool> _delete(BuildContext context, ChatEngine engine, Conversation c) async {
+Future<bool> _delete(
+  BuildContext context,
+  ChatEngine engine,
+  Conversation c,
+) async {
   final ok = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
@@ -434,7 +467,8 @@ class ContactsPage extends StatelessWidget {
       context,
       icon: Icons.qr_code_2,
       title: 'Invite someone',
-      hint: 'Who are you inviting? Only you see this name. Next you get a '
+      hint:
+          'Who are you inviting? Only you see this name. Next you get a '
           'code for them to scan.',
       action: 'Create invite',
     );
@@ -475,9 +509,8 @@ class ContactsPage extends StatelessWidget {
   }
 
   Future<void> _scan(BuildContext context) async {
-    final code = await Navigator.of(
-      context,
-    ).push(MaterialPageRoute<String>(builder: (_) => const ScanPage()));
+    final code = await Navigator.of(context)
+        .push(MaterialPageRoute<String>(builder: (_) => const ScanPage()));
     if (code == null || !context.mounted) return;
     final name = await _askName(
       context,
@@ -491,16 +524,19 @@ class ContactsPage extends StatelessWidget {
   }
 
   Future<void> _paste(BuildContext context) async {
-    final result = await _showFormSheet<(String, String)>(context, const _PasteSheet());
+    final result = await _showFormSheet<(String, String)>(
+      context,
+      const _PasteSheet(),
+    );
     if (result == null || !context.mounted) return;
     await _join(context, result.$1, result.$2);
   }
 
   Future<void> _newContact(BuildContext context, String choice) async {
     if (engine.link != Link.online) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Connect first to add a contact')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Connect first to add a contact')),
+      );
       return;
     }
     switch (choice) {
@@ -513,16 +549,20 @@ class ContactsPage extends StatelessWidget {
     }
   }
 
-  PopupMenuItem<String> _choice(String value, IconData icon, String title, String hint) =>
-      PopupMenuItem(
-        value: value,
-        child: ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: Icon(icon),
-          title: Text(title),
-          subtitle: Text(hint),
-        ),
-      );
+  PopupMenuItem<String> _choice(
+    String value,
+    IconData icon,
+    String title,
+    String hint,
+  ) => PopupMenuItem(
+    value: value,
+    child: ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: Icon(icon),
+      title: Text(title),
+      subtitle: Text(hint),
+    ),
+  );
 
   Future<void> _contactMenu(BuildContext context, Conversation c) async {
     final choice = await showModalBottomSheet<String>(
@@ -624,8 +664,10 @@ class ContactsPage extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Kast',
-                style: text.headlineSmall?.copyWith(fontWeight: FontWeight.w600),
+                'Conversations',
+                style: text.headlineSmall?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
               ),
               _LinkLine(engine: engine),
             ],
@@ -661,7 +703,9 @@ class ContactsPage extends StatelessWidget {
               tooltip: 'Settings',
               icon: const Icon(Icons.settings_outlined),
               onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => SettingsPage(engine: engine)),
+                MaterialPageRoute<void>(
+                  builder: (_) => SettingsPage(engine: engine),
+                ),
               ),
             ),
             const SizedBox(width: 4),
@@ -677,7 +721,8 @@ class ContactsPage extends StatelessWidget {
                     : ListView.builder(
                         padding: const EdgeInsets.only(top: 4, bottom: 16),
                         itemCount: contacts.length,
-                        itemBuilder: (context, i) => _tile(context, contacts[i]),
+                        itemBuilder: (context, i) =>
+                            _tile(context, contacts[i]),
                       ),
               ),
             ],
@@ -715,9 +760,8 @@ class _LinkLine extends StatelessWidget {
         const SizedBox(width: 6),
         Text(
           label,
-          style: Theme.of(
-            context,
-          ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(color: scheme.onSurfaceVariant),
         ),
       ],
     );
@@ -765,7 +809,9 @@ class _LinkBanner extends StatelessWidget {
         message = 'Connected on a metered network.';
         if (engine.meteredPolicy == MeteredPolicy.ask ||
             engine.meteredPolicy == MeteredPolicy.manual) {
-          action = engine.meteredPolicy == MeteredPolicy.manual ? 'Disconnect' : 'Pause';
+          action = engine.meteredPolicy == MeteredPolicy.manual
+              ? 'Disconnect'
+              : 'Pause';
           onAction = () => engine.setAllowMetered(false);
         }
       default:
@@ -785,14 +831,14 @@ class _LinkBanner extends StatelessWidget {
           Expanded(
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Text(message, style: TextStyle(color: scheme.onSecondaryContainer)),
+              child: Text(
+                message,
+                style: TextStyle(color: scheme.onSecondaryContainer),
+              ),
             ),
           ),
           if (action != null)
-            TextButton(
-              onPressed: onAction,
-              child: Text(action),
-            ),
+            TextButton(onPressed: onAction, child: Text(action)),
         ],
       ),
     );
@@ -830,12 +876,19 @@ class _ChatLinkStrip extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
           child: Row(
             children: [
-              Icon(Icons.cloud_off_outlined, size: 16, color: scheme.onSecondaryContainer),
+              Icon(
+                Icons.cloud_off_outlined,
+                size: 16,
+                color: scheme.onSecondaryContainer,
+              ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   message,
-                  style: TextStyle(fontSize: 13, color: scheme.onSecondaryContainer),
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: scheme.onSecondaryContainer,
+                  ),
                 ),
               ),
               if (action != null)
@@ -853,6 +906,27 @@ class _ChatLinkStrip extends StatelessWidget {
       ),
     );
   }
+}
+
+/// An icon and a label, for popup menu entries
+class _MenuRow extends StatelessWidget {
+  const _MenuRow(this.icon, this.label);
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    children: [
+      Icon(
+        icon,
+        size: 22,
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
+      ),
+      const SizedBox(width: 14),
+      Text(label),
+    ],
+  );
 }
 
 class _EmptyState extends StatelessWidget {
@@ -901,7 +975,11 @@ class _EmptyState extends StatelessWidget {
 
 /// Shows an invite as a QR code and turns into the chat once it is accepted.
 class InvitePage extends StatefulWidget {
-  const InvitePage({required this.engine, required this.conversation, super.key});
+  const InvitePage({
+    required this.engine,
+    required this.conversation,
+    super.key,
+  });
 
   final ChatEngine engine;
   final Conversation conversation;
@@ -931,9 +1009,8 @@ class _InvitePageState extends State<InvitePage> {
   void _onChange() {
     if (conv.peerJoined && !_left && mounted) {
       _left = true;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('${conv.name} joined')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('${conv.name} joined')));
       _openChat(context, engine, conv, replace: true);
     }
   }
@@ -984,7 +1061,9 @@ class _InvitePageState extends State<InvitePage> {
                 const SizedBox(width: 12),
                 Text(
                   'Waiting for ${conv.name} to join…',
-                  style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
+                  style: text.bodyMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
                 ),
               ],
             ),
@@ -995,9 +1074,9 @@ class _InvitePageState extends State<InvitePage> {
                 label: const Text('Copy invite code'),
                 onPressed: () {
                   unawaited(Clipboard.setData(ClipboardData(text: code)));
-                  ScaffoldMessenger.of(
-                    context,
-                  ).showSnackBar(const SnackBar(content: Text('Invite code copied')));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Invite code copied')),
+                  );
                 },
               ),
             ),
@@ -1057,7 +1136,8 @@ class _PasteSheetState extends State<_PasteSheet> {
         const _SheetHeader(
           icon: Icons.content_paste,
           title: 'Paste an invite',
-          hint: 'Use the code your contact sent you. Only you see the name '
+          hint:
+              'Use the code your contact sent you. Only you see the name '
               'you give them.',
         ),
         TextField(
@@ -1234,13 +1314,13 @@ class SettingsPage extends StatelessWidget {
               context,
               MeteredPolicy.ask,
               'Pause, then ask in the app or with a notification before '
-                  'using the network.',
+              'using the network.',
             ),
             option(
               context,
               MeteredPolicy.manual,
               'Stay disconnected until you tap Connect in the app. Nothing '
-                  'is received while Kast is closed.',
+              'is received while Kast is closed.',
             ),
             option(
               context,
@@ -1293,8 +1373,15 @@ class SettingsPage extends StatelessWidget {
 
   Future<void> _chooseBackground(BuildContext context) async {
     final scheme = Theme.of(context).colorScheme;
-    Widget option(BuildContext context, String value, String title, String hint) {
-      final current = engine.backgroundReceive ? 'always' : '${engine.checkMinutes}';
+    Widget option(
+      BuildContext context,
+      String value,
+      String title,
+      String hint,
+    ) {
+      final current = engine.backgroundReceive
+          ? 'always'
+          : '${engine.checkMinutes}';
       final selected = current == value;
       return ListTile(
         leading: Icon(
@@ -1394,9 +1481,8 @@ class SettingsPage extends StatelessWidget {
     padding: const EdgeInsets.fromLTRB(20, 24, 20, 8),
     child: Text(
       title,
-      style: Theme.of(
-        context,
-      ).textTheme.labelLarge?.copyWith(color: Theme.of(context).colorScheme.primary),
+      style: Theme.of(context).textTheme.labelLarge
+          ?.copyWith(color: Theme.of(context).colorScheme.primary),
     ),
   );
 
@@ -1420,8 +1506,10 @@ class SettingsPage extends StatelessWidget {
                   Link.connecting => 'Connecting…',
                   Link.offline => 'Off: nothing is sent or received',
                   Link.metered => switch (engine.meteredPolicy) {
-                    MeteredPolicy.never => 'Off: set not to use metered networks',
-                    MeteredPolicy.manual => 'Off on this metered network: switch on to connect',
+                    MeteredPolicy.never =>
+                      'Off: set not to use metered networks',
+                    MeteredPolicy.manual =>
+                      'Off on this metered network: switch on to connect',
                     _ => 'Paused on a metered network: switch on to connect',
                   },
                   Link.failed => 'Could not start',
@@ -1487,7 +1575,9 @@ class SettingsPage extends StatelessWidget {
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(
-                        content: Text('Check in 30 seconds. Leave the app now.'),
+                        content: Text(
+                          'Check in 30 seconds. Leave the app now.',
+                        ),
                       ),
                     );
                   }
@@ -1500,7 +1590,9 @@ class SettingsPage extends StatelessWidget {
                 subtitle: const Text('What the app is doing on the network'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => LogPage(engine: engine)),
+                  MaterialPageRoute<void>(
+                    builder: (_) => LogPage(engine: engine),
+                  ),
                 ),
               ),
               _section(context, 'About'),
@@ -1749,7 +1841,8 @@ class _ChatPageState extends State<ChatPage> {
       final scheme = Theme.of(context).colorScheme;
       final text = Theme.of(context).textTheme;
       final (presence, online) = _presence();
-      final canSend = conv.open && conv.peerJoined && engine.link == Link.online;
+      final canSend =
+          conv.open && conv.peerJoined && engine.link == Link.online;
 
       // Messages oldest first, with a separator before each new day
       final items = <Widget>[];
@@ -1778,7 +1871,9 @@ class _ChatPageState extends State<ChatPage> {
                       conv.name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: text.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+                      style: text.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                     Text(
                       presence,
@@ -1798,11 +1893,26 @@ class _ChatPageState extends State<ChatPage> {
               onSelected: _menu,
               itemBuilder: (context) => [
                 if (conv.safetyCode != null)
-                  const PopupMenuItem(value: 'verify', child: Text('Verify safety code')),
+                  const PopupMenuItem(
+                    value: 'verify',
+                    child: _MenuRow(
+                      Icons.verified_user_outlined,
+                      'Verify safety code',
+                    ),
+                  ),
                 if (conv.invite != null && !conv.peerJoined)
-                  const PopupMenuItem(value: 'invite', child: Text('Show invite')),
-                const PopupMenuItem(value: 'rename', child: Text('Rename')),
-                const PopupMenuItem(value: 'delete', child: Text('Delete')),
+                  const PopupMenuItem(
+                    value: 'invite',
+                    child: _MenuRow(Icons.qr_code_2, 'Show invite'),
+                  ),
+                const PopupMenuItem(
+                  value: 'rename',
+                  child: _MenuRow(Icons.edit_outlined, 'Rename'),
+                ),
+                const PopupMenuItem(
+                  value: 'delete',
+                  child: _MenuRow(Icons.delete_outline, 'Delete'),
+                ),
               ],
             ),
           ],
@@ -1821,7 +1931,8 @@ class _ChatPageState extends State<ChatPage> {
                         reverse: true,
                         padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
                         itemCount: items.length,
-                        itemBuilder: (context, i) => items[items.length - 1 - i],
+                        itemBuilder: (context, i) =>
+                            items[items.length - 1 - i],
                       ),
               ),
               Padding(
@@ -1892,9 +2003,8 @@ class _DayChip extends StatelessWidget {
         ),
         child: Text(
           label,
-          style: Theme.of(
-            context,
-          ).textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+          style: Theme.of(context).textTheme.labelSmall
+              ?.copyWith(color: scheme.onSurfaceVariant),
         ),
       ),
     );
@@ -1922,9 +2032,8 @@ class _Bubble extends StatelessWidget {
       child: GestureDetector(
         onLongPress: () {
           unawaited(Clipboard.setData(ClipboardData(text: message.text)));
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(const SnackBar(content: Text('Message copied')));
+          ScaffoldMessenger.of(context)
+              .showSnackBar(const SnackBar(content: Text('Message copied')));
         },
         child: Container(
           constraints: BoxConstraints(
@@ -1945,7 +2054,10 @@ class _Bubble extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(message.text, style: text.bodyLarge?.copyWith(color: foreground)),
+                Text(
+                  message.text,
+                  style: text.bodyLarge?.copyWith(color: foreground),
+                ),
                 const SizedBox(height: 2),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.end,
