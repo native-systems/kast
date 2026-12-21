@@ -123,6 +123,9 @@ Wi-Fi that Android treats as metered, such as a phone hotspot:
   until the network stops being metered.
 - **Use like any network**: no difference from Wi-Fi. Combining this with
   "Stay connected" shows a warning first, whichever of the two is chosen last.
+- **Connect manually**: stays detached, with no notification and no background
+  checks. **Connect** on the contact list, the strip at the top of a chat, or
+  the Online switch in Settings connects until the app leaves the screen.
 - **Never use**: stays detached until the network is unmetered again.
 
 Each background check asks Android for the current state of the network before

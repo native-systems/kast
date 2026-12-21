@@ -229,6 +229,10 @@ enum MeteredPolicy {
   /// Hold back until the user agrees, in the app or from a notification
   ask,
 
+  /// Stay disconnected until the user connects by hand in the app; that
+  /// lasts while the app is on screen, and nothing runs in the background
+  manual,
+
   /// Never connect on it
   never,
 }
@@ -281,7 +285,7 @@ class ChatEngine extends ChangeNotifier {
       metered &&
       switch (meteredPolicy) {
         MeteredPolicy.use => false,
-        MeteredPolicy.ask => !allowMetered,
+        MeteredPolicy.ask || MeteredPolicy.manual => !allowMetered,
         MeteredPolicy.never => true,
       };
 
@@ -381,7 +385,8 @@ class ChatEngine extends ChangeNotifier {
     offline = (j['offline'] as bool?) ?? false;
     checkMinutes = (j['check_minutes'] as int?) ?? 0;
     meteredPolicy = MeteredPolicy.values.asNameMap()[j['metered_policy']] ?? MeteredPolicy.ask;
-    allowMetered = (j['metered_allowed'] as bool?) ?? false;
+    allowMetered =
+        meteredPolicy != MeteredPolicy.manual && ((j['metered_allowed'] as bool?) ?? false);
     _askedMetered = (j['metered_asked'] as bool?) ?? false;
     showDetails = (j['show_details'] as bool?) ?? false;
     conversations.addAll(
@@ -824,9 +829,17 @@ class ChatEngine extends ChangeNotifier {
       // Always queued: it runs after any disconnect still in progress, and
       // does nothing if the node is connected
       _serial('reconnect', _resume);
-    } else if (!backgroundReceive) {
-      // No grace period: Android may freeze the app within seconds
-      _serial('disconnect', _suspend);
+    } else {
+      if (meteredPolicy == MeteredPolicy.manual && allowMetered) {
+        // A connection made by hand ends when the app leaves the screen
+        allowMetered = false;
+        unawaited(_saveProfile());
+        notifyListeners();
+      }
+      if (!backgroundReceive || meteredHold) {
+        // No grace period: Android may freeze the app within seconds
+        _serial('disconnect', _suspend);
+      }
     }
   }
 

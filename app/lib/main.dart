@@ -752,7 +752,9 @@ class _LinkBanner extends StatelessWidget {
         );
       case Link.metered:
         icon = Icons.data_saver_on_outlined;
-        message = 'Paused to save data on a metered network.';
+        message = engine.meteredPolicy == MeteredPolicy.manual
+            ? 'Not connected: this network is metered.'
+            : 'Paused to save data on a metered network.';
         action = 'Connect';
         onAction = () => _connect(context, engine);
       case Link.failed:
@@ -761,8 +763,9 @@ class _LinkBanner extends StatelessWidget {
       case Link.online when engine.metered:
         icon = Icons.data_usage;
         message = 'Connected on a metered network.';
-        if (engine.meteredPolicy == MeteredPolicy.ask) {
-          action = 'Pause';
+        if (engine.meteredPolicy == MeteredPolicy.ask ||
+            engine.meteredPolicy == MeteredPolicy.manual) {
+          action = engine.meteredPolicy == MeteredPolicy.manual ? 'Disconnect' : 'Pause';
           onAction = () => engine.setAllowMetered(false);
         }
       default:
@@ -791,6 +794,62 @@ class _LinkBanner extends StatelessWidget {
               child: Text(action),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// A thin strip under a chat's header while the app is off the network
+class _ChatLinkStrip extends StatelessWidget {
+  const _ChatLinkStrip({required this.engine});
+
+  final ChatEngine engine;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final String message;
+    String? action;
+    switch (engine.link) {
+      case Link.offline:
+        message = 'Offline';
+        action = 'Go online';
+      case Link.metered when engine.meteredPolicy == MeteredPolicy.never:
+        message = 'Not connected · metered networks are off';
+      case Link.metered:
+        message = 'Not connected · metered network';
+        action = 'Connect';
+      default:
+        return const SizedBox.shrink();
+    }
+    return Material(
+      color: scheme.secondaryContainer,
+      child: InkWell(
+        onTap: action == null ? null : () => _connect(context, engine),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+          child: Row(
+            children: [
+              Icon(Icons.cloud_off_outlined, size: 16, color: scheme.onSecondaryContainer),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  message,
+                  style: TextStyle(fontSize: 13, color: scheme.onSecondaryContainer),
+                ),
+              ),
+              if (action != null)
+                Text(
+                  action,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: scheme.primary,
+                  ),
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1118,21 +1177,20 @@ class SettingsPage extends StatelessWidget {
 
   final ChatEngine engine;
 
-  String _meteredLabel() => switch (engine.meteredPolicy) {
+  static String _policyLabel(MeteredPolicy p) => switch (p) {
     MeteredPolicy.use => 'Use like any network',
     MeteredPolicy.ask => 'Ask first',
+    MeteredPolicy.manual => 'Connect manually',
     MeteredPolicy.never => 'Never use',
   };
+
+  String _meteredLabel() => _policyLabel(engine.meteredPolicy);
 
   Future<void> _chooseMetered(BuildContext context) async {
     final scheme = Theme.of(context).colorScheme;
     Widget option(BuildContext context, MeteredPolicy value, String hint) {
       final selected = engine.meteredPolicy == value;
-      final label = switch (value) {
-        MeteredPolicy.use => 'Use like any network',
-        MeteredPolicy.ask => 'Ask first',
-        MeteredPolicy.never => 'Never use',
-      };
+      final label = _policyLabel(value);
       return ListTile(
         leading: Icon(
           selected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
@@ -1177,6 +1235,12 @@ class SettingsPage extends StatelessWidget {
               MeteredPolicy.ask,
               'Pause, then ask in the app or with a notification before '
                   'using the network.',
+            ),
+            option(
+              context,
+              MeteredPolicy.manual,
+              'Stay disconnected until you tap Connect in the app. Nothing '
+                  'is received while Kast is closed.',
             ),
             option(
               context,
@@ -1355,12 +1419,29 @@ class SettingsPage extends StatelessWidget {
                   Link.online => 'Connected to the network',
                   Link.connecting => 'Connecting…',
                   Link.offline => 'Off: nothing is sent or received',
-                  Link.metered => 'Paused on a metered network',
+                  Link.metered => switch (engine.meteredPolicy) {
+                    MeteredPolicy.never => 'Off: set not to use metered networks',
+                    MeteredPolicy.manual => 'Off on this metered network: switch on to connect',
+                    _ => 'Paused on a metered network: switch on to connect',
+                  },
                   Link.failed => 'Could not start',
                 }),
-                value: !engine.offline,
-                onChanged: engine.canSwitchConnection
-                    ? (on) => on ? _connect(context, engine) : engine.setOffline(true)
+                // Shows whether the app is on the network now, so that a
+                // metered pause reads as off and can be switched on by hand
+                value: !engine.offline && !engine.meteredHold,
+                onChanged:
+                    engine.canSwitchConnection &&
+                        !(engine.link == Link.metered &&
+                            engine.meteredPolicy == MeteredPolicy.never)
+                    ? (on) => on
+                          ? _connect(context, engine)
+                          // On a metered network, off only ends the connection
+                          // made there; elsewhere it is the offline switch
+                          : engine.metered &&
+                                engine.allowMetered &&
+                                engine.meteredPolicy != MeteredPolicy.use
+                          ? engine.setAllowMetered(false)
+                          : engine.setOffline(true)
                     : null,
               ),
               ListTile(
@@ -1729,6 +1810,7 @@ class _ChatPageState extends State<ChatPage> {
         body: SafeArea(
           child: Column(
             children: [
+              _ChatLinkStrip(engine: widget.engine),
               Expanded(
                 child: !conv.peerJoined
                     ? _waitingCard(context)
