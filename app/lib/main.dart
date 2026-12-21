@@ -763,7 +763,77 @@ class _LinkLine extends StatelessWidget {
           style: Theme.of(context).textTheme.bodySmall
               ?.copyWith(color: scheme.onSurfaceVariant),
         ),
+        _Rate(engine: engine),
       ],
+    );
+  }
+}
+
+/// The app's current data rate, up and down together, as Android measures it
+class _Rate extends StatefulWidget {
+  const _Rate({required this.engine});
+
+  final ChatEngine engine;
+
+  @override
+  State<_Rate> createState() => _RateState();
+}
+
+class _RateState extends State<_Rate> {
+  static const _every = Duration(seconds: 2);
+
+  Timer? _timer;
+  int? _lastBytes;
+  final _clock = Stopwatch();
+  double? _bytesPerSecond;
+
+  @override
+  void initState() {
+    super.initState();
+    _sample();
+    _timer = Timer.periodic(_every, (_) => _sample());
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _sample() async {
+    if (!widget.engine.inForeground) {
+      // Start afresh on return, not with an average over the time away
+      _lastBytes = null;
+      return;
+    }
+    final bytes = await widget.engine.trafficBytes();
+    if (!mounted) return;
+    final last = _lastBytes;
+    final elapsed = _clock.elapsedMilliseconds;
+    _lastBytes = bytes;
+    _clock
+      ..reset()
+      ..start();
+    setState(() {
+      _bytesPerSecond = bytes == null || last == null || elapsed < 500
+          ? null
+          : (bytes - last) * 1000 / elapsed;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rate = _bytesPerSecond;
+    if (rate == null) return const SizedBox.shrink();
+    final text = rate >= 999500
+        ? '${(rate / 1e6).toStringAsFixed(1)} MB/s'
+        : '${(rate / 1000).round()} kB/s';
+    return Text(
+      '  ·  $text',
+      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
+        fontFeatures: const [FontFeature.tabularFigures()],
+      ),
     );
   }
 }

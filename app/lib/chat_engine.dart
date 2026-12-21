@@ -812,6 +812,16 @@ class ChatEngine extends ChangeNotifier {
     await _serial(value ? 'reconnect' : 'disconnect', value ? _resume : _suspend);
   }
 
+  /// Bytes the app has sent and received since the phone started, counted by
+  /// Android on the wire; null if the system does not say.
+  Future<int?> trafficBytes() async {
+    try {
+      return await _native.invokeMethod<int>('trafficBytes');
+    } on Object {
+      return null;
+    }
+  }
+
   /// Called when the app moves on or off the screen.
   void setForeground(bool foreground) {
     if (inForeground == foreground) {

@@ -109,6 +109,14 @@ class MainActivity : FlutterActivity() {
                         // background check or the service
                         "isVisible" -> result.success(current.get() != null)
                         "isMetered" -> result.success(connectivity.isActiveNetworkMetered)
+                        // Bytes this app has sent and received since the phone started,
+                        // as Android counts them on the wire
+                        "trafficBytes" -> {
+                            val uid = android.os.Process.myUid()
+                            val rx = android.net.TrafficStats.getUidRxBytes(uid)
+                            val tx = android.net.TrafficStats.getUidTxBytes(uid)
+                            result.success(if (rx < 0 || tx < 0) null else rx + tx)
+                        }
                         // Wake up every so often to fetch messages; 0 stops it
                         "scheduleChecks" -> {
                             val minutes = call.argument<Int>("minutes") ?: 0
