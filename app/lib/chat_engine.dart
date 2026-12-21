@@ -1,0 +1,834 @@
+// Messaging logic on top of Veilid. Wire-compatible with the Rust CLI in ../src/main.rs.
+//
+// Each conversation is one DHT record with two writers, created by the inviter:
+//   side 0 (inviter, the record owner)   subkeys  0..32
+//   side 1 (invitee, a schema member)    subkeys 32..64
+// Within a side, the first subkey is a header (next sequence number and the
+// writer's current private route) and the rest is a ring of recent messages.
+//
+// The invite code carries the record key, which includes the record's encryption
+// key, and the invitee's writer keypair. Only the two holders can read or write.
+//
+// Each side also has its own identity keypair, generated on its own device and
+// published in its header. Messages are signed with it and encrypted with a key
+// agreed between the two identities, so a party who only intercepted the invite
+// code cannot read them, and neither side can forge the other's messages. The
+// peer's identity is pinned the first time it is seen; comparing the safety code
+// out of band detects an attacker who used an intercepted invite first.
+//
+// Delivery paths:
+//   route  an app call over the peer's private route; instant, needs both online
+//   dht    the message is written to the record; the peer reads it when next online
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:veilid/veilid.dart';
+
+const _sideSubkeys = 32;
+const _ring = _sideSubkeys - 1;
+const maxTextBytes = 4096;
+const _pollInterval = Duration(seconds: 20);
+final _domain = utf8.encode('kast1');
+const _native = MethodChannel('kast/native');
+
+int _headerSlot(int side) => side * _sideSubkeys;
+int _slot(int side, int seq) => _headerSlot(side) + 1 + (seq - 1) % _ring;
+int _nowMs() => DateTime.now().millisecondsSinceEpoch;
+
+class ChatMessage {
+  ChatMessage({
+    required this.mine,
+    required this.seq,
+    required this.ts,
+    required this.text,
+    this.info = '',
+  });
+
+  factory ChatMessage.fromJson(Map<String, dynamic> j) => ChatMessage(
+    mine: j['mine'] as bool,
+    seq: j['seq'] as int,
+    ts: j['ts'] as int,
+    text: j['text'] as String,
+    info: (j['info'] as String?) ?? '',
+  );
+
+  final bool mine;
+  final int seq;
+  final int ts;
+  final String text;
+
+  /// How the message travelled, for display
+  String info;
+
+  Map<String, dynamic> toJson() => {
+    'mine': mine,
+    'seq': seq,
+    'ts': ts,
+    'text': text,
+    'info': info,
+  };
+}
+
+class Conversation {
+  Conversation({
+    required this.name,
+    required this.id,
+    required this.record,
+    required this.writer,
+    required this.side,
+    required this.identity,
+    this.peerIdentity,
+    this.invite,
+    this.nextSeq = 1,
+    this.seenFloor = 0,
+  }) : key = RecordKey.fromString(record);
+
+  factory Conversation.fromJson(Map<String, dynamic> j) {
+    final c = Conversation(
+      name: j['name'] as String,
+      id: j['id'] as String,
+      record: j['record'] as String,
+      writer: j['writer'] as String,
+      side: j['side'] as int,
+      identity: j['identity'] as String,
+      peerIdentity: j['peer_identity'] as String?,
+      invite: j['invite'] as String?,
+      nextSeq: j['next_seq'] as int,
+      seenFloor: (j['seen_floor'] as int?) ?? 0,
+    );
+    c.seenExtra.addAll(((j['seen_extra'] as List?) ?? []).cast<int>());
+    c.unread = (j['unread'] as int?) ?? 0;
+    c.messages.addAll(
+      ((j['history'] as List?) ?? []).map(
+        (m) => ChatMessage.fromJson(m as Map<String, dynamic>),
+      ),
+    );
+    return c;
+  }
+
+  /// Our name for the contact
+  final String name;
+
+  /// Random id shared by both sides; tags direct messages
+  final String id;
+
+  /// The conversation's record key, including its encryption key
+  final String record;
+
+  /// Our writer keypair for our side of the record
+  final String writer;
+
+  /// 0 if we created the conversation, 1 if we were invited
+  final int side;
+
+  /// Our identity keypair for this conversation; never leaves this device
+  final String identity;
+
+  /// The contact's identity public key, pinned when first seen
+  String? peerIdentity;
+
+  /// The invite code, kept by the inviter so it can be shown again
+  final String? invite;
+
+  final RecordKey key;
+  int nextSeq;
+  int seenFloor;
+  final Set<int> seenExtra = {};
+
+  int unread = 0;
+  final List<ChatMessage> messages = [];
+
+  // Not persisted
+  bool open = false;
+
+  /// Short code both sides can compare to confirm nobody sits between them
+  String? safetyCode;
+
+  /// Set when the contact's side shows a different identity than the pinned one
+  bool identityChanged = false;
+
+  /// Whether the contact has accepted the invite
+  bool get peerJoined => peerIdentity != null;
+  String? peerRouteB64;
+  RouteId? peerRoute;
+
+  int get peerSide => 1 - side;
+  bool seen(int seq) => seq <= seenFloor || seenExtra.contains(seq);
+
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    'id': id,
+    'record': record,
+    'writer': writer,
+    'side': side,
+    'identity': identity,
+    'peer_identity': peerIdentity,
+    'invite': invite,
+    'next_seq': nextSeq,
+    'seen_floor': seenFloor,
+    'seen_extra': seenExtra.toList(),
+    'unread': unread,
+    'history': messages.map((m) => m.toJson()).toList(),
+  };
+}
+
+enum EnginePhase { starting, ready, failed }
+
+class ChatEngine extends ChangeNotifier {
+  EnginePhase phase = EnginePhase.starting;
+  String status = 'Starting…';
+  final List<Conversation> conversations = [];
+  final List<String> log = [];
+
+  /// The conversation on screen, whose incoming messages count as read
+  Conversation? viewing;
+
+  /// Whether the app is on screen; when it is not, new messages are notified
+  bool inForeground = true;
+
+  late File _profileFile;
+  late VeilidRoutingContext _rc;
+  late VeilidCryptoSystem _cs;
+  RouteBlob? _ownRoute;
+  Timer? _pollTimer;
+  StreamSubscription<VeilidUpdate>? _updates;
+
+  /// Chain that runs network work one step at a time, in order
+  Future<void> _queue = Future.value();
+
+  Future<void> _serial(String what, Future<void> Function() f) {
+    final next = _queue.then((_) async {
+      try {
+        await f();
+      } on Object catch (e) {
+        _log('$what failed: $e');
+      }
+    });
+    _queue = next;
+    return next;
+  }
+
+  void _log(String line) {
+    debugPrint('[kast] $line');
+    log.add(line);
+    if (log.length > 200) {
+      log.removeAt(0);
+    }
+    notifyListeners();
+  }
+
+  void _setStatus(EnginePhase p, String s) {
+    phase = p;
+    status = s;
+    _log(s);
+  }
+
+  Future<T> _retry<T>(String what, Future<T> Function() f) async {
+    for (var attempt = 0; ; attempt++) {
+      try {
+        return await f();
+      } on VeilidAPIExceptionTryAgain {
+        if (attempt >= 60) rethrow;
+      } on VeilidAPIExceptionTimeout {
+        if (attempt >= 60) rethrow;
+      }
+      if (attempt == 0) {
+        _log('$what: network not ready, retrying');
+      }
+      await Future<void>.delayed(const Duration(seconds: 1));
+    }
+  }
+
+  // ---------------------------------------------------------------- profile
+
+  Future<void> _loadProfile() async {
+    final dir = await getApplicationSupportDirectory();
+    _profileFile = File('${dir.path}/kast_profile_v3.json');
+    if (!_profileFile.existsSync()) {
+      return;
+    }
+    final j = jsonDecode(await _profileFile.readAsString()) as Map<String, dynamic>;
+    conversations.addAll(
+      ((j['contacts'] as List?) ?? []).map(
+        (c) => Conversation.fromJson(c as Map<String, dynamic>),
+      ),
+    );
+  }
+
+  Future<void> _saveProfile() async {
+    final tmp = File('${_profileFile.path}.tmp');
+    await tmp.writeAsString(
+      jsonEncode({'contacts': conversations.map((c) => c.toJson()).toList()}),
+    );
+    await tmp.rename(_profileFile.path);
+  }
+
+  // ---------------------------------------------------------------- startup
+
+  Future<void> start() async {
+    try {
+      await _loadProfile();
+      notifyListeners();
+
+      Veilid.instance.initializeVeilidCore(
+        const VeilidFFIConfig(
+          logging: VeilidFFIConfigLogging(
+            terminal: VeilidFFIConfigLoggingTerminal(
+              enabled: false,
+              level: VeilidConfigLogLevel.debug,
+            ),
+            api: VeilidFFIConfigLoggingApi(
+              enabled: true,
+              level: VeilidConfigLogLevel.warn,
+            ),
+          ),
+        ).toJson(),
+      );
+
+      final defaults = await getDefaultVeilidConfig(isWeb: false, programName: 'kast');
+      // A phone should use the network, not carry it: do not offer to relay,
+      // route or store data for other nodes. Left on, these moved hundreds of
+      // megabytes per hour. APPM stays on; it is how direct messages arrive.
+      final config = defaults.copyWith(
+        capabilities: const VeilidConfigCapabilities(
+          disable: ['ROUT', 'TUNL', 'SGNL', 'RLAY', 'DIAL', 'DHTV', 'BOOT'],
+        ),
+      );
+      final started = Stopwatch()..start();
+      final stream = await Veilid.instance.startupVeilidCore(config);
+      _updates = stream.listen(_onUpdate);
+      await Veilid.instance.attach();
+      _setStatus(EnginePhase.starting, 'Attaching to the Veilid network…');
+      final state = await Veilid.instance.waitForAttachmentCondition(
+        condition: const VeilidStateAttachmentCondition(
+          optMinState: AttachmentState.attachedWeak,
+          optPublicInternetReady: true,
+        ),
+        timeout: const Duration(seconds: 180),
+      );
+      _log(
+        'attached in ${(started.elapsedMilliseconds / 1000).toStringAsFixed(1)}s '
+        '(${state.state.name})',
+      );
+      _rc = await Veilid.instance.routingContext();
+      _cs = await Veilid.instance.getCryptoSystem(cryptoKindVLD0);
+      try {
+        await _native.invokeMethod<void>('startService');
+      } on Object catch (e) {
+        _log('background service not started: $e');
+      }
+      unawaited(_logNodeInfo());
+
+      _setStatus(EnginePhase.starting, 'Opening conversations…');
+      await _newRoute();
+      for (final c in conversations) {
+        await _open(c);
+      }
+      // Watches are best-effort, so poll as a fallback
+      _pollTimer = Timer.periodic(_pollInterval, (_) => _syncAll());
+      _setStatus(EnginePhase.ready, 'Ready');
+    } on Object catch (e) {
+      _setStatus(EnginePhase.failed, 'Startup failed: $e');
+    }
+  }
+
+  /// Record how this node is connected and how much it has transferred, every
+  /// few minutes, for diagnostics (visible with `adb logcat | grep nodeinfo`).
+  Future<void> _logNodeInfo() async {
+    for (var round = 0; ; round++) {
+      await Future<void>.delayed(Duration(seconds: round == 0 ? 20 : 300));
+      try {
+        final info = await Veilid.instance.debug('nodeinfo');
+        debugPrint('[nodeinfo] ===== round $round');
+        for (final line in info.split('\n')) {
+          debugPrint('[nodeinfo] $line');
+        }
+      } on Object catch (e) {
+        _log('nodeinfo unavailable: $e');
+        return;
+      }
+    }
+  }
+
+  // ----------------------------------------------------------------- crypto
+
+  Uint8List _signedData(Conversation c, Uint8List plain) =>
+      Uint8List.fromList([..._domain, 0x7c, ...utf8.encode(c.id), 0x7c, ...plain]);
+
+  Future<SharedSecret> _shared(Conversation c) => _cs.generateSharedSecret(
+    PublicKey.fromString(c.peerIdentity!),
+    KeyPair.fromString(c.identity).secret,
+    _domain,
+  );
+
+  /// Sign with our identity and encrypt for the peer's.
+  Future<Map<String, dynamic>> _seal(Conversation c, Uint8List plain) async {
+    final own = KeyPair.fromString(c.identity);
+    final sig = await _cs.sign(own.key, own.secret, _signedData(c, plain));
+    final nonce = await _cs.randomNonce();
+    final body = await _cs.encryptAead(plain, nonce, await _shared(c), null);
+    return {
+      'n': base64.encode(nonce.toBytes()),
+      's': base64.encode(sig.value.toBytes()),
+      'b': base64.encode(body),
+    };
+  }
+
+  /// Decrypt and check the peer's signature.
+  Future<Map<String, dynamic>> _unseal(Conversation c, Map<String, dynamic> env) async {
+    final plain = await _cs.decryptAead(
+      base64.decode(env['b'] as String),
+      Nonce.fromBytes(base64.decode(env['n'] as String)),
+      await _shared(c),
+      null,
+    );
+    final sig = Signature(
+      kind: cryptoKindVLD0,
+      value: BareSignature.fromBytes(base64.decode(env['s'] as String)),
+    );
+    final ok = await _cs.verify(
+      PublicKey.fromString(c.peerIdentity!),
+      _signedData(c, plain),
+      sig,
+    );
+    if (!ok) {
+      throw const FormatException('signature does not match the contact');
+    }
+    return jsonDecode(utf8.decode(plain)) as Map<String, dynamic>;
+  }
+
+  Future<void> _updateSafetyCode(Conversation c) async {
+    final peer = c.peerIdentity;
+    if (peer == null) return;
+    final own = KeyPair.fromString(c.identity).key.toString();
+    final pair = own.compareTo(peer) < 0 ? '$own|$peer' : '$peer|$own';
+    final digest = await _cs.generateHash(utf8.encode(pair));
+    final hex = digest.value
+        .toBytes()
+        .sublist(0, 8)
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+    c.safetyCode = [
+      for (var i = 0; i < 16; i += 4) hex.substring(i, i + 4),
+    ].join(' ');
+  }
+
+  void _syncAll() {
+    for (final c in conversations) {
+      if (c.open) {
+        _serial('sync ${c.name}', () => _sync(c));
+      }
+    }
+  }
+
+  Future<void> _newRoute() async {
+    final old = _ownRoute;
+    _ownRoute = null;
+    if (old != null) {
+      try {
+        await Veilid.instance.releasePrivateRoute(old.routeId);
+      } on Object catch (_) {}
+    }
+    final sw = Stopwatch()..start();
+    _ownRoute = await _retry('create route', Veilid.instance.newPrivateRoute);
+    _log('route created in ${sw.elapsedMilliseconds} ms');
+  }
+
+  Future<void> _writeHeader(Conversation c) async {
+    final route = _ownRoute?.blob;
+    final bytes = utf8.encode(
+      jsonEncode({
+        'v': 2,
+        'next': c.nextSeq,
+        'route': route == null ? null : base64.encode(route),
+        'id': KeyPair.fromString(c.identity).key.toString(),
+      }),
+    );
+    await _retry(
+      'publish header',
+      () => _rc.setDHTValue(c.key, _headerSlot(c.side), bytes),
+    );
+  }
+
+  Future<void> _flush(Conversation c, String what) async {
+    final ok = await _rc.flushDHTRecord(c.key, timeout: const Duration(seconds: 60));
+    if (!ok) {
+      _log('$what NOT confirmed on the network within 60s');
+    }
+  }
+
+  /// Open a conversation's record, publish our route in it and catch up.
+  Future<void> _open(Conversation c) async {
+    try {
+      await _retry(
+        'open conversation',
+        () => _rc.openDHTRecord(c.key, writer: KeyPair.fromString(c.writer)),
+      );
+      c.open = true;
+      await _updateSafetyCode(c);
+      await _writeHeader(c);
+      await _sync(c);
+      final ok = await _rc.watchDHTValues(c.key);
+      if (!ok) {
+        _log('${c.name}: watch was not accepted; relying on polling');
+      }
+    } on Object catch (e) {
+      _log('${c.name}: could not open conversation: $e');
+    }
+  }
+
+  // ------------------------------------------------------------- contacts
+
+  void _checkNewName(String name) {
+    if (name.isEmpty) {
+      throw const FormatException('Enter a name for the contact');
+    }
+    if (conversations.any((c) => c.name == name)) {
+      throw FormatException('You already have a contact named $name');
+    }
+  }
+
+  /// Create a conversation and return the invite code to give to the contact.
+  Future<String> createInvite(String rawName) async {
+    final name = rawName.trim();
+    _checkNewName(name);
+    final member = await Veilid.instance.generateKeyPair(cryptoKindVLD0);
+    final memberId = await Veilid.instance.generateMemberId(member.key);
+    final desc = await _rc.createDHTRecord(
+      cryptoKindVLD0,
+      DHTSchema.smpl(
+        oCnt: _sideSubkeys,
+        members: [DHTSchemaMember(mKey: memberId.value, mCnt: _sideSubkeys)],
+      ),
+    );
+    final rng = Random.secure();
+    final id = base64Url
+        .encode(List.generate(12, (_) => rng.nextInt(256)))
+        .replaceAll('=', '');
+    final record = desc.key.toString();
+    final invite = base64Url
+        .encode(utf8.encode(jsonEncode({'id': id, 'k': record, 'w': member.toString()})))
+        .replaceAll('=', '');
+    final c = Conversation(
+      name: name,
+      id: id,
+      record: record,
+      writer: desc.ownerKeyPair!.toString(),
+      side: 0,
+      identity: (await Veilid.instance.generateKeyPair(cryptoKindVLD0)).toString(),
+      invite: invite,
+    )..open = true;
+    conversations.add(c);
+    await _saveProfile();
+    notifyListeners();
+
+    final sw = Stopwatch()..start();
+    await _writeHeader(c);
+    await _flush(c, 'conversation');
+    _log('${c.name}: conversation published in ${sw.elapsedMilliseconds} ms');
+    await _rc.watchDHTValues(c.key);
+    return invite;
+  }
+
+  /// Join the conversation an invite code describes.
+  Future<void> acceptInvite(String rawName, String code) async {
+    final name = rawName.trim();
+    _checkNewName(name);
+    final Map<String, dynamic> j;
+    final Conversation c;
+    try {
+      j =
+          jsonDecode(utf8.decode(base64Url.decode(base64Url.normalize(code.trim()))))
+              as Map<String, dynamic>;
+      c = Conversation(
+        name: name,
+        id: j['id'] as String,
+        record: j['k'] as String,
+        writer: j['w'] as String,
+        side: 1,
+        identity: (await Veilid.instance.generateKeyPair(cryptoKindVLD0)).toString(),
+      );
+      KeyPair.fromString(c.writer);
+    } on Object catch (_) {
+      throw const FormatException('That is not a valid invite code');
+    }
+    if (conversations.any((o) => o.id == c.id)) {
+      throw const FormatException('You are already part of this conversation');
+    }
+    // The inviter's side can only be written with the record owner's key, so
+    // the identity found there is the inviter's
+    await _retry(
+      'open conversation',
+      () => _rc.openDHTRecord(c.key, writer: KeyPair.fromString(c.writer)),
+    );
+    final header = await _retry(
+      'read inviter header',
+      () => _rc.getDHTValue(c.key, _headerSlot(0), forceRefresh: true),
+    );
+    if (header == null) {
+      await _rc.closeDHTRecord(c.key);
+      throw const FormatException(
+        'The invite is not on the network yet; try again shortly',
+      );
+    }
+    c.peerIdentity =
+        (jsonDecode(utf8.decode(header.data)) as Map<String, dynamic>)['id'] as String;
+    conversations.add(c);
+    await _saveProfile();
+    notifyListeners();
+    await _serial('join ${c.name}', () async {
+      await _open(c);
+      await _flush(c, 'conversation');
+      _log('${c.name}: joined conversation');
+    });
+  }
+
+  void markRead(Conversation c) {
+    unawaited(
+      _native
+          .invokeMethod<void>('cancel', {'id': conversations.indexOf(c) + 1})
+          .catchError((Object _) {}),
+    );
+    if (c.unread != 0) {
+      c.unread = 0;
+      unawaited(_saveProfile());
+      notifyListeners();
+    }
+  }
+
+  // ------------------------------------------------------------ messaging
+
+  Future<void> _deliver(Conversation c, Map<String, dynamic> msg, String path) async {
+    final seq = msg['seq'] as int;
+    if (c.seen(seq)) {
+      return;
+    }
+    c.seenExtra.add(seq);
+    while (c.seenExtra.remove(c.seenFloor + 1)) {
+      c.seenFloor++;
+    }
+    final ts = msg['ts'] as int;
+    final lag = _nowMs() - ts;
+    c.messages.add(
+      ChatMessage(
+        mine: false,
+        seq: seq,
+        ts: ts,
+        text: msg['text'] as String,
+        info: 'via $path, $lag ms',
+      ),
+    );
+    if (!identical(viewing, c) || !inForeground) {
+      c.unread++;
+    }
+    if (!inForeground) {
+      unawaited(
+        _native
+            .invokeMethod<void>('notify', {
+              'id': conversations.indexOf(c) + 1,
+              'title': c.name,
+              'body': msg['text'] as String,
+            })
+            .catchError((Object _) {}),
+      );
+    }
+    _log('${c.name}: received #$seq via $path, $lag ms after sending');
+    await _saveProfile();
+    notifyListeners();
+  }
+
+  /// Read the peer's side of the record: their route and any messages we lack.
+  Future<void> _sync(Conversation c) async {
+    final value = await _retry(
+      'read peer header',
+      () => _rc.getDHTValue(c.key, _headerSlot(c.peerSide), forceRefresh: true),
+    );
+    if (value == null) {
+      // The contact has not accepted the invite yet
+      return;
+    }
+    final header = jsonDecode(utf8.decode(value.data)) as Map<String, dynamic>;
+    final peerId = header['id'] as String;
+    if (c.peerIdentity == null) {
+      c.peerIdentity = peerId;
+      await _updateSafetyCode(c);
+      _log('${c.name}: accepted the invite');
+      await _saveProfile();
+      notifyListeners();
+    } else if (c.peerIdentity != peerId) {
+      if (!c.identityChanged) {
+        c.identityChanged = true;
+        _log('${c.name}: WARNING: identity changed; ignoring their side');
+        notifyListeners();
+      }
+      return;
+    }
+    final route = header['route'] as String?;
+    if (route == null) {
+      c.peerRouteB64 = null;
+      c.peerRoute = null;
+    } else if (route != c.peerRouteB64) {
+      try {
+        c.peerRoute = await Veilid.instance.importRemotePrivateRoute(base64.decode(route));
+        c.peerRouteB64 = route;
+        _log('${c.name}: route found; direct delivery available');
+      } on Object catch (e) {
+        _log('${c.name}: could not import route: $e');
+      }
+    }
+
+    final next = header['next'] as int;
+    var first = next - _ring;
+    if (first < 1) first = 1;
+    if (first < c.seenFloor + 1) first = c.seenFloor + 1;
+    for (var seq = first; seq < next; seq++) {
+      if (c.seen(seq)) continue;
+      final v = await _retry(
+        'read message',
+        () => _rc.getDHTValue(c.key, _slot(c.peerSide, seq), forceRefresh: true),
+      );
+      if (v == null) continue;
+      try {
+        final msg = await _unseal(
+          c,
+          jsonDecode(utf8.decode(v.data)) as Map<String, dynamic>,
+        );
+        // Otherwise the slot holds another message; a later sync will retry
+        if (msg['seq'] == seq) {
+          await _deliver(c, msg, 'dht');
+        }
+      } on Object catch (e) {
+        _log('${c.name}: unreadable message #$seq: $e');
+      }
+    }
+  }
+
+  Future<void> send(Conversation c, String text) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty || !c.open || !c.peerJoined) {
+      return;
+    }
+    if (utf8.encode(trimmed).length > maxTextBytes) {
+      _log('message longer than $maxTextBytes bytes; not sent');
+      return;
+    }
+    final seq = c.nextSeq++;
+    final entry = ChatMessage(
+      mine: true,
+      seq: seq,
+      ts: _nowMs(),
+      text: trimmed,
+      info: 'sending…',
+    );
+    c.messages.add(entry);
+    await _saveProfile();
+    notifyListeners();
+    final env = await _seal(
+      c,
+      utf8.encode(jsonEncode({'seq': seq, 'ts': entry.ts, 'text': trimmed})),
+    );
+    final stored = utf8.encode(jsonEncode(env));
+    final direct = utf8.encode(jsonEncode({'c': c.id, 'e': env}));
+
+    final notes = <String>[];
+    void note(String n) {
+      notes.add(n);
+      entry.info = notes.join(' · ');
+      _log('${c.name}: #$seq $n');
+      unawaited(_saveProfile());
+    }
+
+    // Fast path: not queued, so a dead route cannot delay the DHT write
+    final route = c.peerRoute;
+    if (route != null) {
+      final sw = Stopwatch()..start();
+      unawaited(
+        _rc
+            .appCall(TargetRouteId(routeId: route), direct)
+            .then(
+              (_) => note('acknowledged over route in ${sw.elapsedMilliseconds} ms'),
+              onError: (Object e) => note('route failed'),
+            ),
+      );
+    }
+
+    // Reliable path: store in the record for the peer to fetch
+    await _serial('store message', () async {
+      final sw = Stopwatch()..start();
+      await _retry(
+        'store message',
+        () => _rc.setDHTValue(c.key, _slot(c.side, seq), stored),
+      );
+      await _writeHeader(c);
+      await _flush(c, 'message');
+      note('stored in DHT in ${sw.elapsedMilliseconds} ms');
+    });
+  }
+
+  void _onUpdate(VeilidUpdate update) {
+    switch (update) {
+      case VeilidLog(:final logLevel, :final message):
+        debugPrint('[veilid ${logLevel.name}] $message');
+      case VeilidAppCall(:final callId, :final message):
+        // Acknowledge first so the sender is not kept waiting
+        unawaited(
+          Veilid.instance
+              .appCallReply(callId, utf8.encode('ok'))
+              .catchError((Object _) {}),
+        );
+        _serial('direct message', () async {
+          final d = jsonDecode(utf8.decode(message)) as Map<String, dynamic>;
+          final c = conversations.where((c) => c.id == d['c']).firstOrNull;
+          if (c != null && c.peerJoined) {
+            await _deliver(
+              c,
+              await _unseal(c, d['e'] as Map<String, dynamic>),
+              'route',
+            );
+          }
+        });
+      case VeilidUpdateValueChange(:final key):
+        final c = conversations.where((c) => c.key == key).firstOrNull;
+        if (c != null) {
+          _serial('sync ${c.name}', () => _sync(c));
+        }
+      case VeilidUpdateRouteChange(:final deadRoutes, :final deadRemoteRoutes):
+        final own = _ownRoute;
+        if (own != null && deadRoutes.contains(own.routeId.toString())) {
+          _log('our route died; publishing a new one');
+          _serial('publish route', () async {
+            await _newRoute();
+            for (final c in conversations) {
+              if (c.open) {
+                await _writeHeader(c);
+              }
+            }
+          });
+        }
+        for (final c in conversations) {
+          final peer = c.peerRoute;
+          if (peer != null && deadRemoteRoutes.contains(peer.toString())) {
+            _log('${c.name}: route died; looking for a new one');
+            c.peerRoute = null;
+            c.peerRouteB64 = null;
+            _serial('sync ${c.name}', () => _sync(c));
+          }
+        }
+      default:
+        break;
+    }
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    unawaited(_updates?.cancel());
+    super.dispose();
+  }
+}

@@ -1,0 +1,120 @@
+# kast
+
+A proof-of-concept serverless messenger built on the [Veilid](https://veilid.com) network.
+There is no central server: peers find each other and exchange messages through
+Veilid's DHT and private routes.
+
+The repository holds two clients that speak the same protocol:
+
+- a Linux command-line client (Rust, `src/main.rs`)
+- an Android app (Flutter, `app/`)
+
+This is an experiment, not a product. See [Limits](#limits) before relying on it.
+
+## How it works
+
+Each conversation is one Veilid DHT record with two writers, created by the
+person who sends the invite:
+
+| Side | Who | Subkeys |
+|---|---|---|
+| 0 | inviter (record owner) | 0–31 |
+| 1 | invitee (schema member) | 32–63 |
+
+Within a side, the first subkey is a header (next sequence number, the writer's
+current private route, and the writer's identity public key). The other 31
+subkeys are a ring holding the most recent messages.
+
+**Invites.** The invite code contains the record key (which includes the
+record's encryption key) and the invitee's writer keypair. Whoever holds the
+code can join, so it must be sent over a channel you trust.
+
+**Identities.** Each side generates its own identity keypair on its own device
+and publishes the public half in its header. The peer's identity is pinned the
+first time it is seen. Every message is signed with the sender's identity and
+encrypted with a key agreed between the two identities. A party who only
+intercepted the invite code therefore cannot read messages, and neither side can
+forge the other's. Both clients show a safety code; if the two people see the
+same code, nobody used an intercepted invite to sit between them.
+
+**Delivery.** Two paths run side by side, and the receiver removes duplicates by
+sequence number:
+
+- *route*: an app call over the peer's private route. Fast, with an
+  acknowledgement, but both peers must be online.
+- *dht*: the message is written to the sender's side of the record. The peer
+  reads it whenever it is next online.
+
+## Linux client
+
+Requires a Rust toolchain.
+
+```
+cargo build
+./target/debug/kast -p alice invite bob        # prints an invite code
+./target/debug/kast -p bob accept alice <code>
+./target/debug/kast -p alice chat bob          # type lines to send; ctrl-c to quit
+./target/debug/kast -p bob send alice "hello"  # send one message and exit
+./target/debug/kast -p alice contacts
+```
+
+`-p` selects a profile. Each profile is a separate identity and Veilid node,
+stored under `.kast/<profile>/`.
+
+## Android app
+
+Requires Flutter 3.47.1 or newer, the Android SDK with NDK 28.2, and Rust 1.95.0
+with the `aarch64-linux-android` target (Veilid's Flutter plugin compiles its
+Rust core during the build).
+
+```
+cd app
+flutter build apk --release --target-platform android-arm64
+adb install -r build/app/outputs/flutter-apk/app-release.apk
+```
+
+The first build compiles Veilid for Android and takes roughly 25 minutes; later
+builds take a few minutes.
+
+The app shows a contact list with **Invite** and **Accept invite**. While it is
+running it keeps a foreground service (with a permanent notification) and a
+wake lock so the Veilid node stays connected in the background, and it posts a
+notification for each message that arrives while the app is not on screen.
+
+Code shrinking is disabled for release builds, because Veilid loads its Android
+key-storage classes from native code and the shrinker would remove them.
+
+## Test results
+
+One Pixel 10a on home Wi-Fi against one Linux node, Veilid 0.6.0, December 2026.
+A single run of each; indicative, not a benchmark.
+
+| Direction | Sent | Received | Over route | Acknowledgement, median / 90th pct. |
+|---|---|---|---|---|
+| Linux to phone, app open | 60 | 60 | 57 | 456 ms / 873 ms |
+| Linux to phone, app in background, screen off | 60 | 60 | 57 | 500 ms / 810 ms |
+| Phone to Linux, app open | 57 | 57 | 43 | 761 ms / 2008 ms |
+
+Messages not delivered over a route arrived through the DHT instead. Writing a
+message to the DHT took a median of 0.8–0.9 s, with one outlier of 20 s.
+
+## Limits
+
+- **Invite codes are bearer secrets.** Compare safety codes to rule out
+  interception.
+- **Only the latest 31 messages per side are kept in the DHT.** A peer that
+  stays offline while more than 31 messages are sent to it loses the oldest.
+- **Background receiving stops if the app is swiped away** from the recent-apps
+  list, because the Veilid node lives in the app's screen process. Nothing is
+  received after a reboot until the app is opened.
+- **No push notifications.** Receiving in the background means keeping the node
+  and the CPU awake, which costs battery and data.
+- **Heavy data use while running.** A connected Veilid node is constantly pinged
+  by other nodes. On a Pixel 10a on Wi-Fi, Android counted about 270 MB per hour
+  for the idle app, and about 1.2 GB per hour before the app stopped offering
+  relay, routing and DHT storage to other nodes (see the `capabilities` setting
+  in `app/lib/chat_engine.dart`). Treat it as Wi-Fi only.
+- **One device per identity.** There is no multi-device sync, no groups, no
+  attachments, and no message deletion.
+- **Linux client stores keys in plain files** under `.kast/`.
+- **No iOS build.**
