@@ -1098,19 +1098,90 @@ class SettingsPage extends StatelessWidget {
 
   final ChatEngine engine;
 
-  Future<void> _setBackground(BuildContext context, bool value) async {
-    if (!value) {
-      await engine.setBackgroundReceive(false);
+  String _backgroundLabel() => engine.backgroundReceive
+      ? 'Stay connected'
+      : engine.checkMinutes == 0
+      ? 'Only when Kast is open'
+      : engine.checkMinutes == 60
+      ? 'Check every hour'
+      : 'Check every ${engine.checkMinutes} minutes';
+
+  Future<void> _chooseBackground(BuildContext context) async {
+    final scheme = Theme.of(context).colorScheme;
+    Widget option(BuildContext context, String value, String title, String hint) {
+      final current = engine.backgroundReceive ? 'always' : '${engine.checkMinutes}';
+      final selected = current == value;
+      return ListTile(
+        leading: Icon(
+          selected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+          color: selected ? scheme.primary : null,
+        ),
+        title: Text(title),
+        subtitle: Text(hint),
+        onTap: () => Navigator.of(context).pop(value),
+      );
+    }
+
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+              child: Text(
+                'Receive while Kast is closed',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+            ),
+            option(
+              context,
+              '0',
+              'Only when Kast is open',
+              'Messages wait until you open the app. Uses the least data.',
+            ),
+            option(
+              context,
+              '20',
+              'Check every 20 minutes',
+              'Connects briefly, fetches messages and notifies you.',
+            ),
+            option(
+              context,
+              '60',
+              'Check every hour',
+              'The same, less often. Android may delay checks while the '
+                  'phone is idle.',
+            ),
+            option(
+              context,
+              'always',
+              'Stay connected',
+              'Messages arrive at once. Uses hundreds of megabytes per hour.',
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !context.mounted) return;
+    if (choice != 'always') {
+      await engine.setBackgroundMode(always: false, minutes: int.parse(choice));
       return;
     }
+    if (engine.backgroundReceive) return;
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Receive in the background?'),
+        title: const Text('Stay connected?'),
         content: const Text(
-          'Messages will arrive and notify you while the app is closed. '
-          'Staying connected uses a lot of data, hundreds of megabytes per '
-          'hour, and more battery, so it is best kept for Wi-Fi.',
+          'Messages will arrive and notify you at once while the app is '
+          'closed. Staying connected uses a lot of data, hundreds of '
+          'megabytes per hour, and more battery, so it is best kept for Wi-Fi.',
         ),
         actions: [
           TextButton(
@@ -1119,13 +1190,13 @@ class SettingsPage extends StatelessWidget {
           ),
           FilledButton(
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Turn on'),
+            child: const Text('Stay connected'),
           ),
         ],
       ),
     );
     if (ok ?? false) {
-      await engine.setBackgroundReceive(true);
+      await engine.setBackgroundMode(always: true);
     }
   }
 
@@ -1166,16 +1237,13 @@ class SettingsPage extends StatelessWidget {
                     ? (on) => on ? _connect(context, engine) : engine.setOffline(true)
                     : null,
               ),
-              SwitchListTile(
+              ListTile(
                 contentPadding: pad,
-                secondary: const Icon(Icons.notifications_active_outlined),
-                title: const Text('Receive in the background'),
-                subtitle: const Text(
-                  'Stay connected and notify when the app is closed. Uses much '
-                  'more data.',
-                ),
-                value: engine.backgroundReceive,
-                onChanged: (v) => _setBackground(context, v),
+                leading: const Icon(Icons.notifications_active_outlined),
+                title: const Text('Receive while closed'),
+                subtitle: Text(_backgroundLabel()),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _chooseBackground(context),
               ),
               ListTile(
                 contentPadding: pad,
@@ -1199,6 +1267,25 @@ class SettingsPage extends StatelessWidget {
                 ),
                 value: engine.showDetails,
                 onChanged: engine.setShowDetails,
+              ),
+              ListTile(
+                contentPadding: pad,
+                leading: const Icon(Icons.timer_outlined),
+                title: const Text('Test a background check'),
+                subtitle: const Text(
+                  'Runs one check in 30 seconds. Leave the app to see it fetch '
+                  'messages and notify you.',
+                ),
+                onTap: () async {
+                  await engine.checkSoon(30);
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Check in 30 seconds. Leave the app now.'),
+                      ),
+                    );
+                  }
+                },
               ),
               ListTile(
                 contentPadding: pad,

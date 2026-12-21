@@ -239,6 +239,13 @@ class ChatEngine extends ChangeNotifier {
   /// default: a connected node moves hundreds of megabytes per hour.
   bool backgroundReceive = false;
 
+  /// Minutes between brief background checks for messages; 0 for none. Only
+  /// used when [backgroundReceive] is off.
+  int checkMinutes = 0;
+
+  /// Completes when [start] has finished, whether or not it connected
+  final Completer<void> _startup = Completer<void>();
+
   /// Whether the user switched the connection off by hand. Kept across
   /// restarts, so the app never joins the network until it is switched on.
   bool offline = false;
@@ -348,6 +355,7 @@ class ChatEngine extends ChangeNotifier {
     final j = jsonDecode(await _profileFile.readAsString()) as Map<String, dynamic>;
     backgroundReceive = (j['background_receive'] as bool?) ?? false;
     offline = (j['offline'] as bool?) ?? false;
+    checkMinutes = (j['check_minutes'] as int?) ?? 0;
     showDetails = (j['show_details'] as bool?) ?? false;
     conversations.addAll(
       ((j['contacts'] as List?) ?? []).map(
@@ -362,6 +370,7 @@ class ChatEngine extends ChangeNotifier {
       jsonEncode({
         'background_receive': backgroundReceive,
         'offline': offline,
+        'check_minutes': checkMinutes,
         'show_details': showDetails,
         'contacts': conversations.map((c) => c.toJson()).toList(),
       }),
@@ -373,7 +382,24 @@ class ChatEngine extends ChangeNotifier {
 
   Future<void> start() async {
     try {
+      // First, so that calls from the Android side are not lost
+      _native.setMethodCallHandler((call) async {
+        switch (call.method) {
+          case 'metered':
+            _onMetered(call.arguments as bool);
+          case 'backgroundCheck':
+            return backgroundCheck();
+        }
+        return null;
+      });
       await _loadProfile();
+      try {
+        await _native.invokeMethod<void>('ready');
+        // False when Android started the app for a background check
+        inForeground = (await _native.invokeMethod<bool>('isVisible')) ?? true;
+      } on Object catch (e) {
+        _log('could not reach the Android side: $e');
+      }
       notifyListeners();
 
       Veilid.instance.initializeVeilidCore(
@@ -405,11 +431,6 @@ class ChatEngine extends ChangeNotifier {
       _updates = stream.listen(_onUpdate);
       _rc = await Veilid.instance.routingContext();
       _cs = await Veilid.instance.getCryptoSystem(cryptoKindVLD0);
-      _native.setMethodCallHandler((call) async {
-        if (call.method == 'metered') {
-          _onMetered(call.arguments as bool);
-        }
-      });
       try {
         metered = (await _native.invokeMethod<bool>('isMetered')) ?? false;
       } on Object catch (e) {
@@ -418,10 +439,13 @@ class ChatEngine extends ChangeNotifier {
       if (backgroundReceive && !offline) {
         await _setService(running: true);
       }
-      if (offline || meteredHold) {
+      if (_wantDetached) {
         // Conversations are opened once the node connects
         _suspended = true;
-        _setStatus(EnginePhase.starting, _detachedStatus);
+        _setStatus(
+          EnginePhase.starting,
+          offline || meteredHold ? _detachedStatus : 'Disconnected in background',
+        );
         return;
       }
       await Veilid.instance.attach();
@@ -451,6 +475,8 @@ class ChatEngine extends ChangeNotifier {
       unawaited(_serial('disconnect', _suspend));
     } on Object catch (e) {
       _setStatus(EnginePhase.failed, 'Startup failed: $e');
+    } finally {
+      _startup.complete();
     }
   }
 
@@ -545,12 +571,108 @@ class ChatEngine extends ChangeNotifier {
     }
   }
 
-  Future<void> setBackgroundReceive(bool value) async {
-    backgroundReceive = value;
+  /// Choose how messages arrive while the app is closed: stay connected
+  /// ([always]), connect briefly every [minutes], or neither.
+  Future<void> setBackgroundMode({required bool always, int minutes = 0}) async {
+    backgroundReceive = always;
+    checkMinutes = always ? 0 : minutes;
     await _saveProfile();
-    await _setService(running: value && !offline);
-    _log('stay connected in background: ${value ? 'on' : 'off'}');
+    await _setService(running: always && !offline);
+    try {
+      await _native.invokeMethod<void>('scheduleChecks', {'minutes': checkMinutes});
+    } on Object catch (e) {
+      _log('could not schedule background checks: $e');
+    }
+    _log(
+      always
+          ? 'background: stay connected'
+          : checkMinutes > 0
+          ? 'background: check every $checkMinutes minutes'
+          : 'background: off',
+    );
     notifyListeners();
+  }
+
+  /// Run one background check shortly, whatever the schedule says.
+  Future<void> checkSoon(int seconds) async {
+    await _native.invokeMethod<void>('checkSoon', {'seconds': seconds});
+    _log('background check requested in $seconds s');
+  }
+
+  /// Called by Android on a schedule while the app is closed: connect, fetch
+  /// waiting messages (which notifies), and disconnect again.
+  Future<String> backgroundCheck() async {
+    _log('background check: requested');
+    await _startup.future;
+    var outcome = 'failed';
+    await _serial('background check', () async {
+      outcome = await _check();
+    });
+    _log('background check: $outcome');
+    return outcome;
+  }
+
+  Future<String> _check() async {
+    if (phase == EnginePhase.failed) return 'skipped: not started';
+    if (inForeground) return 'skipped: app on screen';
+    if (offline) return 'skipped: offline';
+    if (meteredHold) return 'skipped: metered network';
+    if (backgroundReceive || !_suspended) return 'skipped: already connected';
+    final sw = Stopwatch()..start();
+    final before = conversations.fold(0, (n, c) => n + c.unread);
+    await Veilid.instance.attach();
+    RouteBlob? probe;
+    try {
+      final state = await Veilid.instance.waitForAttachmentCondition(
+        condition: const VeilidStateAttachmentCondition(
+          optMinState: AttachmentState.attachedWeak,
+          optPublicInternetReady: true,
+        ),
+        timeout: const Duration(seconds: 60),
+      );
+      _log('background check: attached in ${sw.elapsedMilliseconds} ms (${state.state.name})');
+      // Veilid can report attached before it can reach anyone, and reads then
+      // quietly return old local data. Building a route only succeeds once
+      // the network really answers, so use that as the go-ahead.
+      for (var attempt = 0; attempt < 30 && probe == null; attempt++) {
+        try {
+          probe = await Veilid.instance.newPrivateRoute();
+        } on Object catch (_) {
+          await Future<void>.delayed(const Duration(seconds: 1));
+        }
+      }
+      _log(
+        probe == null
+            ? 'background check: network not answering; reading anyway'
+            : 'background check: network answering at ${sw.elapsedMilliseconds} ms',
+      );
+      // Read only: no route and no header are published, so contacts keep
+      // using the DHT and the check stays short
+      for (final c in List.of(conversations)) {
+        try {
+          if (!c.open) {
+            await _retry(
+              'open conversation',
+              () => _rc.openDHTRecord(c.key, writer: KeyPair.fromString(c.writer)),
+            );
+            c.open = true;
+            await _updateSafetyCode(c);
+          }
+          await _sync(c);
+        } on Object catch (e) {
+          _log('${c.name}: check failed: $e');
+        }
+      }
+    } finally {
+      if (probe != null) {
+        try {
+          await Veilid.instance.releasePrivateRoute(probe.routeId);
+        } on Object catch (_) {}
+      }
+      await Veilid.instance.detach();
+    }
+    final fresh = conversations.fold(0, (n, c) => n + c.unread) - before;
+    return '$fresh new in ${sw.elapsedMilliseconds} ms';
   }
 
   Future<void> setShowDetails(bool value) async {

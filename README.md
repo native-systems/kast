@@ -99,6 +99,14 @@ connected instead: a foreground service (with a permanent
 notification) and a wake lock keep the Veilid node running, and each message
 that arrives while the app is not on screen posts a notification.
 
+Settings → **Receive while closed** also offers a middle way: **check every 20
+minutes** or **every hour**. Android then wakes the app on that schedule (15
+minutes is its minimum, and it delays checks while the phone lies idle); the
+app connects, fetches waiting messages from the DHT, notifies, and disconnects.
+In four test runs a check took 5–43 seconds and 1–3.5 MB. Between checks the
+phone is unreachable, so senders get one tick. Settings → Test a background
+check runs a single one after 30 seconds.
+
 Settings → **Online** takes the app **offline** by hand, for example
 on a metered connection. Offline, the node is detached and uses no data, the
 background service is stopped, and nothing can be sent or received. The choice

@@ -15,6 +15,14 @@ import android.os.Looper
 import android.os.Build
 import android.os.Bundle
 import androidx.core.app.NotificationCompat
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import java.util.concurrent.TimeUnit
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
@@ -32,7 +40,29 @@ class MainActivity : FlutterActivity() {
     companion object {
         const val MESSAGE_CHANNEL = "kast_messages"
         private const val ENGINE_ID = "kast"
+        private const val CHECK_WORK = "kast_check"
         private var current = WeakReference<MainActivity>(null)
+
+        // The Dart side says when it can take calls; until then they wait here
+        private var channel: MethodChannel? = null
+        private var ready = false
+        private val waiting = mutableListOf<(MethodChannel) -> Unit>()
+
+        /** Run [call] on the main thread once the Dart side is listening. */
+        fun whenReady(call: (MethodChannel) -> Unit) {
+            val ch = channel
+            if (ready && ch != null) call(ch) else waiting.add(call)
+        }
+
+        private fun askForNotifications() {
+            val activity = current.get() ?: return
+            if (Build.VERSION.SDK_INT >= 33 &&
+                activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+            }
+        }
 
         fun engine(context: Context): FlutterEngine {
             FlutterEngineCache.getInstance().get(ENGINE_ID)?.let { return it }
@@ -51,6 +81,7 @@ class MainActivity : FlutterActivity() {
                 NotificationChannel(MESSAGE_CHANNEL, "Messages", NotificationManager.IMPORTANCE_HIGH)
             )
             val channel = MethodChannel(engine.dartExecutor.binaryMessenger, "kast/native")
+            this.channel = channel
             // Tell the Dart side whenever the network in use becomes metered
             // (mobile data, or Wi-Fi that Android treats as metered, such as a
             // phone hotspot) or stops being so
@@ -60,25 +91,62 @@ class MainActivity : FlutterActivity() {
                 object : ConnectivityManager.NetworkCallback() {
                     override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                         val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-                        main.post { channel.invokeMethod("metered", metered) }
+                        main.post { whenReady { it.invokeMethod("metered", metered) } }
                     }
                 }
             )
             channel
                 .setMethodCallHandler { call, result ->
                     when (call.method) {
+                        "ready" -> {
+                            ready = true
+                            waiting.toList().also { waiting.clear() }.forEach { it(channel) }
+                            result.success(null)
+                        }
+                        // Whether a screen exists; false when started by the
+                        // background check or the service
+                        "isVisible" -> result.success(current.get() != null)
                         "isMetered" -> result.success(connectivity.isActiveNetworkMetered)
-                        // Keep the process, and so the Veilid node, running in the background
-                        "startService" -> {
-                            val activity = current.get()
-                            if (activity != null && Build.VERSION.SDK_INT >= 33 &&
-                                activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-                                PackageManager.PERMISSION_GRANTED
-                            ) {
-                                activity.requestPermissions(
-                                    arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1
+                        // Wake up every so often to fetch messages; 0 stops it
+                        "scheduleChecks" -> {
+                            val minutes = call.argument<Int>("minutes") ?: 0
+                            val work = WorkManager.getInstance(app)
+                            if (minutes <= 0) {
+                                work.cancelUniqueWork(CHECK_WORK)
+                            } else {
+                                askForNotifications()
+                                work.enqueueUniquePeriodicWork(
+                                    CHECK_WORK,
+                                    ExistingPeriodicWorkPolicy.UPDATE,
+                                    PeriodicWorkRequestBuilder<CheckWorker>(
+                                        minutes.toLong(), TimeUnit.MINUTES
+                                    ).setConstraints(
+                                        Constraints.Builder()
+                                            .setRequiredNetworkType(NetworkType.CONNECTED)
+                                            .build()
+                                    ).build()
                                 )
                             }
+                            result.success(null)
+                        }
+                        // Keep the process, and so the Veilid node, running in the background
+                        // One check after a short delay, to try the feature
+                        // without waiting for the schedule
+                        "checkSoon" -> {
+                            askForNotifications()
+                            WorkManager.getInstance(app).enqueueUniqueWork(
+                                "kast_check_once",
+                                ExistingWorkPolicy.REPLACE,
+                                OneTimeWorkRequestBuilder<CheckWorker>()
+                                    .setInitialDelay(
+                                        (call.argument<Int>("seconds") ?: 30).toLong(),
+                                        TimeUnit.SECONDS
+                                    ).build()
+                            )
+                            result.success(null)
+                        }
+                        "startService" -> {
+                            askForNotifications()
                             app.startForegroundService(Intent(app, KeepAliveService::class.java))
                             result.success(null)
                         }
@@ -118,6 +186,11 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         current = WeakReference(this)
         super.onCreate(savedInstanceState)
+    }
+
+    override fun onDestroy() {
+        if (current.get() === this) current.clear()
+        super.onDestroy()
     }
 
     override fun provideFlutterEngine(context: Context): FlutterEngine = engine(context)
