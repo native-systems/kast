@@ -96,6 +96,12 @@ background service is stopped, and nothing can be sent or received. The choice
 is kept across restarts, so the app does not join the network until it is
 switched back on; it then fetches missed messages from the DHT.
 
+The app also holds back by itself on a **metered network**: mobile data, or
+Wi-Fi that Android treats as metered, such as a phone hotspot. It detaches when
+the network becomes metered and reconnects when it stops being so. Tapping the
+icon on a metered network asks for confirmation and then connects for as long
+as that network stays in use.
+
 Code shrinking is disabled for release builds, because Veilid loads its Android
 key-storage classes from native code and the shrinker would remove them.
 

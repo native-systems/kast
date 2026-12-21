@@ -204,10 +204,25 @@ class ChatEngine extends ChangeNotifier {
   /// restarts, so the app never joins the network until it is switched on.
   bool offline = false;
 
+  /// Whether the network in use is metered: mobile data, or Wi-Fi that Android
+  /// treats as metered, such as a phone hotspot
+  bool metered = false;
+
+  /// Whether the user chose to connect on the current metered network anyway.
+  /// Forgotten as soon as the network stops being metered.
+  bool allowMetered = false;
+
+  /// Whether the app is holding back from the network because it is metered
+  bool get meteredHold => metered && !allowMetered;
+
   /// Whether the node is detached from the network
   bool _suspended = false;
 
-  bool get _wantDetached => offline || (!inForeground && !backgroundReceive);
+  bool get _wantDetached =>
+      offline || meteredHold || (!inForeground && !backgroundReceive);
+
+  String get _detachedStatus =>
+      offline ? 'Offline' : 'Not connecting: metered network';
 
   /// Whether the connection switch can be used right now
   bool get canSwitchConnection => phase == EnginePhase.ready || _suspended;
@@ -336,10 +351,23 @@ class ChatEngine extends ChangeNotifier {
       _updates = stream.listen(_onUpdate);
       _rc = await Veilid.instance.routingContext();
       _cs = await Veilid.instance.getCryptoSystem(cryptoKindVLD0);
-      if (offline) {
-        // Conversations are opened when the user goes online
+      _native.setMethodCallHandler((call) async {
+        if (call.method == 'metered') {
+          _onMetered(call.arguments as bool);
+        }
+      });
+      try {
+        metered = (await _native.invokeMethod<bool>('isMetered')) ?? false;
+      } on Object catch (e) {
+        _log('could not tell whether the network is metered: $e');
+      }
+      if (backgroundReceive && !offline) {
+        await _setService(running: true);
+      }
+      if (offline || meteredHold) {
+        // Conversations are opened once the node connects
         _suspended = true;
-        _setStatus(EnginePhase.starting, 'Offline');
+        _setStatus(EnginePhase.starting, _detachedStatus);
         return;
       }
       await Veilid.instance.attach();
@@ -355,9 +383,6 @@ class ChatEngine extends ChangeNotifier {
         'attached in ${(started.elapsedMilliseconds / 1000).toStringAsFixed(1)}s '
         '(${state.state.name})',
       );
-      if (backgroundReceive) {
-        await _setService(running: true);
-      }
       unawaited(_logNodeInfo());
 
       _setStatus(EnginePhase.starting, 'Opening conversations…');
@@ -368,6 +393,8 @@ class ChatEngine extends ChangeNotifier {
       // Watches are best-effort, so poll as a fallback
       _pollTimer = Timer.periodic(_pollInterval, (_) => _syncAll());
       _setStatus(EnginePhase.ready, 'Ready');
+      // In case the network became metered or the app left the screen meanwhile
+      unawaited(_serial('disconnect', _suspend));
     } on Object catch (e) {
       _setStatus(EnginePhase.failed, 'Startup failed: $e');
     }
@@ -492,6 +519,27 @@ class ChatEngine extends ChangeNotifier {
     }
   }
 
+  void _onMetered(bool value) {
+    if (metered == value) {
+      return;
+    }
+    metered = value;
+    if (!value) {
+      allowMetered = false;
+    }
+    _log(value ? 'network is metered' : 'network is not metered');
+    notifyListeners();
+    _serial(value ? 'disconnect' : 'reconnect', value ? _suspend : _resume);
+  }
+
+  /// Connect on the current metered network anyway, or stop doing so.
+  Future<void> setAllowMetered(bool value) async {
+    allowMetered = value;
+    _log(value ? 'connecting on a metered network' : 'leaving the metered network');
+    notifyListeners();
+    await _serial(value ? 'reconnect' : 'disconnect', value ? _resume : _suspend);
+  }
+
   /// Called when the app moves on or off the screen.
   void setForeground(bool foreground) {
     if (inForeground == foreground) {
@@ -525,7 +573,9 @@ class ChatEngine extends ChangeNotifier {
     await Veilid.instance.detach();
     _setStatus(
       EnginePhase.starting,
-      offline ? 'Offline' : 'Disconnected in background (${sw.elapsedMilliseconds} ms)',
+      offline || meteredHold
+          ? _detachedStatus
+          : 'Disconnected in background (${sw.elapsedMilliseconds} ms)',
     );
   }
 
@@ -918,7 +968,7 @@ class ChatEngine extends ChangeNotifier {
 
   Future<void> send(Conversation c, String text) async {
     final trimmed = text.trim();
-    if (trimmed.isEmpty || !c.open || !c.peerJoined || offline) {
+    if (trimmed.isEmpty || !c.open || !c.peerJoined || offline || meteredHold) {
       return;
     }
     if (utf8.encode(trimmed).length > maxTextBytes) {

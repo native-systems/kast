@@ -7,6 +7,11 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.Handler
+import android.os.Looper
 import android.os.Build
 import android.os.Bundle
 import androidx.core.app.NotificationCompat
@@ -45,9 +50,24 @@ class MainActivity : FlutterActivity() {
             manager.createNotificationChannel(
                 NotificationChannel(MESSAGE_CHANNEL, "Messages", NotificationManager.IMPORTANCE_HIGH)
             )
-            MethodChannel(engine.dartExecutor.binaryMessenger, "kast/native")
+            val channel = MethodChannel(engine.dartExecutor.binaryMessenger, "kast/native")
+            // Tell the Dart side whenever the network in use becomes metered
+            // (mobile data, or Wi-Fi that Android treats as metered, such as a
+            // phone hotspot) or stops being so
+            val connectivity = app.getSystemService(ConnectivityManager::class.java)
+            val main = Handler(Looper.getMainLooper())
+            connectivity.registerDefaultNetworkCallback(
+                object : ConnectivityManager.NetworkCallback() {
+                    override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                        val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                        main.post { channel.invokeMethod("metered", metered) }
+                    }
+                }
+            )
+            channel
                 .setMethodCallHandler { call, result ->
                     when (call.method) {
+                        "isMetered" -> result.success(connectivity.isActiveNetworkMetered)
                         // Keep the process, and so the Veilid node, running in the background
                         "startService" -> {
                             val activity = current.get()

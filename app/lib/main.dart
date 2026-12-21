@@ -126,6 +126,50 @@ class ContactsPage extends StatelessWidget {
     }
   }
 
+  /// The cloud icon: connect or disconnect by hand. On a metered network the
+  /// app holds back by itself, and connecting needs a confirmation.
+  Future<void> _switchConnection(BuildContext context) async {
+    if (!engine.offline && !engine.meteredHold) {
+      if (engine.metered) {
+        // Back to holding off, so it reconnects by itself on unmetered Wi-Fi
+        await engine.setAllowMetered(false);
+      } else {
+        await engine.setOffline(true);
+      }
+      return;
+    }
+    if (engine.metered) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Connect on a metered network?'),
+          content: const Text(
+            'This network is metered: mobile data, or Wi-Fi shared from a '
+            'phone. While connected, kast uses about 7 MB per minute.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Connect'),
+            ),
+          ],
+        ),
+      );
+      if (!(ok ?? false)) return;
+      // Set before going online, so the node attaches once
+      engine.allowMetered = true;
+    }
+    if (engine.offline) {
+      await engine.setOffline(false);
+    } else {
+      await engine.setAllowMetered(true);
+    }
+  }
+
   Future<void> _contactMenu(BuildContext context, Conversation c) async {
     final choice = await showModalBottomSheet<String>(
       context: context,
@@ -216,10 +260,18 @@ class ContactsPage extends StatelessWidget {
             IconButton(
               tooltip: engine.offline
                   ? 'Offline; tap to connect'
+                  : engine.meteredHold
+                  ? 'Metered network; tap to connect anyway'
                   : 'Connected; tap to go offline',
-              icon: Icon(engine.offline ? Icons.cloud_off : Icons.cloud_done),
+              icon: Icon(
+                engine.offline
+                    ? Icons.cloud_off
+                    : engine.meteredHold
+                    ? Icons.data_saver_on
+                    : Icons.cloud_done,
+              ),
               onPressed: engine.canSwitchConnection
-                  ? () => engine.setOffline(!engine.offline)
+                  ? () => _switchConnection(context)
                   : null,
             ),
             IconButton(
@@ -596,9 +648,12 @@ class _ChatPageState extends State<ChatPage> {
       final scheme = Theme.of(context).colorScheme;
       final invite = conv.invite;
       final String state;
-      final canSend = conv.open && conv.peerJoined && !engine.offline;
+      final held = engine.offline || engine.meteredHold;
+      final canSend = conv.open && conv.peerJoined && !held;
       if (engine.offline) {
         state = 'You are offline; connect from the contact list';
+      } else if (engine.meteredHold) {
+        state = 'Metered network; connect from the contact list';
       } else if (conv.identityChanged) {
         state = 'Warning: their identity changed; new messages are ignored';
       } else if (!conv.peerJoined) {
