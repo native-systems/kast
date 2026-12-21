@@ -18,12 +18,19 @@ person who sends the invite:
 
 | Side | Who | Subkeys |
 |---|---|---|
-| 0 | inviter (record owner) | 0–31 |
-| 1 | invitee (schema member) | 32–63 |
+| 0 | inviter (record owner) | 0–127 |
+| 1 | invitee (schema member) | 128–255 |
 
 Within a side, the first subkey is a header (next sequence number, the writer's
-current private route, and the writer's identity public key). The other 31
+current private route, and the writer's identity public key). The other 127
 subkeys are a ring holding the most recent messages.
+
+Veilid limits each value to 1 MiB divided by the record's subkey count, so the
+count trades history for message length: 128 per side allows about 2,800 bytes
+of text per message. 256 per side was tried and rejected, because the header
+then no longer fits whenever the route in it is large. The count travels in
+the invite; conversations created before it existed keep 32 subkeys per side
+(31 messages, 4,096 bytes of text).
 
 **Invites.** The invite code contains the record key (which includes the
 record's encryption key) and the invitee's writer keypair. Whoever holds the
@@ -135,8 +142,9 @@ up on missed messages 4.5–8.3 s after returning to the screen (four sessions).
 
 - **Invite codes are bearer secrets.** Compare safety codes to rule out
   interception.
-- **Only the latest 31 messages per side are kept in the DHT.** A peer that
-  stays offline while more than 31 messages are sent to it loses the oldest.
+- **Only the latest 127 messages per side are kept in the DHT.** A peer that
+  stays offline while more than 127 messages are sent to it loses the oldest.
+  Missed messages are fetched one at a time, at roughly half a second each.
 - **No push notifications.** In the default on-demand mode nothing is received,
   and nothing is notified, until the app is opened. Staying connected in the
   background keeps the node and the CPU awake, which costs battery and data.

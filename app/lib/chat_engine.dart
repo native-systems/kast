@@ -1,10 +1,11 @@
 // Messaging logic on top of Veilid. Wire-compatible with the Rust CLI in ../src/main.rs.
 //
 // Each conversation is one DHT record with two writers, created by the inviter:
-//   side 0 (inviter, the record owner)   subkeys  0..32
-//   side 1 (invitee, a schema member)    subkeys 32..64
+//   side 0 (inviter, the record owner)   the first half of the subkeys
+//   side 1 (invitee, a schema member)    the second half
 // Within a side, the first subkey is a header (next sequence number and the
 // writer's current private route) and the rest is a ring of recent messages.
+// New conversations have 128 subkeys per side; older ones have 32.
 //
 // The invite code carries the record key, which includes the record's encryption
 // key, and the invitee's writer keypair. Only the two holders can read or write.
@@ -30,15 +31,23 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:veilid/veilid.dart';
 
-const _sideSubkeys = 32;
-const _ring = _sideSubkeys - 1;
+/// Subkeys per side in new conversations. Veilid limits each value to 1 MiB
+/// divided by the record's subkey count, so more subkeys keep more messages
+/// but make the longest possible one shorter: 128 per side keeps 127 messages
+/// of up to about 2,800 bytes of text, and leaves room for the header, whose
+/// route alone can exceed 1,400 bytes.
+const _sideSubkeys = 128;
+
+/// Subkeys per side in conversations created before the count was configurable
+const _legacySideSubkeys = 32;
 const maxTextBytes = 4096;
+
+/// Bytes Veilid adds to a value when it encrypts it for the record
+const _valueOverhead = 64;
 const _pollInterval = Duration(seconds: 20);
 final _domain = utf8.encode('kast1');
 const _native = MethodChannel('kast/native');
 
-int _headerSlot(int side) => side * _sideSubkeys;
-int _slot(int side, int seq) => _headerSlot(side) + 1 + (seq - 1) % _ring;
 int _nowMs() => DateTime.now().millisecondsSinceEpoch;
 
 class ChatMessage {
@@ -87,6 +96,7 @@ class Conversation {
     this.invite,
     this.nextSeq = 1,
     this.seenFloor = 0,
+    this.slots = _legacySideSubkeys,
   }) : key = RecordKey.fromString(record);
 
   factory Conversation.fromJson(Map<String, dynamic> j) {
@@ -101,6 +111,7 @@ class Conversation {
       invite: j['invite'] as String?,
       nextSeq: j['next_seq'] as int,
       seenFloor: (j['seen_floor'] as int?) ?? 0,
+      slots: (j['slots'] as int?) ?? _legacySideSubkeys,
     );
     c.seenExtra.addAll(((j['seen_extra'] as List?) ?? []).cast<int>());
     c.unread = (j['unread'] as int?) ?? 0;
@@ -135,6 +146,18 @@ class Conversation {
 
   /// The invite code, kept by the inviter so it can be shown again
   final String? invite;
+
+  /// Subkeys per side of the record
+  final int slots;
+
+  /// How many of each side's latest messages the record keeps
+  int get ring => slots - 1;
+
+  /// Largest value Veilid accepts in this record
+  int get maxValue => min(32768, 1048576 ~/ (2 * slots)) - _valueOverhead;
+
+  int headerSlot(int side) => side * slots;
+  int slot(int side, int seq) => headerSlot(side) + 1 + (seq - 1) % ring;
 
   final RecordKey key;
   int nextSeq;
@@ -176,6 +199,7 @@ class Conversation {
     'invite': invite,
     'next_seq': nextSeq,
     'seen_floor': seenFloor,
+    'slots': slots,
     'seen_extra': seenExtra.toList(),
     'unread': unread,
     'history': messages.map((m) => m.toJson()).toList(),
@@ -668,17 +692,23 @@ class ChatEngine extends ChangeNotifier {
 
   Future<void> _writeHeader(Conversation c) async {
     final route = _ownRoute?.blob;
-    final bytes = utf8.encode(
+    List<int> encode(String? route) => utf8.encode(
       jsonEncode({
         'v': 2,
         'next': c.nextSeq,
-        'route': route == null ? null : base64.encode(route),
+        'route': route,
         'id': KeyPair.fromString(c.identity).key.toString(),
       }),
     );
+    var bytes = encode(route == null ? null : base64.encode(route));
+    if (bytes.length > c.maxValue) {
+      // Better reachable through the DHT only than not at all
+      _log('${c.name}: route too large to publish; they will use the DHT');
+      bytes = encode(null);
+    }
     await _retry(
       'publish header',
-      () => _rc.setDHTValue(c.key, _headerSlot(c.side), bytes),
+      () => _rc.setDHTValue(c.key, c.headerSlot(c.side), Uint8List.fromList(bytes)),
     );
   }
 
@@ -739,7 +769,16 @@ class ChatEngine extends ChangeNotifier {
         .replaceAll('=', '');
     final record = desc.key.toString();
     final invite = base64Url
-        .encode(utf8.encode(jsonEncode({'id': id, 'k': record, 'w': member.toString()})))
+        .encode(
+          utf8.encode(
+            jsonEncode({
+              'id': id,
+              'k': record,
+              'w': member.toString(),
+              'n': _sideSubkeys,
+            }),
+          ),
+        )
         .replaceAll('=', '');
     final c = Conversation(
       name: name,
@@ -749,6 +788,7 @@ class ChatEngine extends ChangeNotifier {
       side: 0,
       identity: (await Veilid.instance.generateKeyPair(cryptoKindVLD0)).toString(),
       invite: invite,
+      slots: _sideSubkeys,
     )..open = true;
     conversations.add(c);
     await _saveProfile();
@@ -779,6 +819,7 @@ class ChatEngine extends ChangeNotifier {
         writer: j['w'] as String,
         side: 1,
         identity: (await Veilid.instance.generateKeyPair(cryptoKindVLD0)).toString(),
+        slots: (j['n'] as int?) ?? _legacySideSubkeys,
       );
       KeyPair.fromString(c.writer);
     } on Object catch (_) {
@@ -795,7 +836,7 @@ class ChatEngine extends ChangeNotifier {
     );
     final header = await _retry(
       'read inviter header',
-      () => _rc.getDHTValue(c.key, _headerSlot(0), forceRefresh: true),
+      () => _rc.getDHTValue(c.key, c.headerSlot(0), forceRefresh: true),
     );
     if (header == null) {
       await _rc.closeDHTRecord(c.key);
@@ -904,7 +945,7 @@ class ChatEngine extends ChangeNotifier {
     }
     final value = await _retry(
       'read peer header',
-      () => _rc.getDHTValue(c.key, _headerSlot(c.peerSide), forceRefresh: true),
+      () => _rc.getDHTValue(c.key, c.headerSlot(c.peerSide), forceRefresh: true),
     );
     if (value == null) {
       // The contact has not accepted the invite yet
@@ -941,14 +982,14 @@ class ChatEngine extends ChangeNotifier {
     }
 
     final next = header['next'] as int;
-    var first = next - _ring;
+    var first = next - c.ring;
     if (first < 1) first = 1;
     if (first < c.seenFloor + 1) first = c.seenFloor + 1;
     for (var seq = first; seq < next; seq++) {
       if (c.seen(seq)) continue;
       final v = await _retry(
         'read message',
-        () => _rc.getDHTValue(c.key, _slot(c.peerSide, seq), forceRefresh: true),
+        () => _rc.getDHTValue(c.key, c.slot(c.peerSide, seq), forceRefresh: true),
       );
       if (v == null) continue;
       try {
@@ -966,13 +1007,28 @@ class ChatEngine extends ChangeNotifier {
     }
   }
 
+  /// How many bytes too long a message is for a conversation; 0 if it fits.
+  /// The limit is on the stored, encrypted form, so this works that size out.
+  int excessBytes(Conversation c, String text) {
+    final trimmed = text.trim();
+    final plain = utf8
+        .encode(jsonEncode({'seq': c.nextSeq, 'ts': _nowMs(), 'text': trimmed}))
+        .length;
+    // Encryption tag, base64, then the nonce, signature and JSON around them
+    final stored = 4 * ((plain + 16 + 2) ~/ 3) + 150;
+    return max(
+      max(0, stored - c.maxValue),
+      max(0, utf8.encode(trimmed).length - maxTextBytes),
+    );
+  }
+
   Future<void> send(Conversation c, String text) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty || !c.open || !c.peerJoined || offline || meteredHold) {
       return;
     }
-    if (utf8.encode(trimmed).length > maxTextBytes) {
-      _log('message longer than $maxTextBytes bytes; not sent');
+    if (excessBytes(c, trimmed) > 0) {
+      _log('message too long for this conversation; not sent');
       return;
     }
     final seq = c.nextSeq++;
@@ -1020,7 +1076,7 @@ class ChatEngine extends ChangeNotifier {
       final sw = Stopwatch()..start();
       await _retry(
         'store message',
-        () => _rc.setDHTValue(c.key, _slot(c.side, seq), stored),
+        () => _rc.setDHTValue(c.key, c.slot(c.side, seq), stored),
       );
       await _writeHeader(c);
       await _flush(c, 'message');

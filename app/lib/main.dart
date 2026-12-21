@@ -624,6 +624,14 @@ class _ChatPageState extends State<ChatPage> {
   void _send() {
     final text = _textController.text;
     if (text.trim().isEmpty) return;
+    final excess = engine.excessBytes(conv, text);
+    if (excess > 0) {
+      // Leave the text in the field so it can be shortened or split
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Message too long by about $excess bytes')),
+      );
+      return;
+    }
     _textController.clear();
     // Keep the keyboard up so several messages can be typed in a row
     _messageFocus.requestFocus();

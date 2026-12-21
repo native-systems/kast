@@ -33,10 +33,26 @@ use veilid_core::*;
 
 type AnyResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-/// Subkeys per side: one header plus a ring of messages.
-const SIDE_SUBKEYS: u16 = 32;
-const RING: u64 = SIDE_SUBKEYS as u64 - 1;
+/// Subkeys per side in new conversations: one header plus a ring of messages.
+/// Veilid limits each value to 1 MiB divided by the record's subkey count, so
+/// more subkeys keep more messages but make the longest possible one shorter.
+/// 128 per side keeps 127 messages of up to about 2,800 bytes of text, and
+/// leaves room for the header, whose route alone can exceed 1,400 bytes.
+const SIDE_SUBKEYS: u16 = 128;
+/// Subkeys per side in conversations created before the count was configurable.
+const LEGACY_SIDE_SUBKEYS: u16 = 32;
 const MAX_TEXT: usize = 4096;
+/// Bytes Veilid adds to a value when it encrypts it for the record.
+const VALUE_OVERHEAD: usize = 64;
+
+fn legacy_slots() -> u16 {
+    LEGACY_SIDE_SUBKEYS
+}
+
+/// Largest value Veilid accepts in a two-sided record with this many subkeys per side.
+fn max_value(slots: u16) -> usize {
+    (1_048_576 / (2 * slots as usize)).min(32_768) - VALUE_OVERHEAD
+}
 const POLL_INTERVAL: Duration = Duration::from_secs(20);
 
 #[derive(Parser)]
@@ -101,6 +117,9 @@ struct Contact {
     /// What we have already received
     #[serde(default)]
     seen: Seen,
+    /// Subkeys per side of the record
+    #[serde(default = "legacy_slots")]
+    slots: u16,
 }
 
 /// What an invite code decodes to.
@@ -111,6 +130,9 @@ struct Invite {
     k: String,
     /// Invitee's writer keypair
     w: String,
+    /// Subkeys per side of the record
+    #[serde(default = "legacy_slots")]
+    n: u16,
 }
 
 /// Received sequence numbers: everything up to `floor`, plus `extra` above it.
@@ -233,12 +255,12 @@ struct Message {
     text: String,
 }
 
-fn header_slot(side: u8) -> ValueSubkey {
-    side as ValueSubkey * SIDE_SUBKEYS as ValueSubkey
+fn header_slot(side: u8, slots: u16) -> ValueSubkey {
+    side as ValueSubkey * slots as ValueSubkey
 }
 
-fn slot(side: u8, seq: u64) -> ValueSubkey {
-    header_slot(side) + (1 + (seq - 1) % RING) as ValueSubkey
+fn slot(side: u8, seq: u64, slots: u16) -> ValueSubkey {
+    header_slot(side, slots) + (1 + (seq - 1) % (slots as u64 - 1)) as ValueSubkey
 }
 
 fn now_ms() -> u64 {
@@ -362,16 +384,22 @@ impl Node {
         contact: &Contact,
         route: Option<&[u8]>,
     ) -> AnyResult<()> {
-        let side = contact.side;
-        let header = Header {
+        let (side, slots) = (contact.side, contact.slots);
+        let mut header = Header {
             v: 2,
             next: contact.next_seq,
             route: route.map(|b| data_encoding::BASE64.encode(b)),
             id: KeyPair::from_str(&contact.identity)?.key().to_string(),
         };
-        let bytes = serde_json::to_vec(&header)?;
+        let mut bytes = serde_json::to_vec(&header)?;
+        if bytes.len() > max_value(slots) {
+            // Better reachable through the DHT only than not at all
+            status("route too large to publish; the contact will use the DHT");
+            header.route = None;
+            bytes = serde_json::to_vec(&header)?;
+        }
         retry("publish header", || async {
-            self.rc.set_dht_value(key.clone(), header_slot(side), bytes.clone(), None).await
+            self.rc.set_dht_value(key.clone(), header_slot(side, slots), bytes.clone(), None).await
         })
         .await?;
         Ok(())
@@ -421,8 +449,10 @@ impl Node {
             peer_identity: None,
             next_seq: 1,
             seen: Seen::default(),
+            slots: SIDE_SUBKEYS,
         };
-        let invite = Invite { id, k: contact.record.clone(), w: member.to_string() };
+        let invite =
+            Invite { id, k: contact.record.clone(), w: member.to_string(), n: SIDE_SUBKEYS };
         self.profile.contacts.insert(name.to_owned(), contact.clone());
         self.save()?;
 
@@ -454,7 +484,7 @@ impl Node {
         // The inviter's side can only be written with the record owner's key,
         // so the identity found there is the inviter's
         let header = retry("read inviter header", || async {
-            self.rc.get_dht_value(key.clone(), header_slot(0), true).await
+            self.rc.get_dht_value(key.clone(), header_slot(0, invite.n), true).await
         })
         .await?
         .ok_or("the invite is not on the network yet; try again shortly")?;
@@ -468,6 +498,7 @@ impl Node {
             peer_identity: Some(header.id),
             next_seq: 1,
             seen: Seen::default(),
+            slots: invite.n,
         };
         self.profile.contacts.insert(name.to_owned(), contact.clone());
         self.save()?;
@@ -560,8 +591,9 @@ impl Chat {
         let rc = self.node.rc.clone();
         let key = self.key.clone();
         let peer = self.peer_side();
+        let slots = self.contact.slots;
         let Some(value) = retry("read peer header", || async {
-            rc.get_dht_value(key.clone(), header_slot(peer), true).await
+            rc.get_dht_value(key.clone(), header_slot(peer, slots), true).await
         })
         .await?
         else {
@@ -598,13 +630,13 @@ impl Chat {
             _ => {}
         }
 
-        let oldest = header.next.saturating_sub(RING).max(1);
+        let oldest = header.next.saturating_sub(slots as u64 - 1).max(1);
         for seq in oldest.max(self.contact.seen.floor + 1)..header.next {
             if self.contact.seen.contains(seq) {
                 continue;
             }
             let value = retry("read message", || async {
-                rc.get_dht_value(key.clone(), slot(peer, seq), true).await
+                rc.get_dht_value(key.clone(), slot(peer, seq, slots), true).await
             })
             .await?;
             let Some(value) = value else { continue };
@@ -629,6 +661,14 @@ impl Chat {
         let msg = Message { seq, ts: now_ms(), text: text.to_owned() };
         let env = seal(&self.node.api, &self.contact, &serde_json::to_vec(&msg)?)?;
         let bytes = serde_json::to_vec(&env)?;
+        let slots = self.contact.slots;
+        if bytes.len() > max_value(slots) {
+            return Err(format!(
+                "message too long for this conversation by {} bytes",
+                bytes.len() - max_value(slots)
+            )
+            .into());
+        }
         let direct = serde_json::to_vec(&Direct { c: self.contact.id.clone(), e: env })?;
         self.contact.next_seq = seq + 1;
         self.save()?;
@@ -655,7 +695,7 @@ impl Chat {
         let key = self.key.clone();
         let side = self.contact.side;
         retry("store message", || async {
-            rc.set_dht_value(key.clone(), slot(side, seq), bytes.clone(), None).await
+            rc.set_dht_value(key.clone(), slot(side, seq, slots), bytes.clone(), None).await
         })
         .await?;
         self.write_header().await?;
