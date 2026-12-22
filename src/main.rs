@@ -108,7 +108,18 @@ enum Command {
     /// Chat with a contact: lines typed on stdin are sent, incoming messages are printed
     Chat { name: String },
     /// Send one message and exit once it is stored in the DHT
-    Send { name: String, text: String },
+    Send {
+        name: String,
+        /// The message; with --picture, its caption
+        #[arg(default_value = "")]
+        text: String,
+        /// Send this picture, through the store server given by --store
+        #[arg(long)]
+        picture: Option<PathBuf>,
+        /// Store server that holds the encrypted picture until it is fetched
+        #[arg(long, env = "KAST_STORE")]
+        store: Option<String>,
+    },
     /// Create a group and invite contacts to it
     GroupCreate {
         /// Name of the group
@@ -397,6 +408,106 @@ struct Message {
     text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     g: Option<GroupCtl>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    m: Option<Media>,
+}
+
+/// A picture held by a store server, encrypted with a key of its own.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct Media {
+    /// Kind; only "img" so far
+    t: String,
+    /// Where to fetch the encrypted blob
+    u: String,
+    /// Key and nonce it is encrypted with, base64
+    k: String,
+    n: String,
+    /// Size once decrypted
+    #[serde(default)]
+    s: u64,
+}
+
+/// Largest picture sent or fetched, before encryption.
+const MAX_MEDIA: u64 = 8 * 1024 * 1024;
+
+/// Encrypt a file with a fresh key and leave it with a store server.
+fn upload_picture(api: &VeilidAPI, store: &str, path: &std::path::Path) -> AnyResult<Media> {
+    let plain = std::fs::read(path)?;
+    if plain.len() as u64 > MAX_MEDIA {
+        return Err("picture larger than 8 MiB".into());
+    }
+    let crypto = api.crypto()?;
+    let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
+    let key = cs.random_shared_secret();
+    let nonce = cs.random_nonce();
+    let body = cs.encrypt_aead(&plain, &nonce, &key, None)?;
+    let base = store.trim_end_matches('/');
+    let id = tokio::task::block_in_place(|| {
+        ureq::post(&format!("{base}/b"))
+            .set("Content-Type", "application/octet-stream")
+            .send_bytes(&body)
+            .map_err(|e| format!("store server: {e}"))?
+            .into_string()
+            .map_err(|e| format!("store server: {e}"))
+    })?;
+    let id = id.trim();
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("store server gave an unexpected answer".into());
+    }
+    let b64 = &data_encoding::BASE64;
+    Ok(Media {
+        t: "img".into(),
+        u: format!("{base}/b/{id}"),
+        k: b64.encode(key.value().as_ref()),
+        n: b64.encode(nonce.as_ref()),
+        s: plain.len() as u64,
+    })
+}
+
+/// Fetch and decrypt a picture into `dir`; returns where it was saved.
+fn fetch_picture(api: &VeilidAPI, m: &Media, dir: &std::path::Path) -> AnyResult<PathBuf> {
+    use std::io::Read;
+    if !(m.u.starts_with("http://") || m.u.starts_with("https://")) {
+        return Err("not a web address".into());
+    }
+    let mut body = Vec::new();
+    tokio::task::block_in_place(|| -> AnyResult<()> {
+        let reply = ureq::get(&m.u).call().map_err(|e| format!("store server: {e}"))?;
+        reply.into_reader().take(MAX_MEDIA + 1024).read_to_end(&mut body)?;
+        Ok(())
+    })?;
+    let b64 = &data_encoding::BASE64;
+    let crypto = api.crypto()?;
+    let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
+    let key = SharedSecret::new(CRYPTO_KIND_VLD0, BareSharedSecret::new(&b64.decode(m.k.as_bytes())?));
+    let nonce = Nonce::new(&b64.decode(m.n.as_bytes())?);
+    let plain = cs.decrypt_aead(&body, &nonce, &key, None)?;
+    let ext = match plain.as_slice() {
+        [0xff, 0xd8, ..] => "jpg",
+        [0x89, b'P', b'N', b'G', ..] => "png",
+        [b'G', b'I', b'F', ..] => "gif",
+        [b'R', b'I', b'F', b'F', ..] => "webp",
+        _ => "bin",
+    };
+    // Named by us, never by the sender
+    let name: String =
+        m.u.rsplit('/').next().unwrap_or("").chars().filter(char::is_ascii_hexdigit).take(32).collect();
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(format!("{name}.{ext}"));
+    std::fs::write(&path, plain)?;
+    Ok(path)
+}
+
+/// What to print for a message: its text, and for a picture where it was saved.
+fn shown(api: &VeilidAPI, msg: &Message, dir: &std::path::Path) -> String {
+    let Some(m) = &msg.m else {
+        return msg.text.clone();
+    };
+    let picture = match fetch_picture(api, m, dir) {
+        Ok(path) => format!("[picture saved to {}]", path.display()),
+        Err(e) => format!("[picture could not be fetched: {e}]"),
+    };
+    if msg.text.is_empty() { picture } else { format!("{picture} {}", msg.text) }
 }
 
 /// Whether two record key strings name the same record, whether or not each
@@ -506,6 +617,8 @@ struct Node {
     updates: mpsc::UnboundedReceiver<VeilidUpdate>,
     profile_path: PathBuf,
     profile: Profile,
+    /// Where received pictures are saved
+    media_dir: PathBuf,
     /// Records opened besides the conversation's own
     opened: std::sync::Mutex<HashSet<String>>,
 }
@@ -562,7 +675,8 @@ impl Node {
         ));
 
         let rc = api.routing_context()?;
-        Ok(Self { api, rc, updates, profile_path, profile, opened: Default::default() })
+        let media_dir = dir.join("media");
+        Ok(Self { api, rc, updates, profile_path, profile, media_dir, opened: Default::default() })
     }
 
     fn save(&self) -> AnyResult<()> {
@@ -1032,7 +1146,7 @@ impl Chat {
         self.node.profile.groups.insert(name.clone(), group);
         self.node.save()?;
         let reply = GroupCtl { t: "join".into(), gid: ctl.gid, head, ..Default::default() };
-        self.send_msg("", Some(reply)).await?;
+        self.send_msg("", Some(reply), None).await?;
         status(format!("joined group {name}, invited by {}", self.name));
         Ok(())
     }
@@ -1087,7 +1201,8 @@ impl Chat {
         match &msg.g {
             Some(ctl) => self.pending_ctl.push(ctl.clone()),
             None => {
-                println!("< {}    [#{} via {}, {} ms after sending]", msg.text, msg.seq, path, lag)
+                let text = shown(&self.node.api, msg, &self.node.media_dir);
+                println!("< {text}    [#{} via {}, {} ms after sending]", msg.seq, path, lag)
             }
         }
         self.save()
@@ -1181,15 +1296,15 @@ impl Chat {
     }
 
     async fn send(&mut self, text: &str) -> AnyResult<()> {
-        self.send_msg(text, None).await
+        self.send_msg(text, None, None).await
     }
 
-    async fn send_msg(&mut self, text: &str, g: Option<GroupCtl>) -> AnyResult<()> {
+    async fn send_msg(&mut self, text: &str, g: Option<GroupCtl>, m: Option<Media>) -> AnyResult<()> {
         if text.len() > MAX_TEXT {
             return Err(format!("message longer than {MAX_TEXT} bytes").into());
         }
         let seq = self.contact.next_seq;
-        let msg = Message { seq, ts: now_ms(), text: text.to_owned(), g };
+        let msg = Message { seq, ts: now_ms(), text: text.to_owned(), g, m };
         let env = seal(&self.node.api, &self.contact, &serde_json::to_vec(&msg)?)?;
         let bytes = serde_json::to_vec(&env)?;
         let slots = self.contact.slots;
@@ -1462,9 +1577,9 @@ impl GroupChat {
                                 Ok(msg) if msg.seq == seq => {
                                     member.seen.insert(seq);
                                     let lag = now_ms().saturating_sub(msg.ts);
+                                    let text = shown(&self.node.api, &msg, &self.node.media_dir);
                                     println!(
-                                        "< {name}: {}    [#{seq} via dht, {lag} ms after sending]",
-                                        msg.text
+                                        "< {name}: {text}    [#{seq} via dht, {lag} ms after sending]"
                                     );
                                 }
                                 Ok(_) => {}
@@ -1486,9 +1601,13 @@ impl GroupChat {
     }
 
     async fn send(&mut self, text: &str) -> AnyResult<()> {
+        self.send_msg(text, None).await
+    }
+
+    async fn send_msg(&mut self, text: &str, m: Option<Media>) -> AnyResult<()> {
         let seq = self.group.next_seq;
         let slots = self.group.slots;
-        let msg = Message { seq, ts: now_ms(), text: text.to_owned(), g: None };
+        let msg = Message { seq, ts: now_ms(), text: text.to_owned(), g: None, m };
         let bytes = serde_json::to_vec(&msg)?;
         if bytes.len() > max_value_single(slots) {
             return Err("message too long for a group".into());
@@ -1630,10 +1749,13 @@ async fn run() -> AnyResult<()> {
                 Err(e) => Err(e),
             }
         }
-        Command::Send { name, text } if node.profile.groups.contains_key(name) => {
+        Command::Send { name, text, picture, store } if node.profile.groups.contains_key(name) => {
             match GroupChat::open(node, name).await {
                 Ok(mut chat) => {
-                    let r = chat.send(text).await;
+                    let r = match attach(&chat.node.api, picture, store) {
+                        Ok(m) => chat.send_msg(text, m).await,
+                        Err(e) => Err(e),
+                    };
                     chat.close().await.shutdown().await;
                     r
                 }
@@ -1649,9 +1771,12 @@ async fn run() -> AnyResult<()> {
             }
             Err(e) => Err(e),
         },
-        Command::Send { name, text } => match Chat::open(node, name).await {
+        Command::Send { name, text, picture, store } => match Chat::open(node, name).await {
             Ok(mut chat) => {
-                let r = chat.send(text).await;
+                let r = match attach(&chat.node.api, picture, store) {
+                    Ok(m) => chat.send_msg(text, None, m).await,
+                    Err(e) => Err(e),
+                };
                 chat.close().await.shutdown().await;
                 r
             }
@@ -1660,6 +1785,21 @@ async fn run() -> AnyResult<()> {
         Command::Contacts => unreachable!(),
     };
     result
+}
+
+/// Upload the picture a send command names, if it names one.
+fn attach(
+    api: &VeilidAPI,
+    picture: &Option<PathBuf>,
+    store: &Option<String>,
+) -> AnyResult<Option<Media>> {
+    let Some(path) = picture else {
+        return Ok(None);
+    };
+    let store = store.as_deref().ok_or("--picture needs a store server: add --store <address>")?;
+    let m = upload_picture(api, store, path)?;
+    status(format!("picture uploaded to {}", m.u));
+    Ok(Some(m))
 }
 
 /// Create a group and send its invitation to each contact over their conversation.
@@ -1690,7 +1830,7 @@ async fn create_group(mut node: Node, name: &str, contacts: &[String]) -> AnyRes
             g.invited.insert(conversation, contact.clone());
         }
         let sent = match chat.sync().await {
-            Ok(()) => chat.send_msg("", Some(invite)).await,
+            Ok(()) => chat.send_msg("", Some(invite), None).await,
             Err(e) => Err(e),
         };
         match sent {

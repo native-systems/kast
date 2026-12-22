@@ -25,6 +25,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -74,6 +75,8 @@ class ChatMessage {
     required this.text,
     this.info = '',
     this.from,
+    this.media,
+    this.file,
   });
 
   factory ChatMessage.fromJson(Map<String, dynamic> j) => ChatMessage(
@@ -83,6 +86,8 @@ class ChatMessage {
     text: j['text'] as String,
     info: (j['info'] as String?) ?? '',
     from: j['from'] as String?,
+    media: j['m'] as Map<String, dynamic>?,
+    file: j['file'] as String?,
   );
 
   final bool mine;
@@ -92,6 +97,22 @@ class ChatMessage {
 
   /// In a group, the name of the member who sent it
   final String? from;
+
+  /// A picture: where its encrypted form is held, and the key to it
+  final Map<String, dynamic>? media;
+
+  /// Where the picture is on this phone, once fetched
+  String? file;
+
+  /// Being fetched right now, or the last attempt failed; not saved
+  bool fetching = false;
+  bool fetchFailed = false;
+
+  /// What stands for the message in a list or a notification
+  String get summary => text.isNotEmpty || media == null ? text : 'Picture';
+
+  /// The server holding the picture
+  String get mediaHost => Uri.tryParse((media?['u'] as String?) ?? '')?.host ?? '';
 
   /// How the message travelled; shown when delivery details are turned on
   String info;
@@ -109,6 +130,8 @@ class ChatMessage {
     'text': text,
     'info': info,
     if (from != null) 'from': from,
+    if (media != null) 'm': media,
+    if (file != null) 'file': file,
   };
 }
 
@@ -457,6 +480,14 @@ class ChatEngine extends ChangeNotifier {
   /// until we send something ourselves
   bool hidePresence = false;
 
+  /// Store servers that hold our pictures, encrypted, until they are fetched;
+  /// pictures held by one of them are also fetched without asking
+  final List<String> stores = [];
+  late Directory _mediaDir;
+
+  /// Largest picture sent or fetched
+  static const maxMediaBytes = 8 * 1024 * 1024;
+
   Link get link => offline
       ? Link.offline
       : meteredHold
@@ -542,6 +573,7 @@ class ChatEngine extends ChangeNotifier {
   Future<void> _loadProfile() async {
     final dir = await getApplicationSupportDirectory();
     _profileFile = File('${dir.path}/kast_profile_v3.json');
+    _mediaDir = Directory('${dir.path}/media');
     if (!_profileFile.existsSync()) {
       return;
     }
@@ -556,6 +588,7 @@ class ChatEngine extends ChangeNotifier {
     showDetails = (j['show_details'] as bool?) ?? false;
     hidePresence = (j['hide_presence'] as bool?) ?? false;
     unarchiveOnMessage = (j['unarchive_on_message'] as bool?) ?? true;
+    stores.addAll(((j['stores'] as List?) ?? []).cast<String>());
     conversations.addAll(
       ((j['contacts'] as List?) ?? []).map(
         (c) => Conversation.fromJson(c as Map<String, dynamic>),
@@ -587,6 +620,7 @@ class ChatEngine extends ChangeNotifier {
         'show_details': showDetails,
         'hide_presence': hidePresence,
         'unarchive_on_message': unarchiveOnMessage,
+        'stores': stores,
         'contacts': conversations.map((c) => c.toJson()).toList(),
       }),
     );
@@ -1509,6 +1543,12 @@ class ChatEngine extends ChangeNotifier {
       viewing = null;
     }
     c.ackTimer?.cancel();
+    for (final m in c.messages) {
+      final f = m.file;
+      if (f != null) {
+        unawaited(File(f).delete().then((_) {}, onError: (Object _) {}));
+      }
+    }
     await _saveProfile();
     _log('${c.name}: deleted');
     notifyListeners();
@@ -1568,8 +1608,10 @@ class ChatEngine extends ChangeNotifier {
         ts: ts,
         text: text,
         info: 'via $path, $lag ms',
+        media: ctl == null ? msg['m'] as Map<String, dynamic>? : null,
       ),
     );
+    _autoFetch(c.messages.last);
     if (unarchiveOnMessage) {
       c.archived = false;
     }
@@ -1582,7 +1624,7 @@ class ChatEngine extends ChangeNotifier {
             .invokeMethod<void>('notify', {
               'id': c.notificationId,
               'title': c.name,
-              'body': text,
+              'body': c.messages.last.summary,
             })
             .catchError((Object _) {}),
       );
@@ -1763,8 +1805,10 @@ class ChatEngine extends ChangeNotifier {
         text: text,
         info: 'via dht, $lag ms',
         from: m.name,
+        media: msg['m'] as Map<String, dynamic>?,
       ),
     );
+    _autoFetch(c.messages.last);
     if (unarchiveOnMessage) {
       c.archived = false;
     }
@@ -1777,7 +1821,7 @@ class ChatEngine extends ChangeNotifier {
             .invokeMethod<void>('notify', {
               'id': c.notificationId,
               'title': c.name,
-              'body': '${m.name}: $text',
+              'body': '${m.name}: ${c.messages.last.summary}',
             })
             .catchError((Object _) {}),
       );
@@ -1982,6 +2026,199 @@ class ChatEngine extends ChangeNotifier {
     );
   }
 
+  /// One request to a store server; the answer's body, if it succeeded.
+  Future<Uint8List> _http(String method, Uri uri, {Uint8List? body}) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    try {
+      final req = await client.openUrl(method, uri);
+      req.followRedirects = false;
+      if (body != null) {
+        req.headers.contentType = ContentType.binary;
+        req.contentLength = body.length;
+        req.add(body);
+      }
+      final res = await req.close().timeout(const Duration(seconds: 90));
+      final out = BytesBuilder(copy: false);
+      await for (final chunk in res.timeout(const Duration(seconds: 30))) {
+        out.add(chunk);
+        if (out.length > maxMediaBytes + 1024) {
+          throw const HttpException('answer too large');
+        }
+      }
+      if (res.statusCode ~/ 100 != 2) {
+        throw HttpException('the server answered ${res.statusCode}');
+      }
+      return out.takeBytes();
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Add a store server after checking that it answers as one. Returns what
+  /// went wrong, or null.
+  Future<String?> addStore(String input) async {
+    var url = input.trim();
+    if (url.isEmpty) {
+      return 'Enter the server\'s address';
+    }
+    if (!url.contains('://')) {
+      url = 'https://$url';
+    }
+    while (url.endsWith('/')) {
+      url = url.substring(0, url.length - 1);
+    }
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.host.isEmpty || (uri.scheme != 'https' && uri.scheme != 'http')) {
+      return 'Not a valid address';
+    }
+    if (stores.contains(url)) {
+      return 'Already in the list';
+    }
+    try {
+      final info = jsonDecode(utf8.decode(await _http('GET', Uri.parse('$url/'))));
+      if (info is! Map || info['kast_store'] != 1) {
+        return 'That address is not a Kast store server';
+      }
+    } on Object catch (e) {
+      _log('store server $url: $e');
+      return 'Could not reach that server';
+    }
+    stores.add(url);
+    await _saveProfile();
+    notifyListeners();
+    return null;
+  }
+
+  Future<void> removeStore(String url) async {
+    stores.remove(url);
+    await _saveProfile();
+    notifyListeners();
+  }
+
+  /// Whether a picture is held by one of our own store servers
+  bool trustedStore(ChatMessage m) {
+    final u = (m.media?['u'] as String?) ?? '';
+    return stores.any((s) => u.startsWith('$s/b/'));
+  }
+
+  /// Fetch a received picture straight away only from a server we chose: a
+  /// server named by the sender would learn this phone's network address.
+  void _autoFetch(ChatMessage m) {
+    if (m.media != null && m.file == null && trustedStore(m)) {
+      unawaited(fetchMedia(m));
+    }
+  }
+
+  /// Fetch and decrypt a picture, and keep it on the phone.
+  Future<void> fetchMedia(ChatMessage m) async {
+    final media = m.media;
+    if (media == null || m.fetching || m.file != null) {
+      return;
+    }
+    m.fetching = true;
+    m.fetchFailed = false;
+    notifyListeners();
+    try {
+      final uri = Uri.parse(media['u'] as String);
+      if (uri.scheme != 'https' && uri.scheme != 'http') {
+        throw const FormatException('not a web address');
+      }
+      final body = await _http('GET', uri);
+      final plain = await _cs.decryptAead(
+        body,
+        Nonce.fromBytes(base64.decode(media['n'] as String)),
+        SharedSecret(
+          kind: cryptoKindVLD0,
+          value: BareSharedSecret.fromBytes(base64.decode(media['k'] as String)),
+        ),
+        null,
+      );
+      // Named by us, never by the sender
+      final last = uri.pathSegments.isEmpty ? '' : uri.pathSegments.last;
+      final name = RegExp(r'^[0-9a-f]{32}$').hasMatch(last)
+          ? last
+          : 'in-${_nowMs()}-${Random().nextInt(1 << 32)}';
+      await _mediaDir.create(recursive: true);
+      final file = File('${_mediaDir.path}/$name');
+      await file.writeAsBytes(plain, flush: true);
+      m.file = file.path;
+      _log('picture fetched from ${uri.host}: ${plain.length} bytes');
+    } on Object catch (e) {
+      m.fetchFailed = true;
+      _log('picture not fetched: $e');
+    } finally {
+      m.fetching = false;
+    }
+    await _saveProfile();
+    notifyListeners();
+  }
+
+  /// Encrypt a picture, leave it with a store server and send the contact
+  /// where it is and its key. Returns what went wrong, or null.
+  Future<String?> sendPicture(Conversation c, String path) async {
+    if (stores.isEmpty) {
+      return 'No store server is set';
+    }
+    if (!c.open || !c.peerJoined || offline || meteredHold) {
+      return 'Not connected';
+    }
+    final Uint8List plain;
+    try {
+      plain = await File(path).readAsBytes();
+    } on Object {
+      return 'Could not read the picture';
+    }
+    if (plain.length > maxMediaBytes) {
+      return 'That picture is too large';
+    }
+    final key = await _cs.randomSharedSecret();
+    final nonce = await _cs.randomNonce();
+    final body = await _cs.encryptAead(plain, nonce, key, null);
+    String? url;
+    final sw = Stopwatch()..start();
+    for (final store in stores) {
+      try {
+        final id = utf8.decode(await _http('POST', Uri.parse('$store/b'), body: body)).trim();
+        if (RegExp(r'^[0-9a-f]{32}$').hasMatch(id)) {
+          url = '$store/b/$id';
+          break;
+        }
+        _log('store server $store gave an unexpected answer');
+      } on Object catch (e) {
+        _log('store server $store: $e');
+      }
+    }
+    if (url == null) {
+      return 'No store server accepted the picture';
+    }
+    _log('picture uploaded: ${body.length} bytes in ${sw.elapsedMilliseconds} ms');
+    await _mediaDir.create(recursive: true);
+    final file = File('${_mediaDir.path}/${url.substring(url.length - 32)}');
+    await file.writeAsBytes(plain, flush: true);
+    // Choosing the picture took the app off the screen, which may have
+    // disconnected it: the upload needs no connection, the message does
+    for (var i = 0; i < 100 && link != Link.online; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    }
+    if (link != Link.online || offline || meteredHold) {
+      unawaited(file.delete().then((_) {}, onError: (Object _) {}));
+      return 'Not connected: the picture was not sent';
+    }
+    await _post(
+      c,
+      '',
+      media: {
+        't': 'img',
+        'u': url,
+        'k': base64.encode(key.value.toBytes()),
+        'n': base64.encode(nonce.toBytes()),
+        's': plain.length,
+      },
+      file: file.path,
+    );
+    return null;
+  }
+
   Future<void> send(Conversation c, String text) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty) {
@@ -2001,6 +2238,8 @@ class ChatEngine extends ChangeNotifier {
     String text, {
     Map<String, dynamic>? ctl,
     String? shown,
+    Map<String, dynamic>? media,
+    String? file,
   }) async {
     if (!c.open || !c.peerJoined || offline || meteredHold) {
       return;
@@ -2015,13 +2254,15 @@ class ChatEngine extends ChangeNotifier {
         ts: ts,
         text: shown ?? text,
         info: 'sending…',
+        media: media,
+        file: file,
       );
       c.messages.add(entry);
     }
     await _saveProfile();
     notifyListeners();
     final plain = utf8.encode(
-      jsonEncode({'seq': seq, 'ts': ts, 'text': text, 'g': ?ctl}),
+      jsonEncode({'seq': seq, 'ts': ts, 'text': text, 'g': ?ctl, 'm': ?media}),
     );
 
     final notes = <String>[];

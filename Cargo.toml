@@ -8,8 +8,12 @@ publish = false
 [dependencies]
 veilid-core = "0.6.0"
 tokio = { version = "1.43", features = ["macros", "rt-multi-thread", "sync", "time", "signal", "io-util", "io-std"] }
-clap = { version = "4.5", features = ["derive"] }
+clap = { version = "4.5", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 data-encoding = "2.9"
 qrcode = { version = "0.15.0", default-features = false }
+ureq = "2"
+
+[workspace]
+members = ["server"]

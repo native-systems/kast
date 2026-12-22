@@ -88,7 +88,11 @@ cargo build
 ./target/debug/kast -p alice contacts
 ./target/debug/kast -p alice group-create team bob carol   # invite contacts to a new group
 ./target/debug/kast -p alice chat team         # groups are opened by name, like contacts
+./target/debug/kast -p alice send bob --picture cat.jpg --store http://localhost:8787
 ```
+
+Received pictures are saved under `.kast/<profile>/media/`. `--store` can also
+be given as the `KAST_STORE` environment variable.
 
 A profile handles one conversation at a time, so a group invitation is taken up
 when the invited profile next runs `chat` with the inviter, and the creator
@@ -96,6 +100,40 @@ learns of it when it next runs `chat` with that contact.
 
 `-p` selects a profile. Each profile is a separate identity and Veilid node,
 stored under `.kast/<profile>/`.
+
+## Store server and pictures
+
+Pictures do not fit the DHT (32 KB per value), so they travel through a second,
+optional layer: a store-and-fetch server that anyone can run.
+
+```
+cargo run --release -p kast-store -- --listen 0.0.0.0:8787 --dir kast-store-data
+```
+
+| Request | Answer |
+|---|---|
+| `POST /b` with the blob as body | `201` and a random 32-character id |
+| `GET /b/<id>` | the blob |
+| `GET /` | the server's limits, as JSON |
+
+The sender encrypts the picture with a fresh random key (Veilid's
+XChaCha20-Poly1305), uploads the result, and sends the address, key and nonce
+in an ordinary Kast message. The receiver fetches the blob and decrypts it; a
+blob that was altered fails to decrypt. The server therefore never sees a
+picture, a key or a Kast identity. It does see the network addresses of the
+uploader and of whoever fetches, the size and the times, and it could link the
+two addresses. It writes no addresses to its log.
+
+Defaults: blobs up to 8 MiB, kept 30 days, 1 GiB in total (`--max-mb`,
+`--ttl-days`, `--quota-mb`). The server speaks plain HTTP; put it behind a
+reverse proxy for HTTPS, without which a network observer also sees blob ids.
+
+In the app, Settings → **Store servers** lists the servers to use; with none,
+pictures cannot be sent. A picture is scaled to at most 1600 pixels a side and
+uploaded to the first server that accepts it. A received picture is fetched
+automatically only when it is held by a server on the receiver's own list;
+otherwise the chat shows which server holds it and fetches on a tap, because a
+server chosen by the sender learns the receiver's network address.
 
 ## Android app
 
@@ -214,6 +252,19 @@ Single runs, Linux profiles on one machine and a Pixel on Wi-Fi.
 | Group delivery delay | 5 to 30 seconds: change notifications are not always delivered, and polling runs every 20 seconds |
 | Hide when I'm online | Linux contact saw no route; its message reached the phone through the DHT in about 5 seconds |
 
+### Pictures
+
+Single runs, with the store server on the Linux machine and the phone reaching
+it through a tunnel over adb.
+
+| Scenario | Result |
+|---|---|
+| Server alone | Upload and fetch identical; oversize refused (413); unknown or malformed ids 404; quota refused (507); expired blobs removed at start |
+| Linux to Linux, one-to-one and in a group | 400 kB and 1.4 kB files fetched and identical to the originals |
+| Linux to phone, server on the phone's list | Fetched and shown without a tap |
+| Linux to phone, server not on the list | Shown as held by the server; fetched on a tap |
+| Phone to Linux, picked in the system photo picker | Uploaded, fetched on Linux as a valid 1200×900 JPEG |
+
 ## Limits
 
 - **Invite codes are bearer secrets.** Compare safety codes to rule out
@@ -228,6 +279,12 @@ Single runs, Linux profiles on one machine and a Pixel on Wi-Fi.
   own clocks, and delivery takes seconds because it goes through the DHT. The
   member list and read confirmations must fit one header, which holds roughly
   20 members.
+- **Pictures are a first version.** One server holds each picture, with no
+  second copy and no splitting. The sender chooses the server. Nothing limits
+  how much one address may upload. Whether location data inside a photo is
+  removed before sending has not been checked. Pictures in groups have only
+  been tested between Linux clients. A connection made by hand on a metered
+  network ends when the photo picker opens, so the picture is then not sent.
 - **No push notifications.** In the default on-demand mode nothing is received,
   and nothing is notified, until the app is opened. Staying connected in the
   background keeps the node and the CPU awake, which costs battery and data.

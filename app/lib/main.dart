@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
@@ -487,7 +489,7 @@ Widget _conversationTile(
             ? 'You: '
             : last.from != null
             ? '${last.from}: '
-            : ''}${last.text}';
+            : ''}${last.summary}';
   final unread = c.unread > 0;
   final row = ListTile(
     contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
@@ -686,15 +688,25 @@ class _SwipeState extends State<_Swipe> {
             top: 0,
             bottom: 0,
             width: _dx,
-            child: Builder(
-              builder: (context) {
+            // The colours fade between the two states instead of jumping
+            child: TweenAnimationBuilder<double>(
+              tween: Tween(end: _pastFull ? 1 : 0),
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOut,
+              builder: (context, t, _) {
                 final scheme = Theme.of(context).colorScheme;
                 final a = widget.left.first;
-                final color = _pastFull
-                    ? scheme.onPrimary
-                    : scheme.onSecondaryContainer;
+                final color = Color.lerp(
+                  scheme.onSecondaryContainer,
+                  scheme.onPrimary,
+                  t,
+                );
                 return ColoredBox(
-                  color: _pastFull ? scheme.primary : scheme.secondaryContainer,
+                  color: Color.lerp(
+                    scheme.secondaryContainer,
+                    scheme.primary,
+                    t,
+                  )!,
                   child: Align(
                     alignment: Alignment.centerLeft,
                     child: SizedBox(
@@ -2040,6 +2052,25 @@ class SettingsPage extends StatelessWidget {
                 value: engine.unarchiveOnMessage,
                 onChanged: engine.setUnarchiveOnMessage,
               ),
+              _section(context, 'Pictures'),
+              ListTile(
+                contentPadding: pad,
+                leading: const Icon(Icons.dns_outlined),
+                title: const Text('Store servers'),
+                subtitle: Text(
+                  engine.stores.isEmpty
+                      ? 'None: pictures cannot be sent'
+                      : engine.stores.length == 1
+                      ? Uri.parse(engine.stores.first).host
+                      : '${engine.stores.length} servers',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => StoresPage(engine: engine),
+                  ),
+                ),
+              ),
               _section(context, 'Advanced'),
               SwitchListTile(
                 contentPadding: pad,
@@ -2153,6 +2184,7 @@ class ChatPage extends StatefulWidget {
 class _ChatPageState extends State<ChatPage> {
   final _textController = TextEditingController();
   final _messageFocus = FocusNode();
+  bool _sendingPicture = false;
 
   ChatEngine get engine => widget.engine;
   Conversation get conv => widget.conversation;
@@ -2189,6 +2221,82 @@ class _ChatPageState extends State<ChatPage> {
     // Keep the keyboard up so several messages can be typed in a row
     _messageFocus.requestFocus();
     unawaited(engine.send(conv, text));
+  }
+
+  Future<void> _pickPicture() async {
+    if (engine.stores.isEmpty) {
+      final add = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Pictures need a store server'),
+          content: const Text(
+            'Pictures are too large for the Veilid network, so Kast leaves '
+            'them, encrypted, with a store server that you choose.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Not now'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Add a server'),
+            ),
+          ],
+        ),
+      );
+      if (add == true && mounted) {
+        unawaited(
+          Navigator.of(context).push(
+            MaterialPageRoute<void>(builder: (_) => StoresPage(engine: engine)),
+          ),
+        );
+      }
+      return;
+    }
+    final XFile? picked;
+    try {
+      // Scaled down by the system: a photo straight from the camera is
+      // several megabytes
+      picked = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1600,
+        maxHeight: 1600,
+        imageQuality: 80,
+      );
+    } on PlatformException {
+      return;
+    }
+    if (picked == null || !mounted) return;
+    final path = picked.path;
+    final send = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Send to ${conv.name}?'),
+        content: ClipRRect(
+          borderRadius: BorderRadius.circular(12),
+          child: Image.file(File(path), height: 260, fit: BoxFit.contain),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Send'),
+          ),
+        ],
+      ),
+    );
+    if (send != true || !mounted) return;
+    setState(() => _sendingPicture = true);
+    final error = await engine.sendPicture(conv, path);
+    if (!mounted) return;
+    setState(() => _sendingPicture = false);
+    if (error != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
+    }
   }
 
   void _showInvite() {
@@ -2468,7 +2576,9 @@ class _ChatPageState extends State<ChatPage> {
           lastDay = day;
           items.add(_DayChip(_dayLabel(context, day)));
         }
-        items.add(_Bubble(message: m, showDetails: engine.showDetails));
+        items.add(
+          _Bubble(engine: engine, message: m, showDetails: engine.showDetails),
+        );
       }
 
       return Scaffold(
@@ -2555,11 +2665,30 @@ class _ChatPageState extends State<ChatPage> {
                             items[items.length - 1 - i],
                       ),
               ),
+              if (_sendingPicture)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
+                  child: Row(
+                    children: [
+                      const Expanded(child: LinearProgressIndicator()),
+                      const SizedBox(width: 12),
+                      Text('Sending picture…', style: text.labelMedium),
+                    ],
+                  ),
+                ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(12, 4, 8, 8),
+                padding: const EdgeInsets.fromLTRB(4, 4, 8, 8),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
+                    IconButton(
+                      tooltip: 'Send a picture',
+                      icon: const Icon(Icons.image_outlined),
+                      // Stays enabled while reconnecting after the picker
+                      onPressed: conv.open && conv.peerJoined && !_sendingPicture
+                          ? _pickPicture
+                          : null,
+                    ),
                     Expanded(
                       child: TextField(
                         controller: _textController,
@@ -2632,8 +2761,13 @@ class _DayChip extends StatelessWidget {
 }
 
 class _Bubble extends StatelessWidget {
-  const _Bubble({required this.message, required this.showDetails});
+  const _Bubble({
+    required this.engine,
+    required this.message,
+    required this.showDetails,
+  });
 
+  final ChatEngine engine;
   final ChatMessage message;
   final bool showDetails;
 
@@ -2651,6 +2785,7 @@ class _Bubble extends StatelessWidget {
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
       child: GestureDetector(
         onLongPress: () {
+          if (message.text.isEmpty) return;
           unawaited(Clipboard.setData(ClipboardData(text: message.text)));
           ScaffoldMessenger.of(context)
               .showSnackBar(const SnackBar(content: Text('Message copied')));
@@ -2660,7 +2795,9 @@ class _Bubble extends StatelessWidget {
             maxWidth: MediaQuery.sizeOf(context).width * 0.78,
           ),
           margin: const EdgeInsets.symmetric(vertical: 2),
-          padding: const EdgeInsets.fromLTRB(14, 8, 12, 6),
+          padding: message.media != null
+              ? const EdgeInsets.fromLTRB(5, 5, 5, 6)
+              : const EdgeInsets.fromLTRB(14, 8, 12, 6),
           decoration: BoxDecoration(
             color: background,
             borderRadius: BorderRadius.only(
@@ -2685,10 +2822,22 @@ class _Bubble extends StatelessWidget {
                       ),
                     ),
                   ),
-                Text(
-                  message.text,
-                  style: text.bodyLarge?.copyWith(color: foreground),
-                ),
+                if (message.media != null)
+                  _Picture(
+                    engine: engine,
+                    message: message,
+                    foreground: foreground,
+                  ),
+                if (message.text.isNotEmpty)
+                  Padding(
+                    padding: message.media != null
+                        ? const EdgeInsets.fromLTRB(9, 6, 7, 0)
+                        : EdgeInsets.zero,
+                    child: Text(
+                      message.text,
+                      style: text.bodyLarge?.copyWith(color: foreground),
+                    ),
+                  ),
                 const SizedBox(height: 2),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.end,
@@ -2726,4 +2875,233 @@ class _Bubble extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The picture of a message: the image once it is on the phone, and until
+/// then what is happening to it or a prompt to fetch it.
+class _Picture extends StatelessWidget {
+  const _Picture({
+    required this.engine,
+    required this.message,
+    required this.foreground,
+  });
+
+  final ChatEngine engine;
+  final ChatMessage message;
+  final Color foreground;
+
+  static const _side = 220.0;
+
+  Widget _note(BuildContext context, Widget mark, String label) => SizedBox(
+    width: _side,
+    height: 120,
+    child: Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        mark,
+        const SizedBox(height: 8),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Text(
+            label,
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: foreground),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final path = message.file;
+    final Widget child;
+    if (path != null) {
+      child = GestureDetector(
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(builder: (_) => _PictureView(path)),
+        ),
+        child: Image.file(
+          File(path),
+          width: _side,
+          height: _side,
+          fit: BoxFit.cover,
+          // Decoded at the size shown, not at the picture's own
+          cacheWidth: 660,
+          errorBuilder: (context, _, _) => _note(
+            context,
+            Icon(Icons.broken_image_outlined, color: foreground),
+            'This picture cannot be shown',
+          ),
+        ),
+      );
+    } else if (message.fetching) {
+      child = _note(
+        context,
+        SizedBox(
+          width: 22,
+          height: 22,
+          child: CircularProgressIndicator(strokeWidth: 2.5, color: foreground),
+        ),
+        'Fetching picture…',
+      );
+    } else {
+      child = InkWell(
+        onTap: () => engine.fetchMedia(message),
+        child: _note(
+          context,
+          Icon(
+            message.fetchFailed ? Icons.refresh : Icons.download_outlined,
+            color: foreground,
+          ),
+          message.fetchFailed
+              ? 'Could not fetch the picture. Tap to try again.'
+              : 'Picture held by ${message.mediaHost}. Tap to fetch it.',
+        ),
+      );
+    }
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(14),
+      child: Material(color: foreground.withValues(alpha: 0.08), child: child),
+    );
+  }
+}
+
+/// One picture on the whole screen, which can be pinched to zoom
+class _PictureView extends StatelessWidget {
+  const _PictureView(this.path);
+
+  final String path;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: Colors.black,
+    appBar: AppBar(
+      backgroundColor: Colors.black,
+      foregroundColor: Colors.white,
+    ),
+    body: Center(
+      child: InteractiveViewer(
+        maxScale: 5,
+        child: Image.file(File(path)),
+      ),
+    ),
+  );
+}
+
+/// The store servers that hold pictures on their way to a contact
+class StoresPage extends StatefulWidget {
+  const StoresPage({required this.engine, super.key});
+
+  final ChatEngine engine;
+
+  @override
+  State<StoresPage> createState() => _StoresPageState();
+}
+
+class _StoresPageState extends State<StoresPage> {
+  final _address = TextEditingController();
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _address.dispose();
+    super.dispose();
+  }
+
+  Future<void> _add() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final error = await widget.engine.addStore(_address.text);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _error = error;
+      if (error == null) {
+        _address.clear();
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.engine,
+    builder: (context, _) {
+      final scheme = Theme.of(context).colorScheme;
+      final text = Theme.of(context).textTheme;
+      final stores = widget.engine.stores;
+      return Scaffold(
+        appBar: AppBar(title: const Text('Store servers')),
+        body: ListView(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+          children: [
+            Text(
+              'Pictures are too large for the Veilid network. Kast encrypts '
+              'each one on this phone and leaves it with a store server, '
+              'where your contact fetches it. The key travels in the message, '
+              'so the server cannot see the picture. It does see the network '
+              'addresses of both phones and the picture\'s size.\n\n'
+              'Pictures you send go to the first server that accepts them. '
+              'Pictures you receive are fetched without asking only from the '
+              'servers listed here.',
+              style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+            const SizedBox(height: 12),
+            if (stores.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Text(
+                  'No server yet: pictures cannot be sent.',
+                  style: text.bodyMedium?.copyWith(fontStyle: FontStyle.italic),
+                ),
+              ),
+            for (final store in stores)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.dns_outlined),
+                title: Text(store, maxLines: 2, overflow: TextOverflow.ellipsis),
+                trailing: IconButton(
+                  tooltip: 'Remove',
+                  icon: const Icon(Icons.delete_outline),
+                  onPressed: () => widget.engine.removeStore(store),
+                ),
+              ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _address,
+              enabled: !_busy,
+              keyboardType: TextInputType.url,
+              autocorrect: false,
+              decoration: InputDecoration(
+                labelText: 'Server address',
+                hintText: 'store.example.org',
+                errorText: _error,
+                border: const OutlineInputBorder(),
+              ),
+              onSubmitted: (_) => _add(),
+            ),
+            const SizedBox(height: 12),
+            Align(
+              alignment: Alignment.centerRight,
+              child: FilledButton.icon(
+                onPressed: _busy ? null : _add,
+                icon: _busy
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.add),
+                label: const Text('Add server'),
+              ),
+            ),
+          ],
+        ),
+      );
+    },
+  );
 }
