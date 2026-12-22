@@ -118,8 +118,10 @@ join), to scan an invite with the camera (from another phone or from the Linux
 client's terminal), or to paste one as text. Chats show the time and a tick for
 each message: one tick once it is stored for the contact, two once their device
 confirmed it. Settings → Show delivery details adds how each message travelled.
-Long-press a contact to rename or delete it. Deleting removes the conversation
-from the phone only; the contact is not told.
+Swipe a conversation left for Rename and Delete, or right for Archive. Deleting
+removes the conversation from the phone only; the contact is not told. An
+archived conversation moves to the Archived list at the bottom and returns to
+the main list when a new message arrives in it.
 
 By default the app is connected only while it is on screen. It leaves the
 network when it goes to the background, and rejoins and fetches missed messages

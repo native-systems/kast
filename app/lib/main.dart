@@ -467,6 +467,260 @@ void _openChat(
 
 // ----------------------------------------------------------- contact list
 
+/// One row of a conversation list. Swiping it right reveals archive, and
+/// swiping it left reveals rename and delete.
+Widget _conversationTile(
+  BuildContext context,
+  ChatEngine engine,
+  Conversation c,
+) {
+  final scheme = Theme.of(context).colorScheme;
+  final text = Theme.of(context).textTheme;
+  final last = c.messages.isEmpty ? null : c.messages.last;
+  final preview = last == null
+      ? (c.isGroup
+            ? 'No messages yet'
+            : c.peerJoined
+            ? 'Say hello'
+            : 'Invite not accepted yet')
+      : '${last.mine
+            ? 'You: '
+            : last.from != null
+            ? '${last.from}: '
+            : ''}${last.text}';
+  final unread = c.unread > 0;
+  final row = ListTile(
+    contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+    leading: _Avatar(c),
+    title: Text(
+      c.name,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: text.titleMedium?.copyWith(
+        fontWeight: unread ? FontWeight.w700 : FontWeight.w500,
+      ),
+    ),
+    subtitle: Text(
+      preview,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: text.bodyMedium?.copyWith(
+        color: unread ? scheme.onSurface : scheme.onSurfaceVariant,
+        fontStyle: last == null ? FontStyle.italic : null,
+      ),
+    ),
+    trailing: Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        if (last != null)
+          Text(
+            _shortWhen(context, last.ts),
+            style: text.labelSmall?.copyWith(
+              color: unread ? scheme.primary : scheme.onSurfaceVariant,
+            ),
+          ),
+        if (unread) ...[
+          const SizedBox(height: 6),
+          Badge(
+            label: Text('${c.unread}'),
+            backgroundColor: scheme.primary,
+            textColor: scheme.onPrimary,
+          ),
+        ],
+      ],
+    ),
+    onTap: () => _openChat(context, engine, c),
+  );
+  return _Swipe(
+    key: ValueKey(c.id),
+    left: [
+      _SwipeAction(
+        c.archived ? Icons.unarchive_outlined : Icons.archive_outlined,
+        c.archived ? 'Unarchive' : 'Archive',
+        () => engine.setArchived(c, !c.archived),
+      ),
+    ],
+    right: [
+      _SwipeAction(
+        Icons.edit_outlined,
+        'Rename',
+        () => _rename(context, engine, c),
+      ),
+      _SwipeAction(
+        Icons.delete_outline,
+        'Delete',
+        () => _delete(context, engine, c),
+        danger: true,
+      ),
+    ],
+    child: row,
+  );
+}
+
+class _SwipeAction {
+  const _SwipeAction(this.icon, this.label, this.onTap, {this.danger = false});
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool danger;
+}
+
+/// A row that slides sideways to reveal actions behind it, as icons
+class _Swipe extends StatefulWidget {
+  const _Swipe({
+    super.key,
+    required this.left,
+    required this.right,
+    required this.child,
+  });
+
+  /// Revealed on the left by swiping right
+  final List<_SwipeAction> left;
+
+  /// Revealed on the right by swiping left
+  final List<_SwipeAction> right;
+  final Widget child;
+
+  @override
+  State<_Swipe> createState() => _SwipeState();
+}
+
+class _SwipeState extends State<_Swipe> {
+  static const _width = 76.0;
+
+  double _dx = 0;
+  bool _dragging = false;
+
+  double get _max => widget.left.length * _width;
+  double get _min => -widget.right.length * _width;
+
+  void _settle(double velocity) {
+    setState(() {
+      _dragging = false;
+      if (_dx > 0) {
+        _dx = velocity > -300 && (_dx > _max / 2 || velocity > 300) ? _max : 0;
+      } else if (_dx < 0) {
+        _dx = velocity < 300 && (_dx < _min / 2 || velocity < -300) ? _min : 0;
+      }
+    });
+  }
+
+  Widget _button(BuildContext context, _SwipeAction a) {
+    final scheme = Theme.of(context).colorScheme;
+    final color = a.danger ? scheme.error : scheme.onSecondaryContainer;
+    return SizedBox(
+      width: _width,
+      child: Material(
+        color: a.danger ? scheme.errorContainer : scheme.secondaryContainer,
+        child: InkWell(
+          onTap: () {
+            setState(() => _dx = 0);
+            a.onTap();
+          },
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(a.icon, color: color),
+              const SizedBox(height: 4),
+              Text(a.label, style: TextStyle(fontSize: 11, color: color)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    onHorizontalDragStart: (_) => _dragging = true,
+    onHorizontalDragUpdate: (d) =>
+        setState(() => _dx = (_dx + d.delta.dx).clamp(_min, _max)),
+    onHorizontalDragEnd: (d) => _settle(d.primaryVelocity ?? 0),
+    onHorizontalDragCancel: () => _settle(0),
+    child: Stack(
+      children: [
+        // Built only while the row is open or moving, so the actions are not
+        // reachable, by touch or by a screen reader, behind a closed row
+        if (_dx != 0)
+          Positioned.fill(
+            child: Row(
+              children: [
+                for (final a in widget.left) _button(context, a),
+                const Spacer(),
+                for (final a in widget.right) _button(context, a),
+              ],
+            ),
+          ),
+        AnimatedContainer(
+          duration: _dragging
+              ? Duration.zero
+              : const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+          transform: Matrix4.translationValues(_dx, 0, 0),
+          color: Theme.of(context).colorScheme.surface,
+          // While open, a tap on the row only closes it
+          child: _dx == 0
+              ? widget.child
+              : GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() => _dx = 0),
+                  child: IgnorePointer(child: widget.child),
+                ),
+        ),
+      ],
+    ),
+  );
+}
+
+/// The conversations set aside with Archive
+class ArchivedPage extends StatelessWidget {
+  const ArchivedPage({super.key, required this.engine});
+
+  final ChatEngine engine;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: engine,
+    builder: (context, _) {
+      final archived = engine.conversations.where((c) => c.archived).toList()
+        ..sort((a, b) => b.lastActivity.compareTo(a.lastActivity));
+      return Scaffold(
+        appBar: AppBar(title: const Text('Archived')),
+        body: SafeArea(
+          child: archived.isEmpty
+              ? Center(
+                  child: Text(
+                    'No archived conversations',
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                )
+              : ListView(
+                  padding: const EdgeInsets.only(top: 4, bottom: 16),
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+                      child: Text(
+                        'A conversation comes back to the main list when a '
+                        'new message arrives in it.',
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    for (final c in archived)
+                      _conversationTile(context, engine, c),
+                  ],
+                ),
+        ),
+      );
+    },
+  );
+}
+
 class ContactsPage extends StatelessWidget {
   const ContactsPage({required this.engine, super.key});
 
@@ -567,7 +821,9 @@ class ContactsPage extends StatelessWidget {
         .toList();
     if (contacts.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Add a contact first; groups are made of contacts')),
+        const SnackBar(
+          content: Text('Add a contact first; groups are made of contacts'),
+        ),
       );
       return;
     }
@@ -576,7 +832,8 @@ class ContactsPage extends StatelessWidget {
       _GroupSheet(
         contacts: contacts,
         title: 'New group',
-        hint: 'Name the group and choose who to invite. They join '
+        hint:
+            'Name the group and choose who to invite. They join '
             'the next time they are connected.',
         action: 'Create group',
         askName: true,
@@ -610,106 +867,14 @@ class ContactsPage extends StatelessWidget {
     ),
   );
 
-  Future<void> _contactMenu(BuildContext context, Conversation c) async {
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.edit_outlined),
-              title: const Text('Rename'),
-              onTap: () => Navigator.of(context).pop('rename'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.delete_outline),
-              title: const Text('Delete'),
-              onTap: () => Navigator.of(context).pop('delete'),
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
-    );
-    if (!context.mounted) return;
-    if (choice == 'rename') {
-      await _rename(context, engine, c);
-    } else if (choice == 'delete') {
-      await _delete(context, engine, c);
-    }
-  }
-
-  Widget _tile(BuildContext context, Conversation c) {
-    final scheme = Theme.of(context).colorScheme;
-    final text = Theme.of(context).textTheme;
-    final last = c.messages.isEmpty ? null : c.messages.last;
-    final preview = last == null
-        ? (c.isGroup
-              ? 'No messages yet'
-              : c.peerJoined
-              ? 'Say hello'
-              : 'Invite not accepted yet')
-        : '${last.mine
-              ? 'You: '
-              : last.from != null
-              ? '${last.from}: '
-              : ''}${last.text}';
-    final unread = c.unread > 0;
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-      leading: _Avatar(c),
-      title: Text(
-        c.name,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: text.titleMedium?.copyWith(
-          fontWeight: unread ? FontWeight.w700 : FontWeight.w500,
-        ),
-      ),
-      subtitle: Text(
-        preview,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: text.bodyMedium?.copyWith(
-          color: unread ? scheme.onSurface : scheme.onSurfaceVariant,
-          fontStyle: last == null ? FontStyle.italic : null,
-        ),
-      ),
-      trailing: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          if (last != null)
-            Text(
-              _shortWhen(context, last.ts),
-              style: text.labelSmall?.copyWith(
-                color: unread ? scheme.primary : scheme.onSurfaceVariant,
-              ),
-            ),
-          if (unread) ...[
-            const SizedBox(height: 6),
-            Badge(
-              label: Text('${c.unread}'),
-              backgroundColor: scheme.primary,
-              textColor: scheme.onPrimary,
-            ),
-          ],
-        ],
-      ),
-      onTap: () => _openChat(context, engine, c),
-      onLongPress: () => _contactMenu(context, c),
-    );
-  }
-
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: engine,
     builder: (context, _) {
       final text = Theme.of(context).textTheme;
-      final contacts = List.of(engine.conversations)
+      final contacts = engine.conversations.where((c) => !c.archived).toList()
         ..sort((a, b) => b.lastActivity.compareTo(a.lastActivity));
+      final archived = engine.conversations.length - contacts.length;
       return Scaffold(
         appBar: AppBar(
           titleSpacing: 20,
@@ -777,13 +942,31 @@ class ContactsPage extends StatelessWidget {
             children: [
               _LinkBanner(engine: engine),
               Expanded(
-                child: contacts.isEmpty
+                child: engine.conversations.isEmpty
                     ? const _EmptyState()
                     : ListView.builder(
                         padding: const EdgeInsets.only(top: 4, bottom: 16),
-                        itemCount: contacts.length,
-                        itemBuilder: (context, i) =>
-                            _tile(context, contacts[i]),
+                        itemCount: contacts.length + (archived > 0 ? 1 : 0),
+                        itemBuilder: (context, i) => i < contacts.length
+                            ? _conversationTile(context, engine, contacts[i])
+                            : ListTile(
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 20,
+                                  vertical: 4,
+                                ),
+                                leading: const SizedBox(
+                                  width: 56,
+                                  child: Icon(Icons.archive_outlined),
+                                ),
+                                title: const Text('Archived'),
+                                trailing: Text('$archived'),
+                                onTap: () => Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) =>
+                                        ArchivedPage(engine: engine),
+                                  ),
+                                ),
+                              ),
                       ),
               ),
             ],
@@ -1113,7 +1296,9 @@ class _GroupSheetState extends State<_GroupSheet> {
       FilledButton(
         style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
         onPressed: _ready
-            ? () => Navigator.of(context).pop((_name.text.trim(), _chosen.toList()))
+            ? () =>
+                  Navigator.of(context)
+                      .pop((_name.text.trim(), _chosen.toList()))
             : null,
         child: Text(widget.action),
       ),
@@ -2050,7 +2235,9 @@ class _ChatPageState extends State<ChatPage> {
     );
     if (!mounted) return;
     if (add is String) {
-      final contact = engine.conversations.where((c) => c.id == add).firstOrNull;
+      final contact = engine.conversations
+          .where((c) => c.id == add)
+          .firstOrNull;
       try {
         if (contact == null) {
           throw const FormatException('That contact was deleted');
@@ -2079,7 +2266,9 @@ class _ChatPageState extends State<ChatPage> {
         .toList();
     if (contacts.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('All your contacts are already in this group')),
+        const SnackBar(
+          content: Text('All your contacts are already in this group'),
+        ),
       );
       return;
     }

@@ -244,6 +244,7 @@ class Conversation {
     c.ackedFloor = (j['acked_floor'] as int?) ?? 0;
     c.seenExtra.addAll(((j['seen_extra'] as List?) ?? []).cast<int>());
     c.unread = (j['unread'] as int?) ?? 0;
+    c.archived = (j['archived'] as bool?) ?? false;
     c.messages.addAll(
       ((j['history'] as List?) ?? []).map(
         (m) => ChatMessage.fromJson(m as Map<String, dynamic>),
@@ -322,6 +323,9 @@ class Conversation {
   int unread = 0;
   final List<ChatMessage> messages = [];
 
+  /// Kept out of the main list until a new message arrives
+  bool archived = false;
+
   // Not persisted
   bool open = false;
 
@@ -360,6 +364,7 @@ class Conversation {
     'slots': slots,
     'seen_extra': seenExtra.toList(),
     'unread': unread,
+    'archived': archived,
     'history': messages.map((m) => m.toJson()).toList(),
     if (group != null) 'group': group!.toJson(),
     'main_page': mainPage,
@@ -1464,6 +1469,13 @@ class ChatEngine extends ChangeNotifier {
     });
   }
 
+  /// Move a conversation out of, or back into, the main list.
+  Future<void> setArchived(Conversation c, bool value) async {
+    c.archived = value;
+    await _saveProfile();
+    notifyListeners();
+  }
+
   Future<void> renameContact(Conversation c, String rawName) async {
     final name = rawName.trim();
     if (name == c.name) {
@@ -1547,6 +1559,7 @@ class ChatEngine extends ChangeNotifier {
         info: 'via $path, $lag ms',
       ),
     );
+    c.archived = false;
     if (!identical(viewing, c) || !inForeground) {
       c.unread++;
     }
@@ -1739,6 +1752,7 @@ class ChatEngine extends ChangeNotifier {
         from: m.name,
       ),
     );
+    c.archived = false;
     if (!identical(viewing, c) || !inForeground) {
       c.unread++;
     }
