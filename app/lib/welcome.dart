@@ -222,81 +222,88 @@ class _WelcomePageState extends State<WelcomePage>
       fontWeight: FontWeight.w700,
       letterSpacing: -0.5,
     );
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 32),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Spacer(flex: 3),
-          if (icon == null)
-            Text(
-              'Kast',
-              style: theme.textTheme.titleLarge?.copyWith(
-                color: scheme.primary,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.5,
-              ),
-            )
-          else
-            Container(
-              width: 56,
+    // Every page starts at the same height, whatever it holds: the top is a
+    // share of the space, and the name or icon sits in a slot of one size
+    return LayoutBuilder(
+      builder: (context, box) => SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(32, box.maxHeight * 0.2, 32, 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
               height: 56,
-              decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.16),
-                borderRadius: BorderRadius.circular(18),
-              ),
-              child: Icon(icon, size: 28, color: color),
-            ),
-          const SizedBox(height: 20),
-          Text(dark, style: big),
-          Text(accent, style: big?.copyWith(color: scheme.primary)),
-          const SizedBox(height: 20),
-          if (text != null)
-            Text(
-              text,
-              style: theme.textTheme.bodyLarge?.copyWith(
-                color: scheme.onSurfaceVariant,
-                height: 1.4,
-              ),
-            )
-          else
-            // On the first page: there is more to the right
-            InkWell(
-              borderRadius: BorderRadius.circular(12),
-              onTap: () => _go(1),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      'Swipe to see how',
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        color: scheme.primary,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    AnimatedBuilder(
-                      animation: _nudge,
-                      builder: (context, child) => Transform.translate(
-                        offset: Offset(
-                          10 * Curves.easeInOut.transform(_nudge.value),
-                          0,
+              child: Align(
+                alignment: Alignment.bottomLeft,
+                child: icon == null
+                    ? Text(
+                        'Kast',
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          color: scheme.primary,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.5,
                         ),
-                        child: child,
+                      )
+                    : Container(
+                        width: 56,
+                        height: 56,
+                        decoration: BoxDecoration(
+                          color: color.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                        child: Icon(icon, size: 28, color: color),
                       ),
-                      child: Icon(
-                        Icons.arrow_forward,
-                        size: 18,
-                        color: scheme.primary,
+              ),
+            ),
+            const SizedBox(height: 20),
+            Text(dark, style: big),
+            Text(accent, style: big?.copyWith(color: scheme.primary)),
+            const SizedBox(height: 20),
+            if (text != null)
+              Text(
+                text,
+                style: theme.textTheme.bodyLarge?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  height: 1.4,
+                ),
+              )
+            else
+              // On the first page: there is more to the right
+              InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () => _go(1),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'Swipe to see how',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          color: scheme.primary,
+                        ),
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 6),
+                      AnimatedBuilder(
+                        animation: _nudge,
+                        builder: (context, child) => Transform.translate(
+                          offset: Offset(
+                            10 * Curves.easeInOut.transform(_nudge.value),
+                            0,
+                          ),
+                          child: child,
+                        ),
+                        child: Icon(
+                          Icons.arrow_forward,
+                          size: 18,
+                          color: scheme.primary,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          const Spacer(flex: 4),
-        ],
+          ],
+        ),
       ),
     );
   }
