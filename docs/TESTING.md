@@ -93,6 +93,25 @@ Single runs.
 | Created on Linux, phone a member, another member removed | The phone showed "removed" and "moved to new keys" notices, followed by itself, and exchanged messages both ways; the removed profile saw nothing new |
 | Created on the phone, one of two Linux members removed in the group's details | The remaining member followed; messages both ways; a message the removed member wrote just before removal still arrived; the removed profile saw nothing after |
 
-Not tested: a move triggered by a member leaving, a member who is offline
-for a long time during a move, two moves in a row, and groups of more than
-three.
+| Created on the phone with an emulator and a Linux member; the emulator's app deletes the group | The phone showed "left the group" and "moved to new keys" within seconds; the Linux member followed and messages went both ways on the new records |
+
+Not tested: a member who is offline for a long time during a move, two
+moves in a row, and groups of more than three.
+
+### Two copies of the app
+
+Single runs, between a phone (Android 17, arm64) and an emulator (Android 14,
+x86_64) on the same network as each other but reaching Veilid separately.
+
+| Scenario | Result |
+|---|---|
+| Invite shown as a QR code on the phone, its text entered on the emulator | Joined; both showed the other as online; the safety codes were identical |
+| A message each way, both apps open | Shown on the other side within about 3 s |
+| Three messages to an app that was closed | Shown 12 s after it was opened again |
+| A picture each way, over Veilid | Shown on the other side after 7 s to 15 s |
+| Post-quantum keys exchanged with "Send in this chat" and "Use the key they sent" | Both sides showed the same two fingerprints; later messages carried the lock on both |
+| A group with both apps and a Linux member | Both apps showed each other's messages |
+
+This run found that a message read after its recipient had been away kept a
+single tick; that is fixed. Not investigated: the phone still showed the
+emulator as online 25 s after its app was force-stopped.
