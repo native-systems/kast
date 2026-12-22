@@ -2488,7 +2488,11 @@ class _ChatPageState extends State<ChatPage> {
             Icon(Icons.lock_outline, size: 32, color: scheme.onSurfaceVariant),
             const SizedBox(height: 12),
             Text(
-              'Messages here are end-to-end encrypted.\nSay hello to ${conv.name}.',
+              conv.isGroup
+                  ? 'Only the members of ${conv.name} can read what is '
+                        'written here.\nSay hello.'
+                  : 'Messages here are end-to-end encrypted.\n'
+                        'Say hello to ${conv.name}.',
               textAlign: TextAlign.center,
               style: TextStyle(color: scheme.onSurfaceVariant),
             ),
@@ -3235,7 +3239,11 @@ class _PictureViewState extends State<_PictureView> {
   if (group != null) {
     if (group.closed) return ('You were removed from this group', false);
     final waiting = group.invited.length;
-    final count = group.members.values.where((m) => !m.left).length + 1;
+    // Members still on their way to the group's new records count too
+    final count =
+        group.members.values.where((m) => !m.left).length +
+        group.old.length +
+        1;
     return (
       '$count ${count == 1 ? 'member' : 'members'}'
           '${waiting > 0 ? ' · $waiting invited' : ''}',
@@ -3835,10 +3843,11 @@ class _DetailsPageState extends State<DetailsPage> {
       builder: (context) => AlertDialog(
         title: Text('Remove ${m.name}?'),
         content: Text(
-          'The other members stop seeing what ${m.name} writes, and '
-          '${m.name}’s app stops taking part in the group. ${m.name} keeps '
-          'what they already received, and could still read new messages '
-          'with a modified app: for a group without them, create a new one.',
+          '${m.name} keeps what they already received. The group then moves '
+          'to new keys that ${m.name} is not given, so they can read nothing '
+          'that follows. Each member follows the next time they are '
+          'connected; until then, their messages can still be read by '
+          '${m.name}.',
         ),
         actions: [
           TextButton(
@@ -3879,7 +3888,7 @@ class _DetailsPageState extends State<DetailsPage> {
         title: const Text('You'),
         subtitle: isAdmin ? const Text('Created the group') : null,
       ),
-      for (final m in group.members.values)
+      for (final m in [...group.members.values, ...group.old.values])
         ListTile(
           contentPadding: _pad,
           leading: _MemberAvatar(engine, m.name),
@@ -3936,8 +3945,9 @@ class _DetailsPageState extends State<DetailsPage> {
         Icons.lock_outline,
         'Protected by record keys',
         'Each member writes to a record of their own, which only the '
-            'members can read. Messages are not signed one by one, a member '
-            'cannot be removed, and extra encryption does not apply.',
+            'members can read. When someone leaves or is removed, the group '
+            'moves to new records. Messages are not signed one by one, and '
+            'extra encryption does not apply.',
       ),
       _key('Your record in this group', _public(conv.record)),
       for (final m in group.members.values)

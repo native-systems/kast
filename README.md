@@ -381,10 +381,11 @@ the phone reached it through a tunnel over adb.
   records of 127 beyond the ring). A peer that stays offline for more than that
   loses the oldest. How long the network keeps records whose writer stays
   offline has not been measured. Missed messages are fetched sixteen at a time.
-- **Groups are basic.** Only the creator can add or remove members. Removing
-  and leaving are announcements that the apps act on: a removed member keeps
-  the keys they were given, so a group that must exclude someone has to be
-  created anew. The Linux client does not act on either. Members are named as the
+- **Groups are basic.** Only the creator can add or remove members. When
+  someone is removed or leaves, the group moves to new records that they are
+  never told, so they can read nothing that follows; this needs the creator's
+  device to be online, and each member follows when theirs is. See
+  [SECURITY.md](SECURITY.md#removing-a-member-and-leaving). Members are named as the
   creator named them. There is no order between members' messages beyond their
   own clocks, and delivery takes seconds because it goes through the DHT. The
   member list and read confirmations must fit one header, which holds roughly

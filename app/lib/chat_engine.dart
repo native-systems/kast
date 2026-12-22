@@ -34,6 +34,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:veilid/veilid.dart';
 
 import 'extra_layer.dart';
+import 'group_move.dart';
 import 'relay.dart';
 
 /// Subkeys per side in new conversations. Veilid limits each value to 1 MiB
@@ -228,6 +229,8 @@ class GroupMember {
     this.seenFloor = 0,
     this.acked = 0,
     this.left = false,
+    this.via,
+    this.was,
   }) : key = RecordKey.fromString(head);
 
   factory GroupMember.fromJson(Map<String, dynamic> j) => GroupMember(
@@ -236,11 +239,19 @@ class GroupMember {
     seenFloor: (j['seen_floor'] as int?) ?? 0,
     acked: (j['acked'] as int?) ?? 0,
     left: (j['left'] as bool?) ?? false,
+    via: j['via'] as String?,
+    was: j['was'] as String?,
   )..seenExtra.addAll(((j['seen_extra'] as List?) ?? []).cast<int>());
 
   final String head;
   final RecordKey key;
   String name;
+
+  /// Creator only: the one-to-one conversation with this member
+  final String? via;
+
+  /// The tag of the head record this member had before the group last moved
+  final String? was;
 
   /// What we have received from this member
   int seenFloor;
@@ -268,6 +279,8 @@ class GroupMember {
     'seen_extra': seenExtra.toList(),
     'acked': acked,
     if (left) 'left': true,
+    'via': ?via,
+    'was': ?was,
   };
 }
 
@@ -287,6 +300,14 @@ class GroupState {
     g.invited.addAll(((j['invited'] as Map?) ?? {}).cast<String, String>());
     g.removed.addAll(((j['removed'] as List?) ?? []).cast<String>());
     g.closed = (j['closed'] as bool?) ?? false;
+    for (final m in (j['old'] as List?) ?? []) {
+      final member = GroupMember.fromJson(m as Map<String, dynamic>);
+      g.old[member.head] = member;
+    }
+    g.moving.addAll(((j['moving'] as Map?) ?? {}).cast<String, String>());
+    g.first = (j['first'] as int?) ?? 1;
+    g.rotate = (j['rotate'] as bool?) ?? false;
+    g.pendingMove = (j['pending_move'] as Map?)?.cast<String, dynamic>();
     return g;
   }
 
@@ -294,7 +315,26 @@ class GroupState {
   final String title;
 
   /// The creator's head record; ours if we created the group
-  final String admin;
+  String admin;
+
+  /// Members as they were before the group moved to new records, who have
+  /// not followed yet: still read, by their old head record
+  final Map<String, GroupMember> old = {};
+
+  /// Creator only: members told to move who have not answered, by
+  /// conversation id, with the tag of their old head record
+  final Map<String, String> moving = {};
+
+  /// The first message number kept in our current head record
+  int first = 1;
+
+  /// Creator only: someone left or was removed, and the group has not moved
+  /// to new records since
+  bool rotate = false;
+
+  /// The creator told us where the group moved; applied once their old head
+  /// record confirms it
+  Map<String, dynamic>? pendingMove;
 
   /// The other members, by head record
   final Map<String, GroupMember> members = {};
@@ -324,6 +364,11 @@ class GroupState {
     'invited': invited,
     if (removed.isNotEmpty) 'removed': removed.toList(),
     if (closed) 'closed': true,
+    if (old.isNotEmpty) 'old': old.values.map((m) => m.toJson()).toList(),
+    if (moving.isNotEmpty) 'moving': moving,
+    if (first > 1) 'first': first,
+    if (rotate) 'rotate': true,
+    'pending_move': ?pendingMove,
   };
 }
 
@@ -404,10 +449,10 @@ class Conversation {
   final String id;
 
   /// The conversation's record key, including its encryption key
-  final String record;
+  String record;
 
   /// Our writer keypair for our side of the record
-  final String writer;
+  String writer;
 
   /// 0 if we created the conversation, 1 if we were invited
   final int side;
@@ -459,7 +504,18 @@ class Conversation {
   int headerSlot(int side) => side * slots;
   int slot(int side, int seq) => headerSlot(side) + 1 + (seq - 1) % ring;
 
-  final RecordKey key;
+  RecordKey key;
+
+  /// Groups: continue in a new head record. Message numbers carry on, so
+  /// nothing already shown changes its number.
+  void moveTo(String newRecord, String newWriter) {
+    record = newRecord;
+    writer = newWriter;
+    key = RecordKey.fromString(newRecord);
+    mainPage = null;
+    pages.clear();
+  }
+
   int nextSeq;
   int seenFloor;
   final Set<int> seenExtra = {};
@@ -1958,7 +2014,7 @@ class ChatEngine extends ChangeNotifier {
     return Future.wait(jobs);
   }
 
-  Future<void> _writeHeader(Conversation c) async {
+  Future<void> _writeHeader(Conversation c, {String? moved}) async {
     final pages = {for (final e in c.pages.entries) '${e.key}': e.value.key};
     final g = c.group;
     if (g != null) {
@@ -1972,11 +2028,14 @@ class ChatEngine extends ChangeNotifier {
           'acks': {for (final m in g.members.values) m.head: m.seenFloor},
           if (g.admin == c.record)
             'members': [
-              for (final m in g.members.values) {'h': m.head, 'n': m.name},
+              for (final m in g.members.values)
+                {'h': m.head, 'n': m.name, 'w': ?m.was},
             ],
           'name': g.title,
+          if (g.first > 1) 'first': g.first,
           if (g.leaving) 'left': true,
           if (g.removed.isNotEmpty) 'removed': g.removed.toList(),
+          'moved': ?moved,
         }),
       );
       if (bytes.length > c.maxValue) {
@@ -2397,7 +2456,11 @@ class ChatEngine extends ChangeNotifier {
         final admin = ctl['admin'] as String;
         final title = ctl['name'] as String;
         final group = GroupState(title: title, admin: admin);
-        group.members[admin] = GroupMember(head: admin, name: c.name);
+        group.members[admin] = GroupMember(
+          head: admin,
+          name: c.name,
+          via: c.id,
+        );
         final g = Conversation(
           name: _freeName(title),
           id: gid,
@@ -2428,18 +2491,49 @@ class ChatEngine extends ChangeNotifier {
         if (g == null) {
           return;
         }
-        if (g.group!.invited.remove(c.id) == null) {
+        final invited = g.group!.invited.remove(c.id) != null;
+        final tag = g.group!.moving.remove(c.id);
+        if (!invited && tag == null) {
           _log(
             '${g.name}: ignored a reply from ${c.name}, who was not invited',
           );
           return;
         }
         final head = ctl['head'] as String;
-        g.group!.members[head] = GroupMember(head: head, name: c.name);
+        g.group!.members[head] = GroupMember(
+          head: head,
+          name: c.name,
+          via: c.id,
+          was: tag,
+        );
         await _saveProfile();
         notifyListeners();
-        _log('${g.name}: ${c.name} joined');
+        _log('${g.name}: ${c.name} ${tag == null ? 'joined' : 'followed'}');
         await _writeHeader(g);
+        // Read their old record a last time before letting go of it
+        await _sync(g);
+        if (tag != null) {
+          for (final h
+              in g.group!.old.keys.where((h) => headTag(h) == tag).toList()) {
+            g.group!.old.remove(h);
+            await _dropRecord(h);
+          }
+          await _saveProfile();
+          notifyListeners();
+        }
+      } else if (ctl['t'] == 'move') {
+        final g = conversations
+            .where(
+              (o) => o.id == gid && o.isGroup && o.group!.admin != o.record,
+            )
+            .firstOrNull;
+        if (g == null || g.group!.closed) {
+          return;
+        }
+        // Acted on only once the creator's old record confirms it
+        g.group!.pendingMove = {'admin': ctl['admin'], 'via': c.id};
+        await _saveProfile();
+        _log('${g.name}: told that the group moved; checking');
         await _sync(g);
       }
     } on Object catch (e) {
@@ -2582,7 +2676,10 @@ class ChatEngine extends ChangeNotifier {
       ...g.members.entries
           .where((e) => e.key != g.admin && !e.value.left)
           .map((e) => e.key),
+      ...g.old.keys,
     ];
+    final followed = <String>{};
+    String? proof;
     for (var i = 0; i < queue.length; i++) {
       final head = queue[i];
       final key = RecordKey.fromString(head);
@@ -2601,6 +2698,7 @@ class ChatEngine extends ChangeNotifier {
       final header =
           jsonDecode(utf8.decode(value.data)) as Map<String, dynamic>;
       if (head == g.admin) {
+        proof = header['moved'] as String?;
         final removed = ((header['removed'] as List?) ?? const [])
             .cast<String>();
         if (removed.contains(c.record)) {
@@ -2612,7 +2710,7 @@ class ChatEngine extends ChangeNotifier {
           return;
         }
         for (final h in removed) {
-          final gone = g.members.remove(h);
+          final gone = g.members.remove(h) ?? g.old.remove(h);
           if (gone != null) {
             _event(c, '${gone.name} was removed from the group');
             _log('${c.name}: ${gone.name} was removed');
@@ -2623,8 +2721,17 @@ class ChatEngine extends ChangeNotifier {
         }
         for (final e in (header['members'] as List?) ?? const []) {
           final h = (e as Map)['h'] as String;
+          final was = e['w'] as String?;
+          if (was != null) {
+            // Their old record is read once more in this round, then dropped
+            followed.addAll(g.old.keys.where((o) => headTag(o) == was));
+          }
           if (h != c.record && !g.members.containsKey(h)) {
-            g.members[h] = GroupMember(head: h, name: e['n'] as String);
+            g.members[h] = GroupMember(
+              head: h,
+              name: e['n'] as String,
+              was: was,
+            );
             queue.add(h);
             _log('${c.name}: ${e['n']} is in the group');
             await _saveProfile();
@@ -2632,11 +2739,18 @@ class ChatEngine extends ChangeNotifier {
           }
         }
       }
-      final m = g.members[head];
+      final m = g.members[head] ?? g.old[head];
       if (m == null) {
         continue;
       }
-      final leftNow = header['left'] == true && !m.left;
+      // A record the member moved to starts at the number they had reached
+      final first = (header['first'] as int?) ?? 1;
+      if (first - 1 > m.seenFloor) {
+        m.seenFloor = first - 1;
+        m.seenExtra.removeWhere((s) => s <= m.seenFloor);
+      }
+      final leftNow =
+          header['left'] == true && !m.left && g.members.containsKey(head);
       m.acked = max(
         m.acked,
         ((header['acks'] as Map?)?[c.record] as int?) ?? 0,
@@ -2677,14 +2791,169 @@ class ChatEngine extends ChangeNotifier {
       if (leftNow) {
         // After their last messages, which were just read
         m.left = true;
+        if (g.admin == c.record) {
+          // They still hold the keys: the others move to new ones
+          g.rotate = true;
+        }
         _event(c, '${m.name} left the group');
         _log('${c.name}: ${m.name} left');
         await _saveProfile();
         notifyListeners();
       }
     }
+    if (followed.isNotEmpty) {
+      for (final h in followed) {
+        g.old.remove(h);
+        await _dropRecord(h);
+      }
+      await _saveProfile();
+    }
+    final pending = g.pendingMove;
+    if (pending != null && proof != null) {
+      if (proof == moveProof(pending['admin'] as String)) {
+        await _followMove(c, pending);
+        return;
+      }
+      _log('${c.name}: the group moved, but not to where we were told');
+    }
     if (!hidePresence && g.acksNow != g.acksSent) {
       await _writeHeader(c);
+    }
+    if (g.admin == c.record && g.rotate) {
+      unawaited(_serial('renew ${c.name}', () => _rotate(c)));
+    }
+  }
+
+  /// The creator moved the group to new records, after someone left or was
+  /// removed: make a new head record of our own there and tell the creator.
+  /// What was already read from the old records stays in the conversation.
+  Future<void> _followMove(Conversation c, Map<String, dynamic> pending) async {
+    final g = c.group!;
+    final via = conversations
+        .where((o) => o.id == pending['via'] && !o.isGroup)
+        .firstOrNull;
+    if (via == null) {
+      g.pendingMove = null;
+      return;
+    }
+    final newAdmin = pending['admin'] as String;
+    final desc = await _rc.createDHTRecord(
+      cryptoKindVLD0,
+      DHTSchema.dflt(oCnt: c.slots),
+    );
+    final oldOwn = c.record;
+    final oldAdmin = g.admin;
+    final adminName = g.members[oldAdmin]?.name ?? via.name;
+    for (final m in g.members.values) {
+      if (m.head != oldAdmin && !m.left) {
+        g.old[m.head] = m;
+      }
+    }
+    g.members
+      ..clear()
+      ..[newAdmin] = GroupMember(head: newAdmin, name: adminName, via: via.id);
+    g
+      ..admin = newAdmin
+      ..first = c.nextSeq
+      ..pendingMove = null
+      ..acksSent = '';
+    c.moveTo(desc.key.toString(), desc.ownerKeyPair!.toString());
+    _event(c, 'The group moved to new keys');
+    _log('${c.name}: followed the group to its new records');
+    await _saveProfile();
+    notifyListeners();
+    await _writeHeader(c);
+    await _flush(c, 'group');
+    unawaited(
+      _post(
+        via,
+        '',
+        ctl: {
+          't': 'join',
+          'gid': c.id,
+          'head': c.record,
+          'was': headTag(oldOwn),
+        },
+      ),
+    );
+    await _dropRecord(oldAdmin);
+    await _syncGroup(c);
+  }
+
+  /// Creator only: move the group to new records, so that whoever left or
+  /// was removed, and still holds the old keys, can read nothing new. Each
+  /// remaining member is told the new record over their own conversation.
+  Future<void> _rotate(Conversation c) async {
+    final g = c.group!;
+    if (g.admin != c.record || !g.rotate || g.closed) {
+      return;
+    }
+    if (link != Link.online || offline || meteredHold) {
+      return;
+    }
+    final desc = await _rc.createDHTRecord(
+      cryptoKindVLD0,
+      DHTSchema.dflt(oCnt: c.slots),
+    );
+    final newHead = desc.key.toString();
+    // The old record says who was removed and proves where the group went
+    await _writeHeader(c, moved: moveProof(newHead));
+    await _flush(c, 'group');
+    final movers = [...g.members.values.where((m) => !m.left), ...g.old.values];
+    g.old.clear();
+    for (final m in movers) {
+      g.old[m.head] = m;
+    }
+    g.members.clear();
+    g.moving.clear();
+    g.removed.clear();
+    g
+      ..admin = newHead
+      ..first = c.nextSeq
+      ..rotate = false
+      ..acksSent = '';
+    c.moveTo(newHead, desc.ownerKeyPair!.toString());
+    final told = <(Conversation, GroupMember)>[];
+    for (final m in movers) {
+      final conv = conversations
+          .where(
+            (o) =>
+                !o.isGroup &&
+                (m.via != null ? o.id == m.via : o.name == m.name),
+          )
+          .firstOrNull;
+      if (conv == null) {
+        g.old.remove(m.head);
+        _event(
+          c,
+          '${m.name} could not be told about the new keys. '
+          'Invite them again.',
+        );
+        continue;
+      }
+      g.moving[conv.id] = headTag(m.head);
+      told.add((conv, m));
+    }
+    _event(c, 'The group moved to new keys');
+    _log('${c.name}: moved to new records; ${told.length} members told');
+    await _saveProfile();
+    notifyListeners();
+    await _writeHeader(c);
+    await _flush(c, 'group');
+    for (final (conv, _) in told) {
+      unawaited(
+        _post(
+          conv,
+          '',
+          ctl: {
+            't': 'move',
+            'gid': c.id,
+            'name': g.title,
+            'admin': newHead,
+            'slots': c.slots,
+          },
+        ),
+      );
     }
   }
 
@@ -3303,9 +3572,12 @@ class ChatEngine extends ChangeNotifier {
   /// taking part. The member still holds the keys they were given.
   Future<void> removeMember(Conversation c, String head) async {
     final g = c.group!;
-    final m = g.members.remove(head);
-    if (m == null || g.admin != c.record) return;
+    if (g.admin != c.record) return;
+    final m = g.members.remove(head) ?? g.old.remove(head);
+    if (m == null) return;
+    g.moving.removeWhere((_, tag) => tag == headTag(head));
     g.removed.add(head);
+    g.rotate = true;
     _event(c, 'You removed ${m.name} from the group');
     await _saveProfile();
     notifyListeners();
@@ -3314,6 +3586,7 @@ class ChatEngine extends ChangeNotifier {
       await _writeHeader(c);
       await _flush(c, 'group');
       await _dropRecord(head);
+      await _rotate(c);
     });
   }
 

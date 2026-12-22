@@ -134,16 +134,56 @@ only by Veilid's record encryption, whose key every member holds, and each
 record can be written only by its owner. This means:
 
 - Anyone who obtains a member's record key can read what that member writes
-  to the group, including a former member. The creator can remove a member,
-  and a member can leave, but both are announcements in the record headers
-  that the apps act on: the keys do not change, so a removed member with a
-  modified client can keep reading. Only a new group excludes someone.
+  to the group from then on, until the group next moves.
 - A member cannot write as another member, since the records have different
   owners.
 - The extra encryption layer does not apply to groups.
 
 The statement "end-to-end encrypted" holds for groups only in this weaker
 sense.
+
+### Removing a member, and leaving
+
+A removed member still holds the keys of every record the group used. So
+when the creator removes someone, or sees that someone left, the group
+**moves to new records**:
+
+1. The creator makes a new head record and writes two things in the old
+   one, which only the creator can write: the list of removed members, and
+   `moved`, the SHA-256 of `kast-move|<new record key>`. The hash shows that
+   a move happened and lets it be checked, without revealing the new record.
+2. The creator sends the new record's key to each remaining member through
+   their one-to-one conversation, signed and encrypted like any message.
+3. A member's app acts on it only if the creator's old record carries the
+   matching `moved` value. A contact who is not the creator cannot write
+   that value, so cannot lead a member away to records of their own. The app
+   then makes a new head record for itself and sends its key back to the
+   creator the same way.
+4. The creator lists the new records in the new header. Each entry carries a
+   16-character tag, the start of the SHA-256 of the member's old record
+   key, so that others can tell which old record it replaces.
+
+Message numbers continue across the move, and nothing is copied: what each
+device already received stays on that device. Until a member has followed,
+the others keep reading that member's old record, so messages written during
+the move are not lost. Messages written to an old record are still readable
+by the removed member, by design of the old keys; this window closes for
+each member as they follow, which needs them to come online.
+
+What this does and does not give:
+
+- The removed member, even with a modified client, cannot read what is
+  written to the new records. They were never told the keys.
+- They keep everything they received before, and can still read what a
+  member who has not yet followed writes.
+- A member who leaves triggers the same move, but only once the creator's
+  device has seen it. If the creator never comes back online, the group never
+  moves.
+- If the creator leaves, the group ends: nobody else can move it.
+- The removed member can see, from the old record, that they were removed
+  and that the group moved.
+- This is a change of records, not a ratchet: there is still no forward
+  secrecy inside a group between two moves.
 
 ## Pictures
 
