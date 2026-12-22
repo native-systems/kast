@@ -134,7 +134,10 @@ only by Veilid's record encryption, whose key every member holds, and each
 record can be written only by its owner. This means:
 
 - Anyone who obtains a member's record key can read what that member writes
-  to the group, including a former member: nobody can be removed.
+  to the group, including a former member. The creator can remove a member,
+  and a member can leave, but both are announcements in the record headers
+  that the apps act on: the keys do not change, so a removed member with a
+  modified client can keep reading. Only a new group excludes someone.
 - A member cannot write as another member, since the records have different
   owners.
 - The extra encryption layer does not apply to groups.
@@ -168,6 +171,16 @@ directories, only when the user saves it to Downloads; the Linux client
 reduces it to a plain file name inside its media directory. A file is not
 opened or scanned by Kast. Treat a received file as you would an email
 attachment.
+
+## Your profile
+
+A name and a picture set in the app are sent to each contact as a message in
+the one-to-one conversation, signed and encrypted like any other. The picture
+is stored once, encrypted under a key of its own, and every contact receives
+the same key, so contacts who compare notes can tell they know the same
+person. The profile travels outside the extra encryption layer, protected by
+the base encryption only. A received name is shown but never replaces the
+name the user chose for the contact unless they ask.
 
 ## Deleting messages
 
@@ -311,7 +324,7 @@ roughly in order of weight.
 2. **No independent review** of the protocol, of this code, or of the pure
    Dart cryptographic libraries.
 3. **Groups are weaker** than one-to-one conversations, as described above,
-   and members cannot be removed.
+   and removing a member does not change any key.
 4. **The release build is signed with Android's debug key.** Anyone can make
    an update that Android accepts in place of the app. A real release needs a
    private signing key kept by the publisher.

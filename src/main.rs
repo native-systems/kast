@@ -124,6 +124,17 @@ enum Command {
         #[arg(long, env = "KAST_STORE")]
         store: Option<String>,
     },
+    /// Tell a contact the name, and optionally the picture, you go by
+    Profile {
+        /// The contact
+        name: String,
+        /// The name to show them
+        #[arg(long)]
+        r#as: String,
+        /// A small picture of you
+        #[arg(long)]
+        picture: Option<PathBuf>,
+    },
     /// Ask a contact's client to remove a message you sent, by its number
     Unsend {
         /// The contact
@@ -451,6 +462,17 @@ struct Message {
     /// A request to remove the sender's earlier message with this number
     #[serde(default, skip_serializing_if = "Option::is_none")]
     d: Option<u64>,
+    /// The sender's own name and picture
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    p: Option<ProfileCard>,
+}
+
+/// What a contact says about themselves.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+struct ProfileCard {
+    n: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    m: Option<Media>,
 }
 
 /// The text and picture of a message under a second layer of encryption that
@@ -832,7 +854,7 @@ async fn upload_picture(
 ) -> AnyResult<Media> {
     let plain = std::fs::read(path)?;
     if plain.len() as u64 > MAX_MEDIA {
-        return Err("picture larger than 8 MiB".into());
+        return Err("larger than 8 MiB".into());
     }
     let b64 = &data_encoding::BASE64;
     let (body, k, n) = {
@@ -856,7 +878,7 @@ async fn upload_picture(
             let started = Instant::now();
             let (keys, count) = dht_put(&node.rc, &body).await?;
             status(format!(
-                "picture stored in the DHT: {} bytes in {count} parts, {:.1}s",
+                "stored in the DHT: {} bytes in {count} parts, {:.1}s",
                 body.len(),
                 started.elapsed().as_secs_f32()
             ));
@@ -939,6 +961,10 @@ fn safe_name(given: &str) -> String {
 /// Whether there is nothing to print: a deletion request, which is
 /// announced, or a message sent in place of one that could not be protected.
 fn silent(msg: &Message, from: &str) -> bool {
+    if let Some(card) = &msg.p {
+        status(format!("{from} calls themselves “{}”{}", card.n, if card.m.is_some() { " and has a picture" } else { "" }));
+        return true;
+    }
     if let Some(seq) = msg.d {
         status(format!("{from} deleted their message #{seq}"));
         return true;
@@ -1531,6 +1557,8 @@ struct Chat {
     ack_sent: u64,
     /// Group invitations and replies received but not handled yet
     pending_ctl: Vec<GroupCtl>,
+    /// Our profile, waiting to go out with the next message
+    pending_profile: Option<ProfileCard>,
 }
 
 impl Chat {
@@ -1557,6 +1585,7 @@ impl Chat {
             peer_route: None,
             ack_sent,
             pending_ctl: Vec::new(),
+            pending_profile: None,
         })
     }
 
@@ -1821,6 +1850,12 @@ impl Chat {
         self.send_full("", None, None, Some(target)).await
     }
 
+    /// Tell the contact our name and, optionally, our picture.
+    async fn send_profile(&mut self, name: &str, picture: Option<Media>) -> AnyResult<()> {
+        self.pending_profile = Some(ProfileCard { n: name.to_owned(), m: picture });
+        self.send_full("", None, None, None).await
+    }
+
     async fn send_full(
         &mut self,
         text: &str,
@@ -1835,13 +1870,24 @@ impl Chat {
         // Invitations to groups stay outside the extra layer: they carry no
         // text, and the other side must be able to act on them
         let msg = match (&self.contact.extra, &g) {
+            // Our profile travels like a request, outside the extra layer
+            _ if self.pending_profile.is_some() => Message {
+                seq,
+                ts: now_ms(),
+                text: String::new(),
+                g: None,
+                m: None,
+                x: None,
+                d: None,
+                p: self.pending_profile.take(),
+            },
             // A request to delete carries nothing to protect
-            _ if d.is_some() => Message { seq, ts: now_ms(), text: String::new(), g: None, m: None, x: None, d },
+            _ if d.is_some() => Message { seq, ts: now_ms(), text: String::new(), g: None, m: None, x: None, d, p: None },
             (Some(conf), None) => {
                 let x = seal_extra(&self.node.api, &self.contact, conf, seq, text, m)?;
-                Message { seq, ts: now_ms(), text: String::new(), g, m: None, x: Some(x), d: None }
+                Message { seq, ts: now_ms(), text: String::new(), g, m: None, x: Some(x), d: None, p: None }
             }
-            _ => Message { seq, ts: now_ms(), text: text.to_owned(), g, m, x: None, d: None },
+            _ => Message { seq, ts: now_ms(), text: text.to_owned(), g, m, x: None, d: None, p: None },
         };
         let env = seal(&self.node.api, &self.contact, &serde_json::to_vec(&msg)?)?;
         let bytes = serde_json::to_vec(&env)?;
@@ -2147,7 +2193,7 @@ impl GroupChat {
     async fn send_msg(&mut self, text: &str, m: Option<Media>) -> AnyResult<()> {
         let seq = self.group.next_seq;
         let slots = self.group.slots;
-        let msg = Message { seq, ts: now_ms(), text: text.to_owned(), g: None, m, x: None, d: None };
+        let msg = Message { seq, ts: now_ms(), text: text.to_owned(), g: None, m, x: None, d: None, p: None };
         let bytes = serde_json::to_vec(&msg)?;
         if bytes.len() > max_value_single(slots) {
             return Err("message too long for a group".into());
@@ -2326,6 +2372,17 @@ async fn run() -> AnyResult<()> {
             }
             Err(e) => Err(e),
         },
+        Command::Profile { name, r#as, picture } => match Chat::open(node, name).await {
+            Ok(mut chat) => {
+                let r = match attach(&chat.node, picture, &None, &None).await {
+                    Ok(m) => chat.send_profile(r#as, m).await,
+                    Err(e) => Err(e),
+                };
+                chat.close().await.shutdown().await;
+                r
+            }
+            Err(e) => Err(e),
+        },
         Command::Unsend { name, seq } => match Chat::open(node, name).await {
             Ok(mut chat) => {
                 let r = chat.unsend(*seq).await;
@@ -2457,7 +2514,7 @@ async fn attach(
         m.f = Some(safe_name(&path.file_name().unwrap_or_default().to_string_lossy()));
     }
     if !m.u.starts_with(IN_DHT) {
-        status(format!("picture uploaded to {}", m.u));
+        status(format!("uploaded to {}", m.u));
     }
     Ok(Some(m))
 }

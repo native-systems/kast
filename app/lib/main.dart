@@ -122,6 +122,15 @@ class _Avatar extends StatelessWidget {
     final color =
         _avatarColors[conversation.notificationId % _avatarColors.length];
     final name = conversation.name.trim();
+    final picture = conversation.avatar;
+    if (picture != null && File(picture).existsSync()) {
+      return CircleAvatar(
+        radius: radius,
+        backgroundColor: color,
+        // Decoded small: a list shows many of these
+        foregroundImage: ResizeImage(FileImage(File(picture)), width: 256),
+      );
+    }
     if (conversation.isGroup) {
       return CircleAvatar(
         radius: radius,
@@ -428,7 +437,8 @@ Future<bool> _delete(
       content: Text(
         c.isGroup
             ? 'The group and its messages are removed from this phone and '
-                  'cannot be recovered. The other members are not told.'
+                  'cannot be recovered. If you are connected, the other '
+                  'members are told that you left.'
             : 'The conversation and its messages are removed from this phone and '
                   'cannot be recovered. ${c.name} is not told.',
       ),
@@ -1953,6 +1963,24 @@ class SettingsPage extends StatelessWidget {
         body: SafeArea(
           child: ListView(
             children: [
+              ListTile(
+                contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+                leading: _OwnAvatar(engine, radius: 26),
+                title: Text(
+                  engine.myName.isEmpty ? 'Your profile' : engine.myName,
+                ),
+                subtitle: Text(
+                  engine.myName.isEmpty && engine.myAvatarFile == null
+                      ? 'Add a name and a picture for your contacts to see'
+                      : 'Your name and picture, as your contacts see them',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => ProfilePage(engine: engine),
+                  ),
+                ),
+              ),
               _section(context, 'Connection'),
               SwitchListTile(
                 contentPadding: pad,
@@ -2082,14 +2110,14 @@ class SettingsPage extends StatelessWidget {
                 value: engine.unarchiveOnMessage,
                 onChanged: engine.setUnarchiveOnMessage,
               ),
-              _section(context, 'Pictures'),
+              _section(context, 'Pictures and files'),
               ListTile(
                 contentPadding: pad,
                 leading: const Icon(Icons.dns_outlined),
                 title: const Text('Store servers'),
                 subtitle: Text(
                   engine.stores.isEmpty
-                      ? 'None: pictures go over Veilid, slowly'
+                      ? 'None: pictures and files go over Veilid, more slowly'
                       : engine.stores.length == 1
                       ? Uri.parse(engine.stores.first).host
                       : '${engine.stores.length} servers',
@@ -2484,7 +2512,9 @@ class _ChatPageState extends State<ChatPage> {
       final text = Theme.of(context).textTheme;
       final (presence, online) = _presence();
       final extraReady = engine.extraReady(conv);
+      final closed = conv.group?.closed ?? false;
       final canSend =
+          !closed &&
           conv.open &&
           conv.peerJoined &&
           engine.link == Link.online &&
@@ -2516,6 +2546,8 @@ class _ChatPageState extends State<ChatPage> {
             _Notice(
               icon: m.keyLabel != null
                   ? Icons.key_outlined
+                  : m.event
+                  ? Icons.info_outline
                   : Icons.group_add_outlined,
               label: '$notice · ${_time(context, m.ts)}',
               onTap: () => _messageMenu(context, engine, conv, m),
@@ -2524,13 +2556,19 @@ class _ChatPageState extends State<ChatPage> {
           continue;
         }
         items.add(
-          _Bubble(
-            engine: engine,
-            conv: conv,
-            message: m,
-            showDetails: engine.showDetails,
-            first: i == 0 || !together(all[i - 1], m),
-            last: i == all.length - 1 || !together(m, all[i + 1]),
+          _Appear(
+            // Keyed by the message, so that it plays once, when it arrives
+            key: ObjectKey(m),
+            fresh: DateTime.now().millisecondsSinceEpoch - m.ts < 3000,
+            fromRight: m.mine,
+            child: _Bubble(
+              engine: engine,
+              conv: conv,
+              message: m,
+              showDetails: engine.showDetails,
+              first: i == 0 || !together(all[i - 1], m),
+              last: i == all.length - 1 || !together(m, all[i + 1]),
+            ),
           ),
         );
       }
@@ -2543,7 +2581,10 @@ class _ChatPageState extends State<ChatPage> {
             onTap: _details,
             child: Row(
               children: [
-                _Avatar(conv, radius: 20),
+                Hero(
+                  tag: 'avatar-${conv.id}',
+                  child: _Avatar(conv, radius: 20),
+                ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -2557,12 +2598,20 @@ class _ChatPageState extends State<ChatPage> {
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                      Text(
-                        presence,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: text.bodySmall?.copyWith(
-                          color: online ? _green : scheme.onSurfaceVariant,
+                      AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 250),
+                        layoutBuilder: (current, previous) => Stack(
+                          alignment: Alignment.centerLeft,
+                          children: [...previous, ?current],
+                        ),
+                        child: Text(
+                          presence,
+                          key: ValueKey(presence),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.bodySmall?.copyWith(
+                            color: online ? _green : scheme.onSurfaceVariant,
+                          ),
                         ),
                       ),
                     ],
@@ -2610,17 +2659,23 @@ class _ChatPageState extends State<ChatPage> {
                             items[items.length - 1 - i],
                       ),
               ),
-              if (_sendingPicture)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
-                  child: Row(
-                    children: [
-                      const Expanded(child: LinearProgressIndicator()),
-                      const SizedBox(width: 12),
-                      Text(_pictureNote, style: text.labelMedium),
-                    ],
-                  ),
-                ),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 200),
+                curve: Curves.easeOut,
+                alignment: Alignment.topCenter,
+                child: !_sendingPicture
+                    ? const SizedBox(width: double.infinity)
+                    : Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
+                        child: Row(
+                          children: [
+                            const Expanded(child: LinearProgressIndicator()),
+                            const SizedBox(width: 12),
+                            Text(_pictureNote, style: text.labelMedium),
+                          ],
+                        ),
+                      ),
+              ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(4, 4, 8, 8),
                 child: Row(
@@ -2631,7 +2686,8 @@ class _ChatPageState extends State<ChatPage> {
                       icon: const Icon(Icons.attach_file),
                       // Stays enabled while reconnecting after the picker
                       onPressed:
-                          conv.open &&
+                          !closed &&
+                              conv.open &&
                               conv.peerJoined &&
                               extraReady &&
                               !_sendingPicture
@@ -2649,6 +2705,8 @@ class _ChatPageState extends State<ChatPage> {
                         decoration: InputDecoration(
                           hintText: canSend
                               ? 'Message'
+                              : closed
+                              ? 'You are no longer in this group'
                               : !extraReady
                               ? 'Finish setting up extra encryption'
                               : conv.peerJoined
@@ -2714,6 +2772,7 @@ class _DayChip extends StatelessWidget {
 /// What to say about a message that is an event and not something said: a
 /// public key for the extra encryption, or an invitation to a group
 String? _noticeOf(Conversation conv, ChatMessage m) {
+  if (m.event) return m.text;
   if (m.broken) return null;
   final key = m.keyLabel;
   if (key != null) {
@@ -2994,8 +3053,12 @@ class _MemberAvatar extends StatelessWidget {
         .firstOrNull;
     final index = contact?.notificationId ?? name.hashCode;
     final trimmed = name.trim();
+    final picture = contact?.avatar;
     return CircleAvatar(
       radius: 16,
+      foregroundImage: picture != null && File(picture).existsSync()
+          ? ResizeImage(FileImage(File(picture)), width: 96)
+          : null,
       backgroundColor: _avatarColors[index.abs() % _avatarColors.length],
       child: Text(
         trimmed.isEmpty ? '?' : trimmed.characters.first.toUpperCase(),
@@ -3221,15 +3284,15 @@ class _StoresPageState extends State<StoresPage> {
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
           children: [
             Text(
-              'Pictures are large for the Veilid network, so Kast encrypts '
+              'Pictures and files are large for the Veilid network, so Kast encrypts '
               'each one on this phone and leaves it with a store server, '
               'where your contact fetches it. The key travels in the message, '
-              'so the server cannot see the picture. It does see the network '
+              'so the server cannot see what it holds. It does see the network '
               'addresses of both phones and the picture\'s size.\n\n'
               'Without a server, or when none answers, a picture goes through '
               'Veilid itself, which takes longer and uses more data.\n\n'
-              'Pictures you send go to the first server that accepts them. '
-              'Pictures you receive are fetched without asking only from the '
+              'What you send goes to the first server that accepts it. '
+              'What you receive is fetched without asking only from the '
               'servers listed here.',
               style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
             ),
@@ -3238,7 +3301,7 @@ class _StoresPageState extends State<StoresPage> {
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 12),
                 child: Text(
-                  'No server yet: pictures go over Veilid.',
+                  'No server yet: pictures and files go over Veilid.',
                   style: text.bodyMedium?.copyWith(fontStyle: FontStyle.italic),
                 ),
               ),
@@ -3296,8 +3359,9 @@ class _StoresPageState extends State<StoresPage> {
 (String, bool) _presenceOf(ChatEngine engine, Conversation conv) {
   final group = conv.group;
   if (group != null) {
+    if (group.closed) return ('You were removed from this group', false);
     final waiting = group.invited.length;
-    final count = group.members.length + 1;
+    final count = group.members.values.where((m) => !m.left).length + 1;
     return (
       '$count ${count == 1 ? 'member' : 'members'}'
           '${waiting > 0 ? ' · $waiting invited' : ''}',
@@ -3786,6 +3850,23 @@ class _DetailsPageState extends State<DetailsPage> {
         ),
       ),
       _section('Conversation'),
+      if (conv.peerName != null && conv.peerName != conv.name)
+        ListTile(
+          contentPadding: _pad,
+          leading: const Icon(Icons.badge_outlined),
+          title: const Text('The name they use'),
+          subtitle: Text(conv.peerName!),
+          trailing: TextButton(
+            onPressed: () async {
+              try {
+                await engine.renameContact(conv, conv.peerName!);
+              } on Object catch (e) {
+                if (mounted) _showError(context, e);
+              }
+            },
+            child: const Text('Use it'),
+          ),
+        ),
       _row(
         Icons.event_outlined,
         'Added',
@@ -3851,6 +3932,41 @@ class _DetailsPageState extends State<DetailsPage> {
     ];
   }
 
+  Future<void> _removeMember(GroupMember m) async {
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Remove ${m.name}?'),
+        content: Text(
+          'The other members stop seeing what ${m.name} writes, and '
+          '${m.name}’s app stops taking part in the group. ${m.name} keeps '
+          'what they already received, and could still read new messages '
+          'with a modified app: for a group without them, create a new one.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (!(sure ?? false)) return;
+    if (engine.link != Link.online) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Connect first to remove a member')),
+        );
+      }
+      return;
+    }
+    unawaited(engine.removeMember(conv, m.head));
+  }
+
   List<Widget> _group() {
     final group = conv.group!;
     final isAdmin = group.admin == conv.record;
@@ -3871,8 +3987,17 @@ class _DetailsPageState extends State<DetailsPage> {
           contentPadding: _pad,
           leading: _MemberAvatar(engine, m.name),
           title: Text(m.name),
-          subtitle: m.head == group.admin
+          subtitle: m.left
+              ? const Text('Left the group')
+              : m.head == group.admin
               ? const Text('Created the group')
+              : null,
+          trailing: isAdmin
+              ? IconButton(
+                  tooltip: 'Remove from the group',
+                  icon: const Icon(Icons.person_remove_outlined),
+                  onPressed: () => _removeMember(m),
+                )
               : null,
         ),
       for (final e in group.invited.entries)
@@ -3939,7 +4064,12 @@ class _DetailsPageState extends State<DetailsPage> {
             padding: const EdgeInsets.only(bottom: 32),
             children: [
               const SizedBox(height: 16),
-              Center(child: _Avatar(conv, radius: 52)),
+              Center(
+                child: Hero(
+                  tag: 'avatar-${conv.id}',
+                  child: _Avatar(conv, radius: 52),
+                ),
+              ),
               const SizedBox(height: 14),
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
@@ -4004,6 +4134,236 @@ class _DetailsPageState extends State<DetailsPage> {
                     navigator.pop(true);
                   }
                 },
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
+/// A widget that slides and fades in once, when it is new
+class _Appear extends StatefulWidget {
+  const _Appear({
+    required this.fresh,
+    required this.fromRight,
+    required this.child,
+    super.key,
+  });
+
+  /// Whether to animate at all: only what has just arrived
+  final bool fresh;
+  final bool fromRight;
+  final Widget child;
+
+  @override
+  State<_Appear> createState() => _AppearState();
+}
+
+class _AppearState extends State<_Appear> with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 260),
+    value: widget.fresh ? 0 : 1,
+  );
+  late final Animation<double> _curve = CurvedAnimation(
+    parent: _controller,
+    curve: Curves.easeOutCubic,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.fresh) unawaited(_controller.forward());
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FadeTransition(
+    opacity: _curve,
+    child: SlideTransition(
+      position: Tween<Offset>(
+        begin: Offset(widget.fromRight ? 0.08 : -0.08, 0.25),
+        end: Offset.zero,
+      ).animate(_curve),
+      child: widget.child,
+    ),
+  );
+}
+
+/// Our own picture, or a plain mark when we have none
+class _OwnAvatar extends StatelessWidget {
+  const _OwnAvatar(this.engine, {required this.radius});
+
+  final ChatEngine engine;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final picture = engine.myAvatarFile;
+    final name = engine.myName.trim();
+    return CircleAvatar(
+      radius: radius,
+      backgroundColor: scheme.primary,
+      foregroundImage: picture != null && File(picture).existsSync()
+          ? ResizeImage(FileImage(File(picture)), width: 256)
+          : null,
+      child: name.isEmpty
+          ? Icon(Icons.person, color: scheme.onPrimary, size: radius)
+          : Text(
+              name.characters.first.toUpperCase(),
+              style: TextStyle(
+                color: scheme.onPrimary,
+                fontSize: radius * 0.85,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+    );
+  }
+}
+
+/// Our own name and picture, which our contacts are sent
+class ProfilePage extends StatefulWidget {
+  const ProfilePage({required this.engine, super.key});
+
+  final ChatEngine engine;
+
+  @override
+  State<ProfilePage> createState() => _ProfilePageState();
+}
+
+class _ProfilePageState extends State<ProfilePage> {
+  ChatEngine get engine => widget.engine;
+  late final _name = TextEditingController(text: engine.myName);
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  void _say(String text) {
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+    }
+  }
+
+  Future<void> _pick() async {
+    final XFile? picked;
+    try {
+      // Small: it is shown small, and every contact fetches it
+      picked = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 512,
+        maxHeight: 512,
+        imageQuality: 80,
+      );
+    } on PlatformException {
+      return;
+    }
+    if (picked == null || !mounted) return;
+    setState(() => _busy = true);
+    // Choosing took the app off the screen, which may have disconnected it
+    for (var i = 0; i < 100 && engine.link != Link.online; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    }
+    final error = await engine.setMyPicture(picked.path);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    _say(error ?? 'Picture changed. Your contacts receive it shortly.');
+  }
+
+  Future<void> _remove() async {
+    await engine.setMyPicture(null);
+    _say('Picture removed');
+  }
+
+  Future<void> _saveName() async {
+    FocusScope.of(context).unfocus();
+    await engine.setMyName(_name.text);
+    _say('Name saved');
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: engine,
+    builder: (context, _) {
+      final text = Theme.of(context).textTheme;
+      final scheme = Theme.of(context).colorScheme;
+      final changed = _name.text.trim() != engine.myName;
+      return Scaffold(
+        appBar: AppBar(title: const Text('Your profile')),
+        body: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
+            children: [
+              Center(
+                child: Stack(
+                  children: [
+                    _OwnAvatar(engine, radius: 56),
+                    Positioned(
+                      right: 0,
+                      bottom: 0,
+                      child: IconButton.filled(
+                        tooltip: 'Change picture',
+                        icon: const Icon(Icons.photo_camera_outlined, size: 20),
+                        onPressed: _busy ? null : _pick,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 200),
+                child: _busy
+                    ? const Padding(
+                        padding: EdgeInsets.only(top: 16),
+                        child: LinearProgressIndicator(),
+                      )
+                    : const SizedBox(width: double.infinity),
+              ),
+              if (engine.myAvatarFile != null && !_busy)
+                Center(
+                  child: TextButton(
+                    onPressed: _remove,
+                    child: const Text('Remove picture'),
+                  ),
+                ),
+              const SizedBox(height: 20),
+              TextField(
+                controller: _name,
+                maxLength: 60,
+                textCapitalization: TextCapitalization.words,
+                decoration: _fieldDecoration(context, 'Your name'),
+                onChanged: (_) => setState(() {}),
+                onSubmitted: (_) => _saveName(),
+              ),
+              const SizedBox(height: 8),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(52),
+                ),
+                onPressed: changed ? _saveName : null,
+                child: const Text('Save name'),
+              ),
+              const SizedBox(height: 24),
+              Text(
+                'Your name and picture are sent to each of your contacts '
+                'inside your encrypted conversations, and to nobody else. '
+                'Contacts keep the name they gave you unless they choose '
+                'yours. Group members see you under the name the group’s '
+                'creator uses for you.',
+                style: text.bodyMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
               ),
             ],
           ),

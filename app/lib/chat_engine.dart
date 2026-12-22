@@ -84,6 +84,7 @@ class ChatMessage {
     this.media,
     this.file,
     this.extra,
+    this.event = false,
   });
 
   factory ChatMessage.fromJson(Map<String, dynamic> j) => ChatMessage(
@@ -96,12 +97,17 @@ class ChatMessage {
     media: j['m'] as Map<String, dynamic>?,
     file: j['file'] as String?,
     extra: j['x'] as String?,
+    event: (j['ev'] as bool?) ?? false,
   );
 
   final bool mine;
   final int seq;
   final int ts;
   final String text;
+
+  /// Something that happened in the conversation, such as a member leaving
+  /// a group; nobody said it
+  final bool event;
 
   /// In a group, the name of the member who sent it
   final String? from;
@@ -199,6 +205,7 @@ class ChatMessage {
     if (media != null) 'm': media,
     if (file != null) 'file': file,
     if (extra != null) 'x': extra,
+    if (event) 'ev': true,
   };
 }
 
@@ -216,6 +223,7 @@ class GroupMember {
     required this.name,
     this.seenFloor = 0,
     this.acked = 0,
+    this.left = false,
   }) : key = RecordKey.fromString(head);
 
   factory GroupMember.fromJson(Map<String, dynamic> j) => GroupMember(
@@ -223,6 +231,7 @@ class GroupMember {
     name: j['name'] as String,
     seenFloor: (j['seen_floor'] as int?) ?? 0,
     acked: (j['acked'] as int?) ?? 0,
+    left: (j['left'] as bool?) ?? false,
   )..seenExtra.addAll(((j['seen_extra'] as List?) ?? []).cast<int>());
 
   final String head;
@@ -235,6 +244,9 @@ class GroupMember {
 
   /// How far this member has confirmed reading our messages
   int acked;
+
+  /// The member announced that they left the group
+  bool left;
 
   bool seen(int seq) => seq <= seenFloor || seenExtra.contains(seq);
 
@@ -251,6 +263,7 @@ class GroupMember {
     'seen_floor': seenFloor,
     'seen_extra': seenExtra.toList(),
     'acked': acked,
+    if (left) 'left': true,
   };
 }
 
@@ -268,6 +281,8 @@ class GroupState {
       g.members[member.head] = member;
     }
     g.invited.addAll(((j['invited'] as Map?) ?? {}).cast<String, String>());
+    g.removed.addAll(((j['removed'] as List?) ?? []).cast<String>());
+    g.closed = (j['closed'] as bool?) ?? false;
     return g;
   }
 
@@ -283,6 +298,15 @@ class GroupState {
   /// Creator only: contacts invited but not joined yet, by conversation id
   final Map<String, String> invited = {};
 
+  /// Creator only: the head records of members taken out of the group
+  final Set<String> removed = {};
+
+  /// The creator took us out of the group: nothing more is sent or read
+  bool closed = false;
+
+  /// Set while we announce that we are leaving
+  bool leaving = false;
+
   /// Not persisted: the read confirmations last published in our header
   String acksSent = '';
 
@@ -294,6 +318,8 @@ class GroupState {
     'admin': admin,
     'members': members.values.map((m) => m.toJson()).toList(),
     'invited': invited,
+    if (removed.isNotEmpty) 'removed': removed.toList(),
+    if (closed) 'closed': true,
   };
 }
 
@@ -343,6 +369,9 @@ class Conversation {
     c.unread = (j['unread'] as int?) ?? 0;
     c.archived = (j['archived'] as bool?) ?? false;
     c.created = j['created'] as int?;
+    c.profileSent = (j['profile_sent'] as int?) ?? 0;
+    c.peerName = j['peer_name'] as String?;
+    c.avatar = j['avatar'] as String?;
     final x = j['extra'] as Map<String, dynamic>?;
     if (x != null) {
       c.extraKind = x['kind'] as String?;
@@ -434,6 +463,13 @@ class Conversation {
   /// When the conversation was added on this device; unknown for old ones
   int? created;
 
+  /// Which version of our own profile the contact was last sent
+  int profileSent = 0;
+
+  /// What the contact calls themselves, and their picture on this phone
+  String? peerName;
+  String? avatar;
+
   /// The second layer of encryption agreed with the contact: 'psk' (a shared
   /// secret), 'mlkem' (ML-KEM-768 keys), 'pgp' (OpenPGP keys) or none
   String? extraKind;
@@ -498,6 +534,9 @@ class Conversation {
     },
     'acked_floor': ackedFloor,
     if (created != null) 'created': created,
+    'profile_sent': profileSent,
+    if (peerName != null) 'peer_name': peerName,
+    if (avatar != null) 'avatar': avatar,
     if (extraKind != null || kemSeed != null)
       'extra': {
         'kind': extraKind,
@@ -584,6 +623,13 @@ class ChatEngine extends ChangeNotifier {
 
   /// Whether a new message brings an archived conversation back to the main list
   bool unarchiveOnMessage = true;
+
+  /// Our own name and picture, as our contacts are told; the version goes
+  /// up with every change so that each contact is sent the latest once
+  String myName = '';
+  String? myAvatarFile;
+  Map<String, dynamic>? myAvatar;
+  int profileVersion = 0;
 
   /// Notifications say only that a message came, not what it says
   bool hideNotificationText = false;
@@ -736,6 +782,10 @@ class ChatEngine extends ChangeNotifier {
       return;
     }
     final j = jsonDecode(text) as Map<String, dynamic>;
+    myName = (j['my_name'] as String?) ?? '';
+    myAvatarFile = j['my_avatar_file'] as String?;
+    myAvatar = j['my_avatar'] as Map<String, dynamic>?;
+    profileVersion = (j['profile_version'] as int?) ?? 0;
     hideNotificationText = (j['hide_notification_text'] as bool?) ?? false;
     blockScreenshots = (j['block_screenshots'] as bool?) ?? false;
     debugLog = (j['debug_log'] as bool?) ?? false;
@@ -779,6 +829,10 @@ class ChatEngine extends ChangeNotifier {
     }
     final bytes = utf8.encode(
       jsonEncode({
+        'my_name': myName,
+        'my_avatar_file': myAvatarFile,
+        'my_avatar': myAvatar,
+        'profile_version': profileVersion,
         'hide_notification_text': hideNotificationText,
         'block_screenshots': blockScreenshots,
         'debug_log': debugLog,
@@ -1725,6 +1779,7 @@ class ChatEngine extends ChangeNotifier {
     for (final c in conversations) {
       if (c.open) {
         _serial('sync ${c.name}', () => _sync(c));
+        unawaited(_shareProfile(c));
       }
     }
   }
@@ -1899,6 +1954,8 @@ class ChatEngine extends ChangeNotifier {
               for (final m in g.members.values) {'h': m.head, 'n': m.name},
             ],
           'name': g.title,
+          if (g.leaving) 'left': true,
+          if (g.removed.isNotEmpty) 'removed': g.removed.toList(),
         }),
       );
       if (bytes.length > c.maxValue) {
@@ -2138,6 +2195,17 @@ class ChatEngine extends ChangeNotifier {
     notifyListeners();
     // Queued, so it runs after any work on the record already under way
     await _serial('forget ${c.name}', () async {
+      final g = c.group;
+      if (g != null && !g.closed && link == Link.online) {
+        // Tell the others we are leaving, while the record is still ours
+        try {
+          g.leaving = true;
+          await _writeHeader(c);
+          await _rc.flushDHTRecord(c.key, timeout: const Duration(seconds: 30));
+        } on Object catch (e) {
+          _log('${c.name}: leaving was not announced: $e');
+        }
+      }
       for (final rec in c.pages.values) {
         await _dropRecord(rec.key);
       }
@@ -2179,6 +2247,12 @@ class ChatEngine extends ChangeNotifier {
       _forgetTheirs(c, del, null);
       await _saveProfile();
       notifyListeners();
+      return;
+    }
+    if (msg['p'] case final Map<String, dynamic> profile) {
+      await _saveProfile();
+      // Not awaited: fetching a picture must not hold up the messages
+      unawaited(_takeProfile(c, profile));
       return;
     }
     final ts = msg['ts'] as int;
@@ -2475,9 +2549,14 @@ class ChatEngine extends ChangeNotifier {
   /// from each the messages we lack.
   Future<void> _syncGroup(Conversation c) async {
     final g = c.group!;
+    if (g.closed) {
+      return;
+    }
     final queue = <String>[
       if (g.admin != c.record) g.admin,
-      ...g.members.keys.where((h) => h != g.admin),
+      ...g.members.entries
+          .where((e) => e.key != g.admin && !e.value.left)
+          .map((e) => e.key),
     ];
     for (var i = 0; i < queue.length; i++) {
       final head = queue[i];
@@ -2497,6 +2576,26 @@ class ChatEngine extends ChangeNotifier {
       final header =
           jsonDecode(utf8.decode(value.data)) as Map<String, dynamic>;
       if (head == g.admin) {
+        final removed = ((header['removed'] as List?) ?? const [])
+            .cast<String>();
+        if (removed.contains(c.record)) {
+          g.closed = true;
+          _event(c, 'You were removed from the group');
+          _log('${c.name}: we were removed from the group');
+          await _saveProfile();
+          notifyListeners();
+          return;
+        }
+        for (final h in removed) {
+          final gone = g.members.remove(h);
+          if (gone != null) {
+            _event(c, '${gone.name} was removed from the group');
+            _log('${c.name}: ${gone.name} was removed');
+            await _dropRecord(h);
+            await _saveProfile();
+            notifyListeners();
+          }
+        }
         for (final e in (header['members'] as List?) ?? const []) {
           final h = (e as Map)['h'] as String;
           if (h != c.record && !g.members.containsKey(h)) {
@@ -2512,6 +2611,7 @@ class ChatEngine extends ChangeNotifier {
       if (m == null) {
         continue;
       }
+      final leftNow = header['left'] == true && !m.left;
       m.acked = max(
         m.acked,
         ((header['acks'] as Map?)?[c.record] as int?) ?? 0,
@@ -2548,6 +2648,14 @@ class ChatEngine extends ChangeNotifier {
           '${c.name}: $lost older messages from ${m.name} are no longer available',
         );
         await _saveProfile();
+      }
+      if (leftNow) {
+        // After their last messages, which were just read
+        m.left = true;
+        _event(c, '${m.name} left the group');
+        _log('${c.name}: ${m.name} left');
+        await _saveProfile();
+        notifyListeners();
       }
     }
     if (!hidePresence && g.acksNow != g.acksSent) {
@@ -2915,6 +3023,163 @@ class ChatEngine extends ChangeNotifier {
     return (picked['path'] as String, picked['name'] as String);
   }
 
+  // ------------------------------------------------------------- own profile
+  /// Largest profile picture accepted, ours or a contact's
+  static const _maxAvatarBytes = 250000;
+
+  /// Change the name our contacts are told.
+  Future<void> setMyName(String name) async {
+    final trimmed = name.trim();
+    if (trimmed == myName) return;
+    myName = trimmed.length > 60 ? trimmed.substring(0, 60) : trimmed;
+    profileVersion++;
+    await _saveProfile();
+    notifyListeners();
+    _shareProfiles();
+  }
+
+  /// Change our picture, or remove it with a null [path]. Returns what went
+  /// wrong, or null.
+  Future<String?> setMyPicture(String? path) async {
+    final old = myAvatarFile;
+    if (path == null) {
+      myAvatar = null;
+      myAvatarFile = null;
+    } else {
+      if (link != Link.online || offline || meteredHold) {
+        return 'Connect first: the picture is stored on the network';
+      }
+      final Uint8List plain;
+      try {
+        plain = await File(path).readAsBytes();
+      } on Object {
+        return 'Could not read the picture';
+      }
+      if (plain.length > _maxAvatarBytes) {
+        return 'That picture is too large';
+      }
+      final key = await _cs.randomSharedSecret();
+      final nonce = await _cs.randomNonce();
+      final body = await _cs.encryptAead(plain, nonce, key, null);
+      final List<String> records;
+      final int count;
+      try {
+        (records, count) = await _dhtPutMedia(body);
+      } on Object catch (e) {
+        _log('profile picture not stored: $e');
+        return 'The picture could not be stored on the network';
+      }
+      await _mediaDir.create(recursive: true);
+      final file = File('${_mediaDir.path}/me-${_nowMs()}');
+      await file.writeAsBytes(plain, flush: true);
+      myAvatarFile = file.path;
+      myAvatar = {
+        't': 'img',
+        'u': '$inDht${records.join(',')}',
+        'k': base64.encode(key.value.toBytes()),
+        'n': base64.encode(nonce.toBytes()),
+        's': plain.length,
+        'c': count,
+      };
+    }
+    if (old != null) {
+      unawaited(File(old).delete().then((_) {}, onError: (Object _) {}));
+    }
+    profileVersion++;
+    await _saveProfile();
+    notifyListeners();
+    _log('profile picture ${path == null ? 'removed' : 'changed'}');
+    _shareProfiles();
+    return null;
+  }
+
+  void _shareProfiles() {
+    for (final c in conversations) {
+      unawaited(_shareProfile(c));
+    }
+  }
+
+  /// Tell a contact our name and picture, if they have not had this version.
+  Future<void> _shareProfile(Conversation c) async {
+    if (c.isGroup ||
+        !c.open ||
+        !c.peerJoined ||
+        c.profileSent >= profileVersion ||
+        link != Link.online ||
+        offline ||
+        meteredHold) {
+      return;
+    }
+    // Before the wait, so that it is not sent twice
+    c.profileSent = profileVersion;
+    await _post(c, '', profile: {'n': myName, 'm': ?myAvatar});
+    _log('${c.name}: sent our profile');
+  }
+
+  /// A contact told us their name and picture.
+  Future<void> _takeProfile(Conversation c, Map<String, dynamic> p) async {
+    final name = ((p['n'] as String?) ?? '').trim();
+    c.peerName = name.isEmpty
+        ? null
+        : name.length > 60
+        ? name.substring(0, 60)
+        : name;
+    final media = p['m'] as Map<String, dynamic>?;
+    String? fetched;
+    if (media != null &&
+        ((media['s'] as int?) ?? 0) <= _maxAvatarBytes &&
+        ((media['c'] as int?) ?? 0) <= 10) {
+      final holder = ChatMessage(
+        mine: false,
+        seq: 0,
+        ts: _nowMs(),
+        text: '',
+        media: media,
+      );
+      // As for pictures: fetched unasked only from where it shows nothing
+      if (holder.overVeilid || trustedStore(holder)) {
+        await fetchMedia(holder);
+        fetched = holder.file;
+      }
+    }
+    final old = c.avatar;
+    if (media == null || fetched != null) {
+      c.avatar = fetched;
+      if (old != null) {
+        unawaited(File(old).delete().then((_) {}, onError: (Object _) {}));
+      }
+    }
+    _log('${c.name}: received their profile');
+    await _saveProfile();
+    notifyListeners();
+  }
+
+  // ------------------------------------------------------------------ groups
+  void _event(Conversation c, String text) {
+    c.messages.add(
+      ChatMessage(mine: false, seq: 0, ts: _nowMs(), text: text, event: true),
+    );
+  }
+
+  /// Creator only: take a member out of the group. The other members' apps
+  /// stop showing what that member writes, and the member's own app stops
+  /// taking part. The member still holds the keys they were given.
+  Future<void> removeMember(Conversation c, String head) async {
+    final g = c.group!;
+    final m = g.members.remove(head);
+    if (m == null || g.admin != c.record) return;
+    g.removed.add(head);
+    _event(c, 'You removed ${m.name} from the group');
+    await _saveProfile();
+    notifyListeners();
+    _log('${c.name}: removed ${m.name}');
+    await _serial('remove member', () async {
+      await _writeHeader(c);
+      await _flush(c, 'group');
+      await _dropRecord(head);
+    });
+  }
+
   // -------------------------------------------------------- deleting messages
   /// Remove a message from this phone. With [forBoth], also ask the other
   /// side to remove it: possible for our own messages only, and it is a
@@ -3039,12 +3304,13 @@ class ChatEngine extends ChangeNotifier {
       await file.writeAsBytes(plain, flush: true);
       m.file = file.path;
       _log(
-        'picture fetched from ${m.overVeilid ? 'the DHT' : uri.host}: '
+        '${m.isFile ? 'file' : 'picture'} fetched from '
+        '${m.overVeilid ? 'the DHT' : uri.host}: '
         '${plain.length} bytes in ${sw.elapsedMilliseconds} ms',
       );
     } on Object catch (e) {
       m.fetchFailed = true;
-      _log('picture not fetched: $e');
+      _log('${m.isFile ? 'file' : 'picture'} not fetched: $e');
     } finally {
       m.fetching = false;
     }
@@ -3108,7 +3374,7 @@ class ChatEngine extends ChangeNotifier {
 
     if (url != null) {
       _log(
-        'picture uploaded: ${body.length} bytes in ${sw.elapsedMilliseconds} ms',
+        '$what uploaded: ${body.length} bytes in ${sw.elapsedMilliseconds} ms',
       );
     } else {
       // No server, or none that answers: through Veilid itself
@@ -3121,11 +3387,11 @@ class ChatEngine extends ChangeNotifier {
         (records, count) = await _dhtPutMedia(body);
         url = '$inDht${records.join(',')}';
       } on Object catch (e) {
-        _log('picture not stored in the DHT: $e');
+        _log('$what not stored in the DHT: $e');
         return 'The $what could not be sent';
       }
       _log(
-        'picture stored in the DHT: ${body.length} bytes in $count parts, '
+        '$what stored in the DHT: ${body.length} bytes in $count parts, '
         '${sw.elapsedMilliseconds} ms',
       );
     }
@@ -3189,14 +3455,19 @@ class ChatEngine extends ChangeNotifier {
     String? file,
     bool outsideExtra = false,
     int? del,
+    Map<String, dynamic>? profile,
   }) async {
-    if (!c.open || !c.peerJoined || offline || meteredHold) {
+    if (!c.open ||
+        !c.peerJoined ||
+        offline ||
+        meteredHold ||
+        (c.group?.closed ?? false)) {
       return;
     }
     final seq = c.nextSeq++;
     final ts = _nowMs();
     ChatMessage? entry;
-    if (del == null && (ctl == null || shown != null)) {
+    if (del == null && profile == null && (ctl == null || shown != null)) {
       entry = ChatMessage(
         mine: true,
         seq: seq,
@@ -3217,11 +3488,13 @@ class ChatEngine extends ChangeNotifier {
       'g': ?ctl,
       'm': ?media,
       'd': ?del,
+      'p': ?profile,
     };
     // Group invitations stay outside the extra layer: they carry no text,
     // and the other side must be able to act on them
     if (ctl == null &&
         del == null &&
+        profile == null &&
         c.extraKind != null &&
         !c.isGroup &&
         !outsideExtra) {

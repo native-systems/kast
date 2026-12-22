@@ -94,6 +94,7 @@ cargo build
 ./target/debug/kast -p alice send bob --picture cat.jpg   # no server: over Veilid, slower
 ./target/debug/kast -p alice send bob --file report.pdf   # any file up to 8 MiB, under its own name
 ./target/debug/kast -p alice unsend bob 12                # ask bob's client to remove your message #12
+./target/debug/kast -p alice profile bob --as Alice --picture me.jpg   # tell bob your name and picture
 ```
 
 Received pictures are saved under `.kast/<profile>/media/`. `--store` can also
@@ -246,6 +247,18 @@ file of up to 8 MB travels like a picture, encrypted under a key of its own, and
 is shown with its name and size; tapping a received file saves it to
 Downloads/Kast.
 
+Settings → **Your profile** sets the name and picture your contacts see. They
+are sent to each contact inside the encrypted conversation; a contact keeps the
+name they gave you unless they choose yours from the contact details.
+
+In a group's details, the creator can **remove a member**: the other members'
+apps stop showing what that member writes, and the member's app stops taking
+part. Deleting a group while connected tells the others that you **left**.
+Both are announcements that the apps act on, not a change of keys.
+
+New messages slide in, the picture in the header grows into the details page,
+and status lines cross-fade.
+
 Contact details → **Extra encryption** adds a second layer for that
 contact: a shared secret, post-quantum keys (ML-KEM-768) or OpenPGP keys. The
 page shows your public key and its fingerprint, sends or copies it, and takes
@@ -353,8 +366,10 @@ it through a tunnel over adb.
   records of 127 beyond the ring). A peer that stays offline for more than that
   loses the oldest. How long the network keeps records whose writer stays
   offline has not been measured. Missed messages are fetched sixteen at a time.
-- **Groups are basic.** Only the creator can add members, nobody can be removed,
-  and leaving is just deleting the group locally. Members are named as the
+- **Groups are basic.** Only the creator can add or remove members. Removing
+  and leaving are announcements that the apps act on: a removed member keeps
+  the keys they were given, so a group that must exclude someone has to be
+  created anew. The Linux client does not act on either. Members are named as the
   creator named them. There is no order between members' messages beyond their
   own clocks, and delivery takes seconds because it goes through the DHT. The
   member list and read confirmations must fit one header, which holds roughly
