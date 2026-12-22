@@ -491,6 +491,18 @@ class Conversation {
   /// Which of our messages the contact has confirmed receiving
   int ackedFloor = 0;
 
+  /// Whether one of our messages reached the other side: their app
+  /// answered when it was sent, or their record says they have read that
+  /// far. In a group, every member who is still in it has read that far.
+  bool reached(ChatMessage m) {
+    if (!m.mine) return false;
+    if (m.delivered) return true;
+    final g = group;
+    if (g == null) return m.seq <= ackedFloor;
+    final there = g.members.values.where((x) => !x.left);
+    return there.isNotEmpty && there.every((x) => x.acked >= m.seq);
+  }
+
   /// Not persisted: the read confirmation last published in our header
   int ackSent;
   Timer? ackTimer;
@@ -2767,10 +2779,12 @@ class ChatEngine extends ChangeNotifier {
       }
       final leftNow =
           header['left'] == true && !m.left && g.members.containsKey(head);
+      final ackedBefore = m.acked;
       m.acked = max(
         m.acked,
         ((header['acks'] as Map?)?[c.record] as int?) ?? 0,
       );
+      if (m.acked != ackedBefore) notifyListeners();
       final next = header['next'] as int;
       final wanted = [
         for (var seq = m.seenFloor + 1; seq < next; seq++)
@@ -3025,6 +3039,7 @@ class ChatEngine extends ChangeNotifier {
     final ack = (header['ack'] as int?) ?? 0;
     if (ack > c.ackedFloor) {
       c.ackedFloor = ack;
+      notifyListeners();
     }
     final next = header['next'] as int;
     final wanted = [

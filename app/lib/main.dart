@@ -1071,6 +1071,7 @@ class ContactsPage extends StatelessWidget {
               Text(
                 'Conversations',
                 style: text.headlineSmall?.copyWith(
+                  fontSize: 26,
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -3096,7 +3097,7 @@ class _Bubble extends StatelessWidget {
                 if (mine && message.extra != 'failed') ...[
                   const SizedBox(width: 4),
                   Icon(
-                    message.delivered
+                    conv.reached(message)
                         ? Icons.done_all
                         : message.stored
                         ? Icons.done
@@ -3580,7 +3581,7 @@ Future<void> _messageDetails(
         'Status',
         m.extra == 'failed'
             ? 'Not sent'
-            : m.delivered
+            : conv.reached(m)
             ? 'Read by their app'
             : m.stored
             ? 'Stored on the network, waiting for them'
