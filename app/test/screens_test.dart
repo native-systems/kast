@@ -105,7 +105,18 @@ void main() {
     );
     expect(find.text('Safety code'), findsOneWidget);
     expect(find.textContaining('d130 14fa'), findsOneWidget);
+    expect(find.byTooltip('Change picture'), findsOneWidget);
     await _close(tester);
+  });
+
+  test('a picture chosen here is shown instead of the contact\'s own', () {
+    final c = _contact('Maya', 'conv-maya')..avatar = '/theirs';
+    expect(c.picture, '/theirs');
+    c.chosenAvatar = '/mine';
+    expect(c.picture, '/mine');
+    final back = Conversation.fromJson(c.toJson());
+    expect(back.chosenAvatar, '/mine');
+    expect(back.avatar, '/theirs');
   });
 
   testWidgets('a proposed relay is a question, with its address in full', (

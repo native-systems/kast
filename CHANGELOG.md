@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Choose the picture shown for a contact or a group. It stays on your phone
+  and is shown instead of the one they sent.
+
 ## 1.0.0
 
 First release.

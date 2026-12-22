@@ -139,7 +139,7 @@ class _Avatar extends StatelessWidget {
     final color =
         _avatarColors[conversation.notificationId % _avatarColors.length];
     final name = conversation.name.trim();
-    final picture = conversation.avatar;
+    final picture = conversation.picture;
     if (picture != null && File(picture).existsSync()) {
       return CircleAvatar(
         radius: radius,
@@ -418,6 +418,82 @@ Future<void> _connect(BuildContext context, ChatEngine engine) async {
   } else {
     await engine.setAllowMetered(true);
   }
+}
+
+/// Choose the picture shown for a conversation on this phone, or go back to
+/// the one the contact sent.
+Future<void> _changePicture(
+  BuildContext context,
+  ChatEngine engine,
+  Conversation c,
+) async {
+  final messenger = ScaffoldMessenger.of(context);
+  var choice = 'pick';
+  if (c.chosenAvatar != null) {
+    final theirs = c.avatar != null;
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.image_outlined),
+              title: const Text('Choose another picture'),
+              onTap: () => Navigator.of(context).pop('pick'),
+            ),
+            ListTile(
+              leading: Icon(
+                theirs ? Icons.account_circle_outlined : Icons.delete_outline,
+              ),
+              title: Text(
+                theirs
+                    ? 'Use the picture ${c.name} sent'
+                    : 'Remove the picture',
+              ),
+              onTap: () => Navigator.of(context).pop('clear'),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (picked == null) return;
+    choice = picked;
+  }
+  String? error;
+  if (choice == 'clear') {
+    error = await engine.setChosenPicture(c, null);
+  } else {
+    final XFile? picked;
+    try {
+      picked = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 512,
+        maxHeight: 512,
+        imageQuality: 85,
+      );
+    } on PlatformException {
+      return;
+    }
+    if (picked == null) return;
+    error = await engine.setChosenPicture(c, picked.path);
+  }
+  messenger.showSnackBar(
+    SnackBar(
+      content: Text(
+        error ??
+            (choice == 'clear'
+                ? c.avatar != null
+                      ? 'Showing the picture ${c.name} sent'
+                      : 'Picture removed'
+                : c.isGroup
+                ? 'Picture changed on this phone only'
+                : 'Picture changed on this phone only. ${c.name} is not told.'),
+      ),
+    ),
+  );
 }
 
 Future<void> _rename(
@@ -3060,7 +3136,7 @@ class _MemberAvatar extends StatelessWidget {
         .firstOrNull;
     final index = contact?.notificationId ?? name.hashCode;
     final trimmed = name.trim();
-    final picture = contact?.avatar;
+    final picture = contact?.picture;
     return CircleAvatar(
       radius: 16,
       foregroundImage: picture != null && File(picture).existsSync()
@@ -3981,9 +4057,24 @@ class _DetailsPageState extends State<DetailsPage> {
             children: [
               const SizedBox(height: 16),
               Center(
-                child: Hero(
-                  tag: 'avatar-${conv.id}',
-                  child: _Avatar(conv, radius: 52),
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Hero(
+                      tag: 'avatar-${conv.id}',
+                      child: _Avatar(conv, radius: 52),
+                    ),
+                    Positioned(
+                      right: -6,
+                      bottom: -6,
+                      child: IconButton.filledTonal(
+                        tooltip: 'Change picture',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.photo_camera_outlined, size: 18),
+                        onPressed: () => _changePicture(context, engine, conv),
+                      ),
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(height: 14),

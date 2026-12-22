@@ -48,7 +48,9 @@ confirmations are also held back until the next message is sent.
 ## Contacts, groups and messages
 
 In a conversation, the **info** button, or a tap on the name or picture, opens
-the **contact details**: the name with a pencil to change it, the status, the
+the **contact details**: the picture with a camera button to choose your own for
+this contact (it stays on your phone and replaces the one they sent, until you
+go back to theirs), the name with a pencil to change it, the status, the
 safety code, when the contact was added, how the conversation is encrypted, the
 public keys of both sides and the record's address (tap to copy), and the
 archive and delete actions. A group has the same page with its members, from

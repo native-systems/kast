@@ -427,6 +427,7 @@ class Conversation {
     c.profileSent = (j['profile_sent'] as int?) ?? 0;
     c.peerName = j['peer_name'] as String?;
     c.avatar = j['avatar'] as String?;
+    c.chosenAvatar = j['chosen_avatar'] as String?;
     final x = j['extra'] as Map<String, dynamic>?;
     if (x != null) {
       c.extraKind = x['kind'] as String?;
@@ -548,6 +549,13 @@ class Conversation {
   String? peerName;
   String? avatar;
 
+  /// A picture we chose for this conversation ourselves. It stays on this
+  /// phone and is shown instead of the contact's own.
+  String? chosenAvatar;
+
+  /// The picture to show: ours if we chose one, else the contact's own
+  String? get picture => chosenAvatar ?? avatar;
+
   /// The second layer of encryption agreed with the contact: 'psk' (a shared
   /// secret), 'mlkem' (ML-KEM-768 keys), 'pgp' (OpenPGP keys) or none
   String? extraKind;
@@ -617,6 +625,7 @@ class Conversation {
       'relay': {'url': relayUrl, 'secret': relaySecret, 'state': relayState},
     if (peerName != null) 'peer_name': peerName,
     if (avatar != null) 'avatar': avatar,
+    if (chosenAvatar != null) 'chosen_avatar': chosenAvatar,
     if (extraKind != null || kemSeed != null)
       'extra': {
         'kind': extraKind,
@@ -2270,11 +2279,12 @@ class ChatEngine extends ChangeNotifier {
       viewing = null;
     }
     c.ackTimer?.cancel();
-    for (final m in c.messages) {
-      final f = m.file;
-      if (f != null) {
-        unawaited(File(f).delete().then((_) {}, onError: (Object _) {}));
-      }
+    for (final f in [
+      for (final m in c.messages) m.file,
+      c.avatar,
+      c.chosenAvatar,
+    ].nonNulls) {
+      unawaited(File(f).delete().then((_) {}, onError: (Object _) {}));
     }
     await _saveProfile();
     _log('${c.name}: deleted');
@@ -3502,6 +3512,38 @@ class ChatEngine extends ChangeNotifier {
     notifyListeners();
     _log('profile picture ${path == null ? 'removed' : 'changed'}');
     _shareProfiles();
+    return null;
+  }
+
+  /// Choose the picture shown for a contact or a group on this phone, in
+  /// place of the one they sent, or go back to theirs with a null [path].
+  /// Nobody is told. Returns what went wrong, or null.
+  Future<String?> setChosenPicture(Conversation c, String? path) async {
+    final old = c.chosenAvatar;
+    if (path == null) {
+      c.chosenAvatar = null;
+    } else {
+      try {
+        final plain = await File(path).readAsBytes();
+        if (plain.length > 4 * _maxAvatarBytes) {
+          return 'That picture is too large';
+        }
+        await _mediaDir.create(recursive: true);
+        final file = File('${_mediaDir.path}/chosen-${_nowMs()}');
+        await file.writeAsBytes(plain, flush: true);
+        c.chosenAvatar = file.path;
+      } on Object {
+        return 'Could not read the picture';
+      }
+    }
+    if (old != null) {
+      unawaited(File(old).delete().then((_) {}, onError: (Object _) {}));
+    }
+    await _saveProfile();
+    notifyListeners();
+    _log(
+      '${c.name}: picture ${path == null ? 'no longer chosen here' : 'chosen here'}',
+    );
     return null;
   }
 
