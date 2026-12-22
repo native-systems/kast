@@ -1,0 +1,11 @@
+[package]
+name = "kast-relay"
+version = "0.2.0"
+edition = "2021"
+description = "Private relay for Kast: holds encrypted pictures and files for pairs of contacts who share a channel on it"
+
+[dependencies]
+tiny_http = "0.12"
+clap = { version = "4.5", features = ["derive", "env"] }
+getrandom = "0.2"
+sha2 = "0.10"

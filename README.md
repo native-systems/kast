@@ -90,15 +90,15 @@ cargo build
 ./target/debug/kast -p alice contacts
 ./target/debug/kast -p alice group-create team bob carol   # invite contacts to a new group
 ./target/debug/kast -p alice chat team         # groups are opened by name, like contacts
-./target/debug/kast -p alice send bob --picture cat.jpg --store http://localhost:8787
-./target/debug/kast -p alice send bob --picture cat.jpg   # no server: over Veilid, slower
+./target/debug/kast -p alice send bob --picture cat.jpg   # over Veilid, or through the relay shared with bob
+./target/debug/kast -p alice relay bob https://relay.example.org   # propose a private relay to bob
+./target/debug/kast -p bob relay alice accept             # or decline; `off` stops it, no argument shows it
 ./target/debug/kast -p alice send bob --file report.pdf   # any file up to 8 MiB, under its own name
 ./target/debug/kast -p alice unsend bob 12                # ask bob's client to remove your message #12
 ./target/debug/kast -p alice profile bob --as Alice --picture me.jpg   # tell bob your name and picture
 ```
 
-Received pictures are saved under `.kast/<profile>/media/`. `--store` can also
-be given as the `KAST_STORE` environment variable.
+Received pictures are saved under `.kast/<profile>/media/`.
 
 A profile handles one conversation at a time, so a group invitation is taken up
 when the invited profile next runs `chat` with the inviter, and the creator
@@ -129,44 +129,59 @@ public key must be in the keyring, and is named by its full fingerprint.
 
 `cargo test` runs the client's unit tests.
 
-## Store server and pictures
+## Pictures, files and private relays
 
-Pictures do not fit the DHT (32 KB per value), so they travel through a second,
-optional layer: a store-and-fetch server that anyone can run.
+A picture or file is encrypted with a fresh random key (Veilid's
+XChaCha20-Poly1305) before it leaves the device; the key and nonce travel in
+an ordinary Kast message. A blob that was altered fails to decrypt.
+
+By default the encrypted blob goes through Veilid itself: it is cut into
+values of 32 KB in DHT records of its own, 32 values (about 1 MB) to a record,
+and the message carries the records' keys. The limit is 8 MiB. This needs no
+server, but it is slow and uses a lot of data.
+
+Two contacts can make this faster by sharing a **private relay**: a small
+server that one of them runs or trusts.
 
 ```
-cargo run --release -p kast-store -- --listen 0.0.0.0:8787 --dir kast-store-data
+cargo run --release -p kast-relay -- --listen 0.0.0.0:8787 --dir kast-relay-data --setup-key <a secret of yours>
 ```
+
+One side proposes the relay; the other is asked and must accept before
+anything goes through it. Proposing creates a *channel* on the relay, named by
+the SHA-256 of a random 32-byte secret. The secret is sent to the contact
+inside the encrypted conversation, and every request to the channel must
+present it, so only the two of them can leave, fetch or delete blobs there.
 
 | Request | Answer |
 |---|---|
-| `POST /b` with the blob as body | `201` and a random 32-character id |
-| `GET /b/<id>` | the blob |
-| `GET /` | the server's limits, as JSON |
+| `GET /` | the relay's limits, as JSON |
+| `PUT /c/<channel>` | `201`: channel created (needs the setup key if the relay has one) |
+| `POST /c/<channel>/b` with the blob as body | `201` and a random 32-character id |
+| `GET /c/<channel>/b/<id>` | the blob |
+| `DELETE /c/<channel>/b/<id>` | removes a blob |
+| `DELETE /c/<channel>` | removes the channel and all it holds |
 
-The sender encrypts the picture with a fresh random key (Veilid's
-XChaCha20-Poly1305), uploads the result, and sends the address, key and nonce
-in an ordinary Kast message. The receiver fetches the blob and decrypts it; a
-blob that was altered fails to decrypt. The server therefore never sees a
-picture, a key or a Kast identity. It does see the network addresses of the
-uploader and of whoever fetches, the size and the times, and it could link the
-two addresses. It writes no addresses to its log.
+All `/c/` requests carry `Authorization: Bearer <secret>`.
 
-Defaults: blobs up to 8 MiB, kept 30 days, 1 GiB in total (`--max-mb`,
-`--ttl-days`, `--quota-mb`). The server speaks plain HTTP; put it behind a
-reverse proxy for HTTPS, without which a network observer also sees blob ids.
+The relay never sees a picture, a key or a Kast identity. It does see the
+network addresses of both sides, the sizes and the times, and it knows that
+the two addresses share a channel. It writes no addresses to its log. Messages
+never go through it. If the relay cannot be reached, the blob goes over Veilid
+instead.
 
-Without a server, or when none answers, a picture goes through Veilid itself:
-the encrypted picture is cut into values of 32 KB in DHT records of its own,
-32 values (about 1 MB) to a record, and the message carries the records' keys.
-The limit is the same 8 MiB as through a server. The sender waits until Veilid
-has pushed every part to the network before sending the message.
+Defaults: blobs up to 8 MiB, kept 30 days, 256 MiB per channel, 4 GiB in all
+(`--max-mb`, `--ttl-days`, `--channel-mb`, `--quota-mb`). With `--setup-key`,
+only people who know that key can create channels; without it anyone who
+reaches the relay can. The relay speaks plain HTTP: put it behind a reverse
+proxy for HTTPS, without which a network observer can read the channel secret.
 
-In the app, Settings → **Store servers** lists the servers to use. A picture is scaled to at most 1600 pixels a side and
-uploaded to the first server that accepts it. A received picture is fetched
-automatically when it is in the DHT or held by a server on the receiver's own list;
-otherwise the chat shows which server holds it and fetches on a tap, because a
-server chosen by the sender learns the receiver's network address.
+Voice calls through the relay are not built.
+
+In the app, a relay is proposed, answered and stopped from the contact's
+details → **Private relay**. A picture is scaled to at most 1600 pixels a side
+before sending. A received picture is fetched automatically from the DHT or
+from the relay both sides agreed on.
 A tap on a picture opens it full screen, where it can be zoomed and saved to
 the phone's gallery under Pictures/Kast.
 
@@ -339,8 +354,8 @@ Single runs, Linux profiles on one machine and a Pixel on Wi-Fi.
 
 ### Pictures
 
-Single runs, with the store server on the Linux machine and the phone reaching
-it through a tunnel over adb.
+Single runs. The rows about a server were measured with the earlier store server, which the private relay replaced;
+the phone reached it through a tunnel over adb.
 
 | Scenario | Result |
 |---|---|

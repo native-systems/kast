@@ -19,4 +19,4 @@ getrandom = "0.2"
 sha2 = "0.10"
 
 [workspace]
-members = ["server"]
+members = ["relay"]

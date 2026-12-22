@@ -113,16 +113,25 @@ enum Command {
         /// The message; with --picture, its caption
         #[arg(default_value = "")]
         text: String,
-        /// Send this picture: through the store server given by --store, or
-        /// without one over Veilid, which is slower
+        /// Send this picture: through the private relay shared with the
+        /// contact if there is one, otherwise over Veilid, which is slower
         #[arg(long)]
         picture: Option<PathBuf>,
         /// Send this file as it is, under its own name
         #[arg(long, conflicts_with = "picture")]
         file: Option<PathBuf>,
-        /// Store server that holds the encrypted picture until it is fetched
-        #[arg(long, env = "KAST_STORE")]
-        store: Option<String>,
+    },
+    /// Show, propose, answer or stop a private relay with a contact: a
+    /// server one of you runs, which holds your encrypted pictures and files
+    Relay {
+        /// The contact
+        name: String,
+        /// The relay's address to propose it, or accept, decline or off;
+        /// leave out to show
+        action: Option<String>,
+        /// The key the relay asks for before it opens a channel, if any
+        #[arg(long, env = "KAST_RELAY_SETUP_KEY")]
+        setup_key: Option<String>,
     },
     /// Tell a contact the name, and optionally the picture, you go by
     Profile {
@@ -261,6 +270,92 @@ struct Contact {
     /// A second layer of encryption agreed with the contact, if any
     #[serde(default, skip_serializing_if = "Option::is_none")]
     extra: Option<ExtraConf>,
+    /// A private relay shared with the contact for pictures and files
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relay: Option<RelayConf>,
+}
+
+/// A channel on a private relay, shared with one contact.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+struct RelayConf {
+    /// The relay's address, such as https://relay.example.org
+    url: String,
+    /// The channel's secret, 32 bytes in hex; its SHA-256 names the channel
+    secret: String,
+    /// "offered" by us and not answered, "asked" of us and not answered,
+    /// or "on"
+    state: String,
+}
+
+impl RelayConf {
+    fn channel(&self) -> AnyResult<String> {
+        use sha2::Digest;
+        let secret = data_encoding::HEXLOWER.decode(self.secret.as_bytes())?;
+        Ok(data_encoding::HEXLOWER.encode(&sha2::Sha256::digest(secret)))
+    }
+
+    fn base(&self) -> AnyResult<String> {
+        Ok(format!("{}/c/{}", self.url.trim_end_matches('/'), self.channel()?))
+    }
+}
+
+/// What one side tells the other about a private relay.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+struct RelayCtl {
+    /// "offer", "accept", "decline" or "off"
+    t: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    u: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    s: Option<String>,
+}
+
+/// Start of the address of a blob held in the conversation's relay channel
+const IN_RELAY: &str = "relay:";
+
+/// One request to a relay: the status and the body of its answer.
+async fn relay_call(
+    method: &'static str,
+    url: String,
+    secret: String,
+    setup_key: Option<String>,
+    body: Option<Vec<u8>>,
+) -> AnyResult<(u16, Vec<u8>)> {
+    let done = tokio::task::spawn_blocking(move || -> Result<(u16, Vec<u8>), String> {
+        use std::io::Read;
+        let mut req = ureq::request(method, &url)
+            .timeout(Duration::from_secs(120))
+            .set("Authorization", &format!("Bearer {secret}"));
+        if let Some(key) = &setup_key {
+            req = req.set("X-Kast-Setup", key);
+        }
+        let reply = match body {
+            Some(body) => req.set("Content-Type", "application/octet-stream").send_bytes(&body),
+            None => req.call(),
+        };
+        let reply = match reply {
+            Ok(r) => r,
+            Err(ureq::Error::Status(_, r)) => r,
+            Err(e) => return Err(format!("relay: {e}")),
+        };
+        let status = reply.status();
+        let mut out = Vec::new();
+        reply.into_reader().take(MAX_MEDIA + 1024).read_to_end(&mut out).map_err(|e| e.to_string())?;
+        Ok((status, out))
+    })
+    .await??;
+    Ok(done)
+}
+
+/// Leave an encrypted blob in the relay channel; returns its address.
+async fn relay_put(relay: &RelayConf, body: Vec<u8>) -> AnyResult<String> {
+    let (status, out) =
+        relay_call("POST", format!("{}/b", relay.base()?), relay.secret.clone(), None, Some(body)).await?;
+    let id = String::from_utf8_lossy(&out).trim().to_owned();
+    if status != 201 || id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("the relay answered {status}: {id}").into());
+    }
+    Ok(format!("{IN_RELAY}{id}"))
 }
 
 /// What an invite code decodes to.
@@ -465,6 +560,9 @@ struct Message {
     /// The sender's own name and picture
     #[serde(default, skip_serializing_if = "Option::is_none")]
     p: Option<ProfileCard>,
+    /// About a private relay for this conversation
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    r: Option<RelayCtl>,
 }
 
 /// What a contact says about themselves.
@@ -702,7 +800,7 @@ fn open_extra(
     Ok((inner.text, inner.m, note))
 }
 
-/// A picture held by a store server, encrypted with a key of its own.
+/// A picture or file held outside the message, encrypted with a key of its own.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct Media {
     /// Kind: "img" for a picture, "file" for any other file
@@ -737,26 +835,6 @@ const MEDIA_CHUNK: usize = 32_768 - VALUE_OVERHEAD;
 
 /// Largest picture sent or fetched, before encryption.
 const MAX_MEDIA: u64 = 8 * 1024 * 1024;
-
-/// Leave an encrypted picture with a store server; returns its address.
-async fn store_put(store: &str, body: Vec<u8>) -> AnyResult<String> {
-    let base = store.trim_end_matches('/').to_owned();
-    let url = format!("{base}/b");
-    let id = tokio::task::spawn_blocking(move || {
-        ureq::post(&url)
-            .set("Content-Type", "application/octet-stream")
-            .send_bytes(&body)
-            .map_err(|e| e.to_string())?
-            .into_string()
-            .map_err(|e| e.to_string())
-    })
-    .await??;
-    let id = id.trim();
-    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("unexpected answer".into());
-    }
-    Ok(format!("{base}/b/{id}"))
-}
 
 /// Keep an encrypted picture in DHT records of its own, cut into values:
 /// one record per megabyte or so. Slow, but it needs no server. Returns the
@@ -845,11 +923,11 @@ async fn dht_get(rc: &RoutingContext, keys: &str, count: u16) -> AnyResult<Vec<u
     Ok(body)
 }
 
-/// Encrypt a file with a fresh key and leave it with the store server, or
+/// Encrypt a file with a fresh key and leave it with the private relay, or
 /// without one, or if it fails, in the DHT.
 async fn upload_picture(
     node: &Node,
-    store: Option<&str>,
+    relay: Option<&RelayConf>,
     path: &std::path::Path,
 ) -> AnyResult<Media> {
     let plain = std::fs::read(path)?;
@@ -866,10 +944,13 @@ async fn upload_picture(
         (body, b64.encode(key.value().as_ref()), b64.encode(nonce.as_ref()))
     };
     let mut held = None;
-    if let Some(store) = store {
-        match store_put(store, body.clone()).await {
-            Ok(url) => held = Some((url, 0)),
-            Err(e) => status(format!("store server: {e}; sending over Veilid instead")),
+    if let Some(relay) = relay.filter(|r| r.state == "on") {
+        match relay_put(relay, body.clone()).await {
+            Ok(address) => {
+                status(format!("left with the private relay: {} bytes", body.len()));
+                held = Some((address, 0));
+            }
+            Err(e) => status(format!("{e}; sending over Veilid instead")),
         }
     }
     let (u, c) = match held {
@@ -890,15 +971,26 @@ async fn upload_picture(
 
 /// Fetch and decrypt a picture into the profile's media directory; returns
 /// where it was saved.
-async fn fetch_picture(node: &Node, m: &Media) -> AnyResult<PathBuf> {
+async fn fetch_picture(node: &Node, m: &Media, relay: Option<&RelayConf>) -> AnyResult<PathBuf> {
     let body = if let Some(key) = m.u.strip_prefix(IN_DHT) {
         dht_get(&node.rc, key, m.c).await?
+    } else if let Some(id) = m.u.strip_prefix(IN_RELAY) {
+        let relay = relay.filter(|r| r.state == "on").ok_or("it is held by a private relay that is no longer set up")?;
+        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("not a relay address".into());
+        }
+        let (status, out) =
+            relay_call("GET", format!("{}/b/{id}", relay.base()?), relay.secret.clone(), None, None).await?;
+        if status != 200 {
+            return Err(format!("the relay answered {status}").into());
+        }
+        out
     } else if m.u.starts_with("http://") || m.u.starts_with("https://") {
         let url = m.u.clone();
         tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
             use std::io::Read;
             let mut body = Vec::new();
-            let reply = ureq::get(&url).call().map_err(|e| format!("store server: {e}"))?;
+            let reply = ureq::get(&url).call().map_err(|e| format!("server: {e}"))?;
             reply
                 .into_reader()
                 .take(MAX_MEDIA + 1024)
@@ -969,16 +1061,16 @@ fn silent(msg: &Message, from: &str) -> bool {
         status(format!("{from} deleted their message #{seq}"));
         return true;
     }
-    msg.text.is_empty() && msg.m.is_none() && msg.x.is_none() && msg.g.is_none()
+    msg.r.is_some() || (msg.text.is_empty() && msg.m.is_none() && msg.x.is_none() && msg.g.is_none())
 }
 
-fn shown(node: &Node, msg: &Message) -> String {
+fn shown(node: &Node, msg: &Message, relay: Option<&RelayConf>) -> String {
     let Some(m) = &msg.m else {
         return msg.text.clone();
     };
     // Called from code that is not async: wait here for the fetch
     let fetched = tokio::task::block_in_place(|| {
-        tokio::runtime::Handle::current().block_on(fetch_picture(node, m))
+tokio::runtime::Handle::current().block_on(fetch_picture(node, m, relay))
     });
     let what = if m.t == "file" { "file" } else { "picture" };
     let picture = match fetched {
@@ -1477,6 +1569,7 @@ impl Node {
             spill: Spill::default(),
             acked: Seen::default(),
             extra: None,
+            relay: None,
         };
         let invite =
             Invite { id, k: contact.record.clone(), w: member.to_string(), n: slots };
@@ -1529,6 +1622,7 @@ impl Node {
             spill: Spill::default(),
             acked: Seen::default(),
             extra: None,
+            relay: None,
         };
         self.profile.contacts.insert(name.to_owned(), contact.clone());
         self.save()?;
@@ -1559,6 +1653,8 @@ struct Chat {
     pending_ctl: Vec<GroupCtl>,
     /// Our profile, waiting to go out with the next message
     pending_profile: Option<ProfileCard>,
+    /// A word about the private relay, waiting to go out likewise
+    pending_relay: Option<RelayCtl>,
 }
 
 impl Chat {
@@ -1586,6 +1682,7 @@ impl Chat {
             ack_sent,
             pending_ctl: Vec::new(),
             pending_profile: None,
+            pending_relay: None,
         })
     }
 
@@ -1707,11 +1804,103 @@ impl Chat {
         Ok(())
     }
 
+    /// The contact said something about a private relay.
+    fn take_relay(&mut self, ctl: &RelayCtl) {
+        let name = self.name.clone();
+        let state = self.contact.relay.as_ref().map(|r| r.state.clone());
+        match (ctl.t.as_str(), state.as_deref()) {
+            ("offer", _) => {
+                let (Some(url), Some(secret)) = (&ctl.u, &ctl.s) else { return };
+                let conf = RelayConf { url: url.clone(), secret: secret.clone(), state: "asked".into() };
+                if !(url.starts_with("http://") || url.starts_with("https://")) || conf.channel().is_err() {
+                    return;
+                }
+                status(format!(
+                    "{name} proposes a private relay at {url} for pictures and files; answer with: kast relay {name} accept (or decline)"
+                ));
+                self.contact.relay = Some(conf);
+            }
+            ("accept", Some("offered")) => {
+                if let Some(r) = &mut self.contact.relay {
+                    r.state = "on".into();
+                }
+                status(format!("{name} accepted the private relay; pictures and files now go through it"));
+            }
+            ("decline", Some("offered")) => {
+                self.contact.relay = None;
+                status(format!("{name} declined the private relay"));
+            }
+            ("off", Some(_)) => {
+                self.contact.relay = None;
+                status(format!("{name} stopped using the private relay"));
+            }
+            _ => {}
+        }
+    }
+
+    /// Propose, answer or stop a private relay with this contact.
+    async fn relay(&mut self, action: &str, setup_key: &Option<String>) -> AnyResult<()> {
+        let current = self.contact.relay.clone();
+        let say = |t: &str, conf: Option<&RelayConf>| RelayCtl {
+            t: t.into(),
+            u: conf.map(|c| c.url.clone()),
+            s: conf.map(|c| c.secret.clone()),
+        };
+        match (action, current) {
+            ("accept", Some(mut conf)) if conf.state == "asked" => {
+                conf.state = "on".into();
+                self.contact.relay = Some(conf);
+                self.pending_relay = Some(say("accept", None));
+            }
+            ("decline", Some(conf)) if conf.state == "asked" => {
+                self.contact.relay = None;
+                self.pending_relay = Some(say("decline", None));
+                drop(conf);
+            }
+            ("accept" | "decline", _) => return Err("there is no relay proposal to answer".into()),
+            ("off", Some(conf)) => {
+                // Best effort: the channel and what it holds go with it
+                let _ = relay_call("DELETE", conf.base()?, conf.secret.clone(), None, None).await;
+                self.contact.relay = None;
+                self.pending_relay = Some(say("off", None));
+            }
+            ("off", None) => return Err("no private relay is set up with this contact".into()),
+            (url, _) if url.starts_with("http://") || url.starts_with("https://") => {
+                let mut raw = [0u8; 32];
+                getrandom::getrandom(&mut raw).map_err(|e| e.to_string())?;
+                let conf = RelayConf {
+                    url: url.trim_end_matches('/').to_owned(),
+                    secret: data_encoding::HEXLOWER.encode(&raw),
+                    state: "offered".into(),
+                };
+                let (status_code, out) =
+                    relay_call("PUT", conf.base()?, conf.secret.clone(), setup_key.clone(), None).await?;
+                if status_code != 201 && status_code != 200 {
+                    return Err(format!(
+                        "the relay did not open a channel ({status_code}: {})",
+                        String::from_utf8_lossy(&out).trim()
+                    )
+                    .into());
+                }
+                self.pending_relay = Some(say("offer", Some(&conf)));
+                self.contact.relay = Some(conf);
+                status("channel opened on the relay; waiting for the contact to accept".to_owned());
+            }
+            _ => return Err("give the relay's address (http:// or https://), accept, decline or off".into()),
+        }
+        self.save()?;
+        self.send_full("", None, None, None).await
+    }
+
     fn deliver(&mut self, msg: &Message, path: &str) -> AnyResult<()> {
         if self.contact.seen.contains(msg.seq) {
             return Ok(());
         }
         self.contact.seen.insert(msg.seq);
+        if let Some(ctl) = &msg.r {
+            self.take_relay(ctl);
+            return self.save();
+        }
         let lag = now_ms().saturating_sub(msg.ts);
         match &msg.g {
             Some(ctl) => self.pending_ctl.push(ctl.clone()),
@@ -1733,7 +1922,7 @@ impl Chat {
                     (None, None) => (msg.clone(), String::new()),
                 };
                 if !silent(&msg, "the contact") {
-                    let text = shown(&self.node, &msg);
+let text = shown(&self.node, &msg, self.contact.relay.as_ref());
                     println!("< {mark}{text}    [#{} via {}, {} ms after sending]", msg.seq, path, lag)
                 }
             }
@@ -1880,14 +2069,26 @@ impl Chat {
                 x: None,
                 d: None,
                 p: self.pending_profile.take(),
+                r: None,
+            },
+            _ if self.pending_relay.is_some() => Message {
+                seq,
+                ts: now_ms(),
+                text: String::new(),
+                g: None,
+                m: None,
+                x: None,
+                d: None,
+                p: None,
+                r: self.pending_relay.take(),
             },
             // A request to delete carries nothing to protect
-            _ if d.is_some() => Message { seq, ts: now_ms(), text: String::new(), g: None, m: None, x: None, d, p: None },
+            _ if d.is_some() => Message { seq, ts: now_ms(), text: String::new(), g: None, m: None, x: None, d, p: None, r: None },
             (Some(conf), None) => {
                 let x = seal_extra(&self.node.api, &self.contact, conf, seq, text, m)?;
-                Message { seq, ts: now_ms(), text: String::new(), g, m: None, x: Some(x), d: None, p: None }
+                Message { seq, ts: now_ms(), text: String::new(), g, m: None, x: Some(x), d: None, p: None, r: None }
             }
-            _ => Message { seq, ts: now_ms(), text: text.to_owned(), g, m, x: None, d: None, p: None },
+            _ => Message { seq, ts: now_ms(), text: text.to_owned(), g, m, x: None, d: None, p: None, r: None },
         };
         let env = seal(&self.node.api, &self.contact, &serde_json::to_vec(&msg)?)?;
         let bytes = serde_json::to_vec(&env)?;
@@ -2162,7 +2363,7 @@ impl GroupChat {
                                     member.seen.insert(seq);
                                     let lag = now_ms().saturating_sub(msg.ts);
                                     if !silent(&msg, &name) {
-                                        let text = shown(&self.node, &msg);
+let text = shown(&self.node, &msg, None);
                                         println!(
                                             "< {name}: {text}    [#{seq} via dht, {lag} ms after sending]"
                                         );
@@ -2193,7 +2394,7 @@ impl GroupChat {
     async fn send_msg(&mut self, text: &str, m: Option<Media>) -> AnyResult<()> {
         let seq = self.group.next_seq;
         let slots = self.group.slots;
-        let msg = Message { seq, ts: now_ms(), text: text.to_owned(), g: None, m, x: None, d: None, p: None };
+        let msg = Message { seq, ts: now_ms(), text: text.to_owned(), g: None, m, x: None, d: None, p: None, r: None };
         let bytes = serde_json::to_vec(&msg)?;
         if bytes.len() > max_value_single(slots) {
             return Err("message too long for a group".into());
@@ -2310,6 +2511,25 @@ async fn run() -> AnyResult<()> {
         return Ok(());
     }
 
+    if let Command::Relay { name, action: None, .. } = &cli.command {
+        let path = cli.data_dir.join(&cli.profile).join("profile.json");
+        let profile: Profile = serde_json::from_slice(&std::fs::read(&path)?)?;
+        let contact = profile.contacts.get(name).ok_or_else(|| format!("no contact named {name}"))?;
+        match &contact.relay {
+            None => println!("no private relay with {name}"),
+            Some(r) => println!(
+                "private relay with {name}: {} ({})",
+                r.url,
+                match r.state.as_str() {
+                    "on" => "in use",
+                    "offered" => "proposed by you, not answered yet",
+                    _ => "proposed by them: accept or decline",
+                }
+            ),
+        }
+        return Ok(());
+    }
+
     if let Command::Extra { name, kind, value, signer, seed } = &cli.command {
         return set_extra(&cli, name, kind.as_deref(), value.as_deref(), signer, seed);
     }
@@ -2339,10 +2559,10 @@ async fn run() -> AnyResult<()> {
                 Err(e) => Err(e),
             }
         }
-        Command::Send { name, text, picture, file, store } if node.profile.groups.contains_key(name) => {
+        Command::Send { name, text, picture, file } if node.profile.groups.contains_key(name) => {
             match GroupChat::open(node, name).await {
                 Ok(mut chat) => {
-                    let r = match attach(&chat.node, picture, file, store).await {
+let r = match attach(&chat.node, picture, file, None).await {
                         Ok(m) => chat.send_msg(text, m).await,
                         Err(e) => Err(e),
                     };
@@ -2361,9 +2581,10 @@ async fn run() -> AnyResult<()> {
             }
             Err(e) => Err(e),
         },
-        Command::Send { name, text, picture, file, store } => match Chat::open(node, name).await {
+        Command::Send { name, text, picture, file } => match Chat::open(node, name).await {
             Ok(mut chat) => {
-                let r = match attach(&chat.node, picture, file, store).await {
+let relay = chat.contact.relay.clone();
+                let r = match attach(&chat.node, picture, file, relay.as_ref()).await {
                     Ok(m) => chat.send_msg(text, None, m).await,
                     Err(e) => Err(e),
                 };
@@ -2374,10 +2595,18 @@ async fn run() -> AnyResult<()> {
         },
         Command::Profile { name, r#as, picture } => match Chat::open(node, name).await {
             Ok(mut chat) => {
-                let r = match attach(&chat.node, picture, &None, &None).await {
+                let r = match attach(&chat.node, picture, &None, None).await {
                     Ok(m) => chat.send_profile(r#as, m).await,
                     Err(e) => Err(e),
                 };
+                chat.close().await.shutdown().await;
+                r
+            }
+            Err(e) => Err(e),
+        },
+        Command::Relay { name, action: Some(action), setup_key } => match Chat::open(node, name).await {
+            Ok(mut chat) => {
+                let r = chat.relay(action, setup_key).await;
                 chat.close().await.shutdown().await;
                 r
             }
@@ -2391,7 +2620,7 @@ async fn run() -> AnyResult<()> {
             }
             Err(e) => Err(e),
         },
-        Command::Contacts | Command::Extra { .. } => unreachable!(),
+Command::Contacts | Command::Extra { .. } | Command::Relay { .. } => unreachable!(),
     };
     result
 }
@@ -2503,18 +2732,15 @@ async fn attach(
     node: &Node,
     picture: &Option<PathBuf>,
     file: &Option<PathBuf>,
-    store: &Option<String>,
+    relay: Option<&RelayConf>,
 ) -> AnyResult<Option<Media>> {
     let Some(path) = picture.as_ref().or(file.as_ref()) else {
         return Ok(None);
     };
-    let mut m = upload_picture(node, store.as_deref(), path).await?;
+let mut m = upload_picture(node, relay, path).await?;
     if file.is_some() {
         m.t = "file".into();
         m.f = Some(safe_name(&path.file_name().unwrap_or_default().to_string_lossy()));
-    }
-    if !m.u.starts_with(IN_DHT) {
-        status(format!("uploaded to {}", m.u));
     }
     Ok(Some(m))
 }

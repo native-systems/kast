@@ -2,8 +2,8 @@
 
 This document says what Kast protects, with which algorithms, and where the
 protection stops. It describes the code in this repository: the Linux client
-(`src/main.rs`), the Android app (`app/`) and the optional store server
-(`server/`).
+(`src/main.rs`), the Android app (`app/`) and the optional private relay
+(`relay/`).
 
 Kast is a proof of concept. Its protocol has not been reviewed by anyone
 outside the project, and neither has Veilid 0.6 as used here. The section
@@ -17,7 +17,7 @@ that matters.
 | --- | --- |
 | Who can read a one-to-one message? | The two people in the conversation. |
 | Who can read a group message? | Anyone who holds the group's record keys: its members. See [Groups](#groups). |
-| Is there a server? | No. Messages are stored in Veilid's distributed hash table (DHT) and sent over Veilid routes. A store server for pictures is optional and off unless you add one. |
+| Is there a server? | No. Messages are stored in Veilid's distributed hash table (DHT) and sent over Veilid routes. Two contacts can agree on a private relay for pictures and files; none is used otherwise. |
 | What does the network see? | Encrypted values, their sizes and the times they change. Not names, not text. See [What others can observe](#what-others-can-observe). |
 | Does it resist a future quantum computer? | Not by default. A per-contact second layer adds that: see [Extra encryption](#extra-encryption). |
 | Is past traffic safe if a phone is seized later? | No. There is no forward secrecy: see [Known gaps](#known-gaps). |
@@ -154,12 +154,20 @@ stored either:
 
 - **in the DHT**, cut into parts of 32 kB across one or more records made for
   it, or
-- **on a store server**, if the sender has added one in Settings. The server
-  sees the encrypted bytes, their size, the time and the network address of
-  whoever uploads and fetches. The connection to it is plain HTTP in this
-  version. A receiver fetches automatically only from servers on its own
-  list, and otherwise asks first, because fetching reveals its address to a
-  server chosen by the sender.
+- **on a private relay**, if the two contacts agreed on one. One side
+  proposes a relay's address; the other is shown it and must accept. The
+  proposer creates a channel named by the SHA-256 of a random 32-byte secret
+  and sends the secret inside the conversation, signed and encrypted like any
+  message. Each request to the channel presents the secret, which the relay
+  hashes and compares in constant time; it keeps only the hash. So only the
+  two contacts can leave, fetch or delete blobs in their channel, provided the
+  connection to the relay is HTTPS: over plain HTTP, anyone on the path can
+  read the secret and then use the channel, though still not decrypt what it
+  holds. The relay sees the encrypted bytes, their size, the times and the
+  network addresses of both sides, and that these two addresses belong
+  together. A relay's operator can also delete or withhold blobs. Accepting a
+  relay therefore means trusting the contact's choice of server with your
+  address. Messages never go through a relay, and groups do not use one.
 
 The app re-encodes pictures before sending, which removes most metadata.
 Whether location data is always removed has not been verified.
@@ -193,8 +201,9 @@ one-to-one conversation the request is signed and encrypted like any message,
 and a sender can only name messages of their own. It is a request: the other
 side's app removes its copy, but nothing can force that, and the text may
 already have been read, copied or shown in a notification. An encrypted
-attachment already stored in the DHT or on a store server stays there until it
-expires, unreadable without the key that was in the deleted message.
+attachment already stored in the DHT stays there until it expires, unreadable
+without the key that was in the deleted message. One held by a private relay
+is deleted from it when the sender deletes for everyone.
 
 ## Extra encryption
 
@@ -305,7 +314,7 @@ Kast hides content, not all traffic patterns.
   independently, and Veilid does not claim to resist an adversary who can
   observe much of the network. Your internet provider can see that you use
   Veilid.
-- **A store server**, if you use one, sees addresses and timings as described
+- **A private relay**, if you agreed on one, sees addresses and timings as described
   under [Pictures](#pictures).
 - **The QR scanner** in the app is Google's ML Kit, which reports usage
   statistics to Google. It does not send the scanned content, but it does
@@ -339,7 +348,8 @@ roughly in order of weight.
    long as the network keeps the record; how long that is while the sender
    stays offline has not been measured.
 9. **No app lock**, and pictures are stored unencrypted on the device.
-10. **The store server speaks plain HTTP** and has no access control.
+10. **The private relay speaks plain HTTP** unless it is put behind a proxy
+    that adds HTTPS, and the app does not refuse an `http://` address.
 11. **The Android app depends on Google's ML Kit** for scanning QR codes.
 12. **Only Android and Linux** exist. Nothing here has been built for iOS.
 

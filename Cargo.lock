@@ -1690,11 +1690,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "kast-store"
-version = "0.1.0"
+name = "kast-relay"
+version = "0.2.0"
 dependencies = [
  "clap",
  "getrandom 0.2.17",
+ "sha2 0.10.9",
  "tiny_http",
 ]
 

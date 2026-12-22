@@ -10,6 +10,7 @@ import 'package:veilid/veilid.dart' show KeyPair;
 
 import 'chat_engine.dart';
 import 'extra_pages.dart';
+import 'relay_page.dart';
 
 const _brand = Color(0xFF3F51B5);
 const _green = Color(0xFF2E9E5B);
@@ -2111,22 +2112,15 @@ class SettingsPage extends StatelessWidget {
                 onChanged: engine.setUnarchiveOnMessage,
               ),
               _section(context, 'Pictures and files'),
-              ListTile(
+              const ListTile(
                 contentPadding: pad,
-                leading: const Icon(Icons.dns_outlined),
-                title: const Text('Store servers'),
+                leading: Icon(Icons.dns_outlined),
+                title: Text('Private relays'),
                 subtitle: Text(
-                  engine.stores.isEmpty
-                      ? 'None: pictures and files go over Veilid, more slowly'
-                      : engine.stores.length == 1
-                      ? Uri.parse(engine.stores.first).host
-                      : '${engine.stores.length} servers',
-                ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => StoresPage(engine: engine),
-                  ),
+                  'Pictures and files go over Veilid, up to 8 MB each. To '
+                  'make them faster with one contact, the two of you can '
+                  'share a private relay: set it up from the contact’s '
+                  'details.',
                 ),
               ),
               _section(context, 'Advanced'),
@@ -3167,6 +3161,8 @@ class _Picture extends StatelessWidget {
               ? 'Could not fetch the picture. Tap to try again.'
               : message.overVeilid
               ? 'Picture on the Veilid network. Tap to fetch it.'
+              : message.overRelay
+              ? 'Picture held by a private relay. Tap to fetch it.'
               : 'Picture held by ${message.mediaHost}. Tap to fetch it.',
         ),
       );
@@ -3231,128 +3227,6 @@ class _PictureViewState extends State<_PictureView> {
         child: Image.file(File(widget.path), fit: BoxFit.contain),
       ),
     ),
-  );
-}
-
-/// The store servers that hold pictures on their way to a contact
-class StoresPage extends StatefulWidget {
-  const StoresPage({required this.engine, super.key});
-
-  final ChatEngine engine;
-
-  @override
-  State<StoresPage> createState() => _StoresPageState();
-}
-
-class _StoresPageState extends State<StoresPage> {
-  final _address = TextEditingController();
-  bool _busy = false;
-  String? _error;
-
-  @override
-  void dispose() {
-    _address.dispose();
-    super.dispose();
-  }
-
-  Future<void> _add() async {
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    final error = await widget.engine.addStore(_address.text);
-    if (!mounted) return;
-    setState(() {
-      _busy = false;
-      _error = error;
-      if (error == null) {
-        _address.clear();
-      }
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: widget.engine,
-    builder: (context, _) {
-      final scheme = Theme.of(context).colorScheme;
-      final text = Theme.of(context).textTheme;
-      final stores = widget.engine.stores;
-      return Scaffold(
-        appBar: AppBar(title: const Text('Store servers')),
-        body: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-          children: [
-            Text(
-              'Pictures and files are large for the Veilid network, so Kast encrypts '
-              'each one on this phone and leaves it with a store server, '
-              'where your contact fetches it. The key travels in the message, '
-              'so the server cannot see what it holds. It does see the network '
-              'addresses of both phones and the picture\'s size.\n\n'
-              'Without a server, or when none answers, a picture goes through '
-              'Veilid itself, which takes longer and uses more data.\n\n'
-              'What you send goes to the first server that accepts it. '
-              'What you receive is fetched without asking only from the '
-              'servers listed here.',
-              style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
-            ),
-            const SizedBox(height: 12),
-            if (stores.isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                child: Text(
-                  'No server yet: pictures and files go over Veilid.',
-                  style: text.bodyMedium?.copyWith(fontStyle: FontStyle.italic),
-                ),
-              ),
-            for (final store in stores)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.dns_outlined),
-                title: Text(
-                  store,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                trailing: IconButton(
-                  tooltip: 'Remove',
-                  icon: const Icon(Icons.delete_outline),
-                  onPressed: () => widget.engine.removeStore(store),
-                ),
-              ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _address,
-              enabled: !_busy,
-              keyboardType: TextInputType.url,
-              autocorrect: false,
-              decoration: InputDecoration(
-                labelText: 'Server address',
-                hintText: 'store.example.org',
-                errorText: _error,
-                border: const OutlineInputBorder(),
-              ),
-              onSubmitted: (_) => _add(),
-            ),
-            const SizedBox(height: 12),
-            Align(
-              alignment: Alignment.centerRight,
-              child: FilledButton.icon(
-                onPressed: _busy ? null : _add,
-                icon: _busy
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.add),
-                label: const Text('Add server'),
-              ),
-            ),
-          ],
-        ),
-      );
-    },
   );
 }
 
@@ -3439,7 +3313,7 @@ class _FileTile extends StatelessWidget {
         ? 'Fetching…'
         : message.fetchFailed
         ? 'Could not fetch. Tap to try again.'
-        : message.overVeilid
+        : message.overVeilid || message.overRelay
         ? 'Tap to fetch'
         : 'Held by ${message.mediaHost}. Tap to fetch.';
     return ClipRRect(
@@ -3647,6 +3521,8 @@ Future<void> _messageDetails(
         'Held',
         m.overVeilid
             ? 'On the Veilid network, encrypted with its own key'
+            : m.overRelay
+            ? 'By your private relay, encrypted with its own key'
             : 'By ${m.mediaHost}, encrypted with its own key',
       ),
     ],
@@ -3922,6 +3798,27 @@ class _DetailsPageState extends State<DetailsPage> {
         onTap: () => Navigator.of(context).push(
           MaterialPageRoute<void>(
             builder: (_) => ExtraPage(engine: engine, conv: conv),
+          ),
+        ),
+      ),
+      ListTile(
+        contentPadding: _pad,
+        leading: Icon(
+          Icons.dns_outlined,
+          color: conv.relayState == 'asked' ? scheme.primary : null,
+        ),
+        title: const Text('Private relay'),
+        subtitle: Text(switch (conv.relayState) {
+          'on' => 'In use: ${conv.relayHost}',
+          'offered' => 'Proposed, waiting for ${conv.name}',
+          'asked' => '${conv.name} proposes ${conv.relayHost}: tap to answer',
+          _ => 'None: pictures and files go over Veilid',
+        }),
+        trailing: const Icon(Icons.chevron_right),
+        enabled: conv.peerJoined,
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => RelayPage(engine: engine, conv: conv),
           ),
         ),
       ),

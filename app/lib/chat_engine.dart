@@ -34,6 +34,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:veilid/veilid.dart';
 
 import 'extra_layer.dart';
+import 'relay.dart';
 
 /// Subkeys per side in new conversations. Veilid limits each value to 1 MiB
 /// divided by the record's subkey count, so more subkeys keep more messages
@@ -170,7 +171,10 @@ class ChatMessage {
   /// Whether the picture is kept in a DHT record instead of on a server
   bool get overVeilid => ((media?['u'] as String?) ?? '').startsWith(inDht);
 
-  /// The server holding the picture
+  /// Whether the attachment is held in the conversation's relay channel
+  bool get overRelay => ((media?['u'] as String?) ?? '').startsWith(inRelay);
+
+  /// For an attachment from before relays: the server holding it
   String get mediaHost =>
       Uri.tryParse((media?['u'] as String?) ?? '')?.host ?? '';
 
@@ -369,6 +373,12 @@ class Conversation {
     c.unread = (j['unread'] as int?) ?? 0;
     c.archived = (j['archived'] as bool?) ?? false;
     c.created = j['created'] as int?;
+    final relay = j['relay'] as Map<String, dynamic>?;
+    if (relay != null) {
+      c.relayUrl = relay['url'] as String?;
+      c.relaySecret = relay['secret'] as String?;
+      c.relayState = relay['state'] as String?;
+    }
     c.profileSent = (j['profile_sent'] as int?) ?? 0;
     c.peerName = j['peer_name'] as String?;
     c.avatar = j['avatar'] as String?;
@@ -463,6 +473,18 @@ class Conversation {
   /// When the conversation was added on this device; unknown for old ones
   int? created;
 
+  /// A private relay shared with the contact for pictures and files: its
+  /// address, the channel's secret in hex, and where things stand: 'offered'
+  /// by us, 'asked' of us, or 'on'
+  String? relayUrl;
+  String? relaySecret;
+  String? relayState;
+
+  bool get relayOn => relayState == 'on';
+
+  /// The relay's host, for showing
+  String get relayHost => Uri.tryParse(relayUrl ?? '')?.host ?? '';
+
   /// Which version of our own profile the contact was last sent
   int profileSent = 0;
 
@@ -535,6 +557,8 @@ class Conversation {
     'acked_floor': ackedFloor,
     if (created != null) 'created': created,
     'profile_sent': profileSent,
+    if (relayState != null)
+      'relay': {'url': relayUrl, 'secret': relaySecret, 'state': relayState},
     if (peerName != null) 'peer_name': peerName,
     if (avatar != null) 'avatar': avatar,
     if (extraKind != null || kemSeed != null)
@@ -659,9 +683,6 @@ class ChatEngine extends ChangeNotifier {
   /// until we send something ourselves
   bool hidePresence = false;
 
-  /// Store servers that hold our pictures, encrypted, until they are fetched;
-  /// pictures held by one of them are also fetched without asking
-  final List<String> stores = [];
   late Directory _mediaDir;
 
   /// Largest picture sent or fetched
@@ -804,7 +825,7 @@ class ChatEngine extends ChangeNotifier {
     showDetails = (j['show_details'] as bool?) ?? false;
     hidePresence = (j['hide_presence'] as bool?) ?? false;
     unarchiveOnMessage = (j['unarchive_on_message'] as bool?) ?? true;
-    stores.addAll(((j['stores'] as List?) ?? []).cast<String>());
+
     conversations.addAll(
       ((j['contacts'] as List?) ?? []).map(
         (c) => Conversation.fromJson(c as Map<String, dynamic>),
@@ -847,7 +868,7 @@ class ChatEngine extends ChangeNotifier {
         'show_details': showDetails,
         'hide_presence': hidePresence,
         'unarchive_on_message': unarchiveOnMessage,
-        'stores': stores,
+
         'contacts': conversations.map((c) => c.toJson()).toList(),
       }),
     );
@@ -2249,6 +2270,10 @@ class ChatEngine extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    if (msg['r'] case final Map<String, dynamic> relay) {
+      await _takeRelay(c, relay);
+      return;
+    }
     if (msg['p'] case final Map<String, dynamic> profile) {
       await _saveProfile();
       // Not awaited: fetching a picture must not hold up the messages
@@ -2816,13 +2841,34 @@ class ChatEngine extends ChangeNotifier {
     );
   }
 
-  /// One request to a store server; the answer's body, if it succeeded.
-  Future<Uint8List> _http(String method, Uri uri, {Uint8List? body}) async {
+  /// One web request; the answer's body, if it succeeded.
+  Future<Uint8List> _http(
+    String method,
+    Uri uri, {
+    Uint8List? body,
+    Map<String, String> headers = const {},
+  }) async {
+    try {
+      return await _httpOnce(method, uri, body: body, headers: headers);
+    } on SocketException {
+      // A connection that could not be made is worth one more try
+      await Future<void>.delayed(const Duration(seconds: 1));
+      return _httpOnce(method, uri, body: body, headers: headers);
+    }
+  }
+
+  Future<Uint8List> _httpOnce(
+    String method,
+    Uri uri, {
+    Uint8List? body,
+    Map<String, String> headers = const {},
+  }) async {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 10);
     try {
       final req = await client.openUrl(method, uri);
       req.followRedirects = false;
+      headers.forEach(req.headers.set);
       if (body != null) {
         req.headers.contentType = ContentType.binary;
         req.contentLength = body.length;
@@ -2845,51 +2891,6 @@ class ChatEngine extends ChangeNotifier {
     }
   }
 
-  /// Add a store server after checking that it answers as one. Returns what
-  /// went wrong, or null.
-  Future<String?> addStore(String input) async {
-    var url = input.trim();
-    if (url.isEmpty) {
-      return 'Enter the server\'s address';
-    }
-    if (!url.contains('://')) {
-      url = 'https://$url';
-    }
-    while (url.endsWith('/')) {
-      url = url.substring(0, url.length - 1);
-    }
-    final uri = Uri.tryParse(url);
-    if (uri == null ||
-        uri.host.isEmpty ||
-        (uri.scheme != 'https' && uri.scheme != 'http')) {
-      return 'Not a valid address';
-    }
-    if (stores.contains(url)) {
-      return 'Already in the list';
-    }
-    try {
-      final info = jsonDecode(
-        utf8.decode(await _http('GET', Uri.parse('$url/'))),
-      );
-      if (info is! Map || info['kast_store'] != 1) {
-        return 'That address is not a Kast store server';
-      }
-    } on Object catch (e) {
-      _log('store server $url: $e');
-      return 'Could not reach that server';
-    }
-    stores.add(url);
-    await _saveProfile();
-    notifyListeners();
-    return null;
-  }
-
-  Future<void> removeStore(String url) async {
-    stores.remove(url);
-    await _saveProfile();
-    notifyListeners();
-  }
-
   /// Copy a picture into the phone's own gallery, under Pictures/Kast.
   Future<bool> savePicture(String path) async {
     try {
@@ -2901,10 +2902,146 @@ class ChatEngine extends ChangeNotifier {
     }
   }
 
-  /// Whether a picture is held by one of our own store servers
-  bool trustedStore(ChatMessage m) {
-    final u = (m.media?['u'] as String?) ?? '';
-    return stores.any((s) => u.startsWith('$s/b/'));
+  // ----------------------------------------------------------- private relay
+  /// The conversation a message belongs to
+  Conversation? _convOf(ChatMessage m) =>
+      conversations.where((c) => c.messages.contains(m)).firstOrNull;
+
+  /// Whether an attachment can be fetched without asking: from the DHT, which
+  /// shows our address to nobody in particular, or from the relay both sides
+  /// agreed on
+  bool _fetchUnasked(ChatMessage m) =>
+      m.overVeilid || (m.overRelay && (_convOf(m)?.relayOn ?? false));
+
+  Uri _relayUri(Conversation c, [String rest = '']) =>
+      Uri.parse('${c.relayUrl}/c/${relayChannel(c.relaySecret!)}$rest');
+
+  Map<String, String> _relayAuth(Conversation c) => {
+    'Authorization': 'Bearer ${c.relaySecret}',
+  };
+
+  /// Propose a relay to a contact: open a channel on it, then tell them its
+  /// address and secret. Returns what went wrong, or null.
+  Future<String?> proposeRelay(
+    Conversation c,
+    String address, {
+    String setupKey = '',
+  }) async {
+    if (c.isGroup) return 'Relays are for one contact at a time';
+    if (link != Link.online) return 'Connect first to propose a relay';
+    final url = relayAddress(address);
+    if (url == null) return 'That is not a valid address';
+    try {
+      final info = jsonDecode(
+        utf8.decode(await _http('GET', Uri.parse('$url/'))),
+      );
+      if (info is! Map || info['kast_relay'] != 1) {
+        return 'That address is not a Kast relay';
+      }
+    } on Object catch (e) {
+      _log('relay $url: $e');
+      return 'Could not reach that relay';
+    }
+    final secret = hexOf(await _cs.randomBytes(32));
+    try {
+      await _http(
+        'PUT',
+        Uri.parse('$url/c/${relayChannel(secret)}'),
+        headers: {
+          'Authorization': 'Bearer $secret',
+          if (setupKey.trim().isNotEmpty) 'X-Kast-Setup': setupKey.trim(),
+        },
+      );
+    } on Object catch (e) {
+      _log('relay $url: channel not opened: $e');
+      return '$e'.contains('403')
+          ? 'The relay refused: check its setup key'
+          : 'The relay did not open a channel';
+    }
+    c
+      ..relayUrl = url
+      ..relaySecret = secret
+      ..relayState = 'offered';
+    _event(c, 'You proposed a private relay at ${c.relayHost}');
+    await _saveProfile();
+    notifyListeners();
+    unawaited(_post(c, '', relay: {'t': 'offer', 'u': url, 's': secret}));
+    return null;
+  }
+
+  /// Accept or decline the relay a contact proposed.
+  Future<void> answerRelay(Conversation c, {required bool accept}) async {
+    if (c.relayState != 'asked') return;
+    if (accept) {
+      c.relayState = 'on';
+      _event(c, 'You accepted the private relay at ${c.relayHost}');
+    } else {
+      _event(c, 'You declined the private relay');
+      _clearRelay(c);
+    }
+    await _saveProfile();
+    notifyListeners();
+    unawaited(_post(c, '', relay: {'t': accept ? 'accept' : 'decline'}));
+    if (accept) {
+      // What arrived while the question was open
+      c.messages.toList().forEach(_autoFetch);
+    }
+  }
+
+  /// Stop using the relay with a contact, and remove the channel from it.
+  Future<void> stopRelay(Conversation c) async {
+    if (c.relayState == null) return;
+    final uri = _relayUri(c);
+    final auth = _relayAuth(c);
+    _event(c, 'You stopped using the private relay');
+    _clearRelay(c);
+    await _saveProfile();
+    notifyListeners();
+    unawaited(_post(c, '', relay: {'t': 'off'}));
+    // Best effort: the channel and what it holds go with it
+    unawaited(
+      _http('DELETE', uri, headers: auth).then((_) {}, onError: (Object _) {}),
+    );
+  }
+
+  void _clearRelay(Conversation c) {
+    c
+      ..relayUrl = null
+      ..relaySecret = null
+      ..relayState = null;
+  }
+
+  /// A contact said something about a private relay.
+  Future<void> _takeRelay(Conversation c, Map<String, dynamic> ctl) async {
+    switch (ctl['t']) {
+      case 'offer':
+        final url = relayAddress((ctl['u'] as String?) ?? '');
+        final secret = (ctl['s'] as String?) ?? '';
+        if (url == null || relayChannel(secret) == null) return;
+        c
+          ..relayUrl = url
+          ..relaySecret = secret
+          ..relayState = 'asked';
+        _event(
+          c,
+          '${c.name} proposes a private relay at ${c.relayHost}. '
+          'Answer in the contact details.',
+        );
+      case 'accept' when c.relayState == 'offered':
+        c.relayState = 'on';
+        _event(c, '${c.name} accepted the private relay');
+      case 'decline' when c.relayState == 'offered':
+        _clearRelay(c);
+        _event(c, '${c.name} declined the private relay');
+      case 'off' when c.relayState != null:
+        _clearRelay(c);
+        _event(c, '${c.name} stopped using the private relay');
+      default:
+        return;
+    }
+    _log('${c.name}: private relay: ${ctl['t']}');
+    await _saveProfile();
+    notifyListeners();
   }
 
   /// Keep an encrypted picture in DHT records of its own, cut into values:
@@ -3137,7 +3274,7 @@ class ChatEngine extends ChangeNotifier {
         media: media,
       );
       // As for pictures: fetched unasked only from where it shows nothing
-      if (holder.overVeilid || trustedStore(holder)) {
+      if (holder.overVeilid) {
         await fetchMedia(holder);
         fetched = holder.file;
       }
@@ -3193,6 +3330,19 @@ class ChatEngine extends ChangeNotifier {
     await _saveProfile();
     notifyListeners();
     if (forBoth && m.mine) {
+      final address = (m.media?['u'] as String?) ?? '';
+      if (address.startsWith(inRelay) && c.relayOn) {
+        final id = address.substring(inRelay.length);
+        if (isBlobId(id)) {
+          unawaited(
+            _http(
+              'DELETE',
+              _relayUri(c, '/b/$id'),
+              headers: _relayAuth(c),
+            ).then((_) {}, onError: (Object _) {}),
+          );
+        }
+      }
       await _post(c, '', del: m.seq);
     }
   }
@@ -3250,9 +3400,7 @@ class ChatEngine extends ChangeNotifier {
 
   void _autoFetch(ChatMessage m) {
     // One kept in the DHT shows our address to nobody in particular
-    if (m.media != null &&
-        m.file == null &&
-        (m.overVeilid || trustedStore(m))) {
+    if (m.media != null && m.file == null && _fetchUnasked(m)) {
       unawaited(fetchMedia(m));
     }
   }
@@ -3276,7 +3424,21 @@ class ChatEngine extends ChangeNotifier {
           address.substring(inDht.length),
           (media['c'] as int?) ?? 0,
         );
+      } else if (m.overRelay) {
+        final c = _convOf(m);
+        final id = address.substring(inRelay.length);
+        if (c == null || !c.relayOn || !isBlobId(id)) {
+          throw const FormatException(
+            'held by a private relay that is no longer set up',
+          );
+        }
+        body = await _http(
+          'GET',
+          _relayUri(c, '/b/$id'),
+          headers: _relayAuth(c),
+        );
       } else if (uri.scheme == 'https' || uri.scheme == 'http') {
+        // From before relays: a server the sender chose
         body = await _http('GET', uri);
       } else {
         throw const FormatException('unknown kind of address');
@@ -3318,7 +3480,7 @@ class ChatEngine extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Encrypt a picture, leave it with a store server and send the contact
+  /// Encrypt a picture, leave it with the private relay or in the DHT and send the contact
   /// where it is and its key. Returns what went wrong, or null.
   Future<String?> sendPicture(
     Conversation c,
@@ -3349,22 +3511,29 @@ class ChatEngine extends ChangeNotifier {
     String? url;
     var count = 0;
     final sw = Stopwatch()..start();
-    for (final store in stores) {
+    if (c.relayOn) {
       try {
         final id = utf8
-            .decode(await _http('POST', Uri.parse('$store/b'), body: body))
+            .decode(
+              await _http(
+                'POST',
+                _relayUri(c, '/b'),
+                body: body,
+                headers: _relayAuth(c),
+              ),
+            )
             .trim();
-        if (RegExp(r'^[0-9a-f]{32}$').hasMatch(id)) {
-          url = '$store/b/$id';
-          break;
+        if (isBlobId(id)) {
+          url = '$inRelay$id';
+        } else {
+          _log('${c.name}: the relay gave an unexpected answer');
         }
-        _log('store server $store gave an unexpected answer');
       } on Object catch (e) {
-        _log('store server $store: $e');
+        _log('${c.name}: relay: $e');
       }
     }
     // Choosing the picture took the app off the screen, which may have
-    // disconnected it: a store server needs no connection, the rest does
+    // disconnected it: a relay needs no connection, the rest does
     Future<bool> connected() async {
       for (var i = 0; i < 100 && link != Link.online; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 300));
@@ -3456,6 +3625,7 @@ class ChatEngine extends ChangeNotifier {
     bool outsideExtra = false,
     int? del,
     Map<String, dynamic>? profile,
+    Map<String, dynamic>? relay,
   }) async {
     if (!c.open ||
         !c.peerJoined ||
@@ -3467,7 +3637,10 @@ class ChatEngine extends ChangeNotifier {
     final seq = c.nextSeq++;
     final ts = _nowMs();
     ChatMessage? entry;
-    if (del == null && profile == null && (ctl == null || shown != null)) {
+    if (del == null &&
+        profile == null &&
+        relay == null &&
+        (ctl == null || shown != null)) {
       entry = ChatMessage(
         mine: true,
         seq: seq,
@@ -3489,12 +3662,14 @@ class ChatEngine extends ChangeNotifier {
       'm': ?media,
       'd': ?del,
       'p': ?profile,
+      'r': ?relay,
     };
     // Group invitations stay outside the extra layer: they carry no text,
     // and the other side must be able to act on them
     if (ctl == null &&
         del == null &&
         profile == null &&
+        relay == null &&
         c.extraKind != null &&
         !c.isGroup &&
         !outsideExtra) {
