@@ -24,12 +24,13 @@ class _WelcomePageState extends State<WelcomePage>
   static const _violet = Color(0xFF8E63D9);
   static const _rose = Color(0xFFE46A9B);
   static const _green = Color(0xFF2E9E5B);
-  static const _amber = Color(0xFFD9822B);
+  static const _amber = Color(0xFFF08A24);
+  static const _yellow = Color(0xFFF7C948);
 
   /// Each page: its tint, an icon, the words in the text colour, the words in
   /// the accent colour, and a sentence. The first has no icon or sentence.
   static const List<(Color, IconData?, String, String, String?)> _pages = [
-    (_violet, null, 'Private\nmessages.', 'No accounts.\nNo servers.', null),
+    (_amber, null, 'Private\nmessages.', 'No accounts.\nNo servers.', null),
     (
       _blue,
       Icons.hub_outlined,
@@ -55,7 +56,7 @@ class _WelcomePageState extends State<WelcomePage>
           'post-quantum layer can be added for any contact.',
     ),
     (
-      _amber,
+      _violet,
       Icons.schedule,
       'You decide',
       'when it\nconnects.',
@@ -124,7 +125,7 @@ class _WelcomePageState extends State<WelcomePage>
                 begin: Alignment.topLeft,
                 end: Alignment.topRight,
                 colors: [
-                  soft(Color.lerp(tint, _blue, 0.45)!),
+                  soft(Color.lerp(tint, _yellow, 0.5)!),
                   soft(tint, 0.66),
                   soft(Color.lerp(tint, _rose, 0.45)!),
                 ],

@@ -1,7 +1,11 @@
 // Searching names and messages from the home page.
 
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kast_app/chat_engine.dart';
+import 'package:kast_app/extra_layer.dart';
 import 'package:kast_app/search.dart';
 
 const _k = 'KOLgabi9_VOROD-TZ1C1YCEc1mYPMCinPYf-ghFt7GM';
@@ -81,5 +85,15 @@ void main() {
     final (short, here) = searchSnippet('a needle', ['needle']);
     expect(short, 'a needle');
     expect(short.substring(here!.$1, here.$2), 'needle');
+  });
+
+  test('public keys that were exchanged are not messages to find', () {
+    final key = '$kemPrefix${base64Url.encode(Uint8List(kemPublicLength))}';
+    final c = _conv('Keyed', [_m(50, key), _m(60, 'kast is nice')]);
+    expect(c.messages.first.keyLabel, isNotNull);
+    expect(search([c], 'kast').messages.map((h) => h.message.text), [
+      'kast is nice',
+    ]);
+    expect(search([c], 'aaaa').isEmpty, isTrue);
   });
 }

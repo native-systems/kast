@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
@@ -22,7 +23,7 @@ import 'welcome.dart';
 /// Kept equal to the version in pubspec.yaml by a test
 const kastVersion = '1.0.0';
 
-const _brand = Color(0xFF3F51B5);
+const _brand = Color(0xFFF59E0B);
 const _green = Color(0xFF2E9E5B);
 
 void main() {
@@ -118,10 +119,34 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
   }
 
   ThemeData _theme(Brightness brightness) {
-    final scheme = ColorScheme.fromSeed(
-      seedColor: _brand,
-      brightness: brightness,
-    );
+    // The accent is a yellow-orange, bright enough that it carries dark
+    // text, not white. Everything around it is plain grey: surfaces taken
+    // from an orange seed come out brown.
+    final light = brightness == Brightness.light;
+    final scheme =
+        ColorScheme.fromSeed(
+          seedColor: _brand,
+          brightness: brightness,
+        ).copyWith(
+          primary: Color(light ? 0xFFF7A90F : 0xFFFFBE3D),
+          onPrimary: const Color(0xFF2E1D00),
+          primaryContainer: Color(light ? 0xFFFFE3A8 : 0xFF5A4200),
+          onPrimaryContainer: Color(light ? 0xFF3A2500 : 0xFFFFE3A8),
+          secondaryContainer: Color(light ? 0xFFFFEDC4 : 0xFF4A3A12),
+          onSecondaryContainer: Color(light ? 0xFF3A2A00 : 0xFFFFEABB),
+          surface: Color(light ? 0xFFFFFFFF : 0xFF121212),
+          surfaceContainerLowest: Color(light ? 0xFFFFFFFF : 0xFF0D0D0D),
+          surfaceContainerLow: Color(light ? 0xFFF7F7F7 : 0xFF1A1A1A),
+          surfaceContainer: Color(light ? 0xFFF2F2F2 : 0xFF1E1E1E),
+          surfaceContainerHigh: Color(light ? 0xFFECECEC : 0xFF282828),
+          surfaceContainerHighest: Color(light ? 0xFFE6E6E6 : 0xFF323232),
+          onSurface: Color(light ? 0xFF1C1C1C : 0xFFE6E6E6),
+          onSurfaceVariant: Color(light ? 0xFF5C5C5C : 0xFFC4C4C4),
+          outline: Color(light ? 0xFF7A7A7A : 0xFF8E8E8E),
+          outlineVariant: Color(light ? 0xFFD2D2D2 : 0xFF444444),
+        );
+    // Words in the accent colour, on a white page, need it deeper to be read
+    final accentText = light ? const Color(0xFFB86E00) : scheme.primary;
     return ThemeData(
       colorScheme: scheme,
       // Material's type scale spreads letters apart (up to half a pixel each);
@@ -131,6 +156,12 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
         englishLike: Typography.englishLike2021.apply(letterSpacingFactor: 0),
       ),
       scaffoldBackgroundColor: scheme.surface,
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(foregroundColor: accentText),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(foregroundColor: accentText),
+      ),
       appBarTheme: AppBarTheme(
         backgroundColor: scheme.surface,
         surfaceTintColor: Colors.transparent,
@@ -141,7 +172,11 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
         behavior: SnackBarBehavior.floating,
       ),
       // Every popup menu gets the same rounded frame
+      // Menus are plain grey: no tint of the accent
       popupMenuTheme: PopupMenuThemeData(
+        color: scheme.surfaceContainer,
+        surfaceTintColor: Colors.transparent,
+        iconColor: scheme.onSurfaceVariant,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       ),
     );
@@ -188,16 +223,66 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
 
 // ------------------------------------------------------------------ helpers
 
-const _avatarColors = [
-  Color(0xFF00897B),
-  Color(0xFF5E35B1),
-  Color(0xFFD81B60),
-  Color(0xFF3949AB),
-  Color(0xFFEF6C00),
-  Color(0xFF00838F),
-  Color(0xFF7CB342),
-  Color(0xFF6D4C41),
-];
+/// A blend of two or three colours that is always the same for the same
+/// [seed]: the picture of a contact or group that has none.
+Gradient avatarBlend(String seed) {
+  // FNV-1a: the same on every run, unlike String.hashCode
+  var h = 0x811c9dc5;
+  for (final unit in seed.codeUnits) {
+    h = ((h ^ unit) * 0x01000193) & 0xffffffff;
+  }
+  final hue = (h % 360).toDouble();
+  // Neighbouring hues blend without turning grey in between
+  final step = 28.0 + (h >> 9) % 40;
+  final turn = (h >> 16) % 2 == 0 ? 1 : -1;
+  Color at(double shift, double lightness) => HSLColor.fromAHSL(
+    1,
+    (hue + turn * shift) % 360,
+    0.62,
+    lightness,
+  ).toColor();
+  final three = (h >> 20) % 3 != 0;
+  final angle = ((h >> 24) % 8) * math.pi / 4;
+  return LinearGradient(
+    begin: Alignment(-math.cos(angle), -math.sin(angle)),
+    end: Alignment(math.cos(angle), math.sin(angle)),
+    colors: [at(0, 0.56), at(step, 0.52), if (three) at(step * 2.1, 0.5)],
+  );
+}
+
+/// A round picture: [image] if there is one, else a blend with [child] on it
+class _Disc extends StatelessWidget {
+  const _Disc({
+    required this.seed,
+    required this.radius,
+    this.image,
+    this.child,
+  });
+
+  final String seed;
+  final double radius;
+  final ImageProvider? image;
+  final Widget? child;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: radius * 2,
+    height: radius * 2,
+    clipBehavior: Clip.antiAlias,
+    decoration: BoxDecoration(
+      shape: BoxShape.circle,
+      gradient: avatarBlend(seed),
+    ),
+    foregroundDecoration: image == null
+        ? null
+        : BoxDecoration(
+            shape: BoxShape.circle,
+            image: DecorationImage(image: image!, fit: BoxFit.cover),
+          ),
+    alignment: Alignment.center,
+    child: image == null ? child : null,
+  );
+}
 
 class _Avatar extends StatelessWidget {
   const _Avatar(this.conversation, {this.radius = 28});
@@ -207,36 +292,25 @@ class _Avatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color =
-        _avatarColors[conversation.notificationId % _avatarColors.length];
     final name = conversation.name.trim();
     final picture = conversation.picture;
-    if (picture != null && File(picture).existsSync()) {
-      return CircleAvatar(
-        radius: radius,
-        backgroundColor: color,
-        // Decoded small: a list shows many of these
-        foregroundImage: ResizeImage(FileImage(File(picture)), width: 256),
-      );
-    }
-    if (conversation.isGroup) {
-      return CircleAvatar(
-        radius: radius,
-        backgroundColor: color,
-        child: Icon(Icons.groups, color: Colors.white, size: radius),
-      );
-    }
-    return CircleAvatar(
+    return _Disc(
+      seed: conversation.id,
       radius: radius,
-      backgroundColor: color,
-      child: Text(
-        name.isEmpty ? '?' : name.characters.first.toUpperCase(),
-        style: TextStyle(
-          color: Colors.white,
-          fontSize: radius * 0.85,
-          fontWeight: FontWeight.w500,
-        ),
-      ),
+      image: picture != null && File(picture).existsSync()
+          // Decoded small: a list shows many of these
+          ? ResizeImage(FileImage(File(picture)), width: 256)
+          : null,
+      child: conversation.isGroup
+          ? Icon(Icons.groups, color: Colors.white, size: radius)
+          : Text(
+              name.isEmpty ? '?' : name.characters.first.toUpperCase(),
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: radius * 0.85,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
     );
   }
 }
@@ -1004,7 +1078,7 @@ class _ContactsPageState extends State<ContactsPage> {
   Widget _searchField(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
       child: SearchBar(
         controller: _search,
         focusNode: _searchFocus,
@@ -1035,22 +1109,22 @@ class _ContactsPageState extends State<ContactsPage> {
   }
 
   /// What the search found: conversations by name, then messages
-  Widget _results(BuildContext context) {
+  List<Widget> _results(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final words = searchWords(_search.text);
     final found = search(engine.conversations, _search.text);
     if (found.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32),
+      return [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(32, 56, 32, 32),
           child: Text(
             'Nothing found for “${_search.text.trim()}”',
             textAlign: TextAlign.center,
             style: text.bodyLarge?.copyWith(color: scheme.onSurfaceVariant),
           ),
         ),
-      );
+      ];
     }
     Widget heading(String label) => Padding(
       padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
@@ -1059,26 +1133,22 @@ class _ContactsPageState extends State<ContactsPage> {
         style: text.labelLarge?.copyWith(color: scheme.primary),
       ),
     );
-    return ListView(
-      padding: const EdgeInsets.only(bottom: 16),
-      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      children: [
-        if (found.conversations.isNotEmpty) heading('Conversations'),
-        for (final c in found.conversations)
-          _conversationTile(context, engine, c),
-        if (found.messages.isNotEmpty) heading('Messages'),
-        for (final hit in found.messages) _hitTile(context, hit, words),
-        if (found.more)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
-            child: Text(
-              'Only the $searchMost most recent messages are listed; '
-              'add a word to narrow the search.',
-              style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-            ),
+    return [
+      if (found.conversations.isNotEmpty) heading('Conversations'),
+      for (final c in found.conversations)
+        _conversationTile(context, engine, c),
+      if (found.messages.isNotEmpty) heading('Messages'),
+      for (final hit in found.messages) _hitTile(context, hit, words),
+      if (found.more)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+          child: Text(
+            'Only the $searchMost most recent messages are listed; '
+            'add a word to narrow the search.',
+            style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
           ),
-      ],
-    );
+        ),
+    ];
   }
 
   /// One message found, with the words it was found by in bold
@@ -1280,6 +1350,29 @@ class _ContactsPageState extends State<ContactsPage> {
       final contacts = engine.conversations.where((c) => !c.archived).toList()
         ..sort((a, b) => b.lastActivity.compareTo(a.lastActivity));
       final archived = engine.conversations.length - contacts.length;
+      final rows = searchWords(_search.text).isNotEmpty
+          ? _results(context)
+          : [
+              for (final c in contacts) _conversationTile(context, engine, c),
+              if (archived > 0)
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 4,
+                  ),
+                  leading: const SizedBox(
+                    width: 56,
+                    child: Icon(Icons.archive_outlined),
+                  ),
+                  title: const Text('Archived'),
+                  trailing: Text('$archived'),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => ArchivedPage(engine: engine),
+                    ),
+                  ),
+                ),
+            ];
       return Scaffold(
         appBar: AppBar(
           titleSpacing: 20,
@@ -1347,35 +1440,19 @@ class _ContactsPageState extends State<ContactsPage> {
           child: Column(
             children: [
               _LinkBanner(engine: engine),
-              if (engine.conversations.isNotEmpty) _searchField(context),
               Expanded(
                 child: engine.conversations.isEmpty
                     ? const _EmptyState()
-                    : searchWords(_search.text).isNotEmpty
-                    ? _results(context)
+                    // The search field is the first row: it scrolls away
+                    // under the header with the rest, and comes back at the
+                    // top of the list
                     : ListView.builder(
-                        padding: const EdgeInsets.only(top: 4, bottom: 16),
-                        itemCount: contacts.length + (archived > 0 ? 1 : 0),
-                        itemBuilder: (context, i) => i < contacts.length
-                            ? _conversationTile(context, engine, contacts[i])
-                            : ListTile(
-                                contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 20,
-                                  vertical: 4,
-                                ),
-                                leading: const SizedBox(
-                                  width: 56,
-                                  child: Icon(Icons.archive_outlined),
-                                ),
-                                title: const Text('Archived'),
-                                trailing: Text('$archived'),
-                                onTap: () => Navigator.of(context).push(
-                                  MaterialPageRoute<void>(
-                                    builder: (_) =>
-                                        ArchivedPage(engine: engine),
-                                  ),
-                                ),
-                              ),
+                        padding: const EdgeInsets.only(bottom: 16),
+                        keyboardDismissBehavior:
+                            ScrollViewKeyboardDismissBehavior.onDrag,
+                        itemCount: rows.length + 1,
+                        itemBuilder: (context, i) =>
+                            i == 0 ? _searchField(context) : rows[i - 1],
                       ),
               ),
             ],
@@ -3455,15 +3532,15 @@ class _MemberAvatar extends StatelessWidget {
     final contact = engine.conversations
         .where((c) => !c.isGroup && c.name == name)
         .firstOrNull;
-    final index = contact?.notificationId ?? name.hashCode;
     final trimmed = name.trim();
     final picture = contact?.picture;
-    return CircleAvatar(
+    return _Disc(
+      // The same blend as in the list, for a member who is also a contact
+      seed: contact?.id ?? name,
       radius: 16,
-      foregroundImage: picture != null && File(picture).existsSync()
+      image: picture != null && File(picture).existsSync()
           ? ResizeImage(FileImage(File(picture)), width: 96)
           : null,
-      backgroundColor: _avatarColors[index.abs() % _avatarColors.length],
       child: Text(
         trimmed.isEmpty ? '?' : trimmed.characters.first.toUpperCase(),
         style: const TextStyle(

@@ -425,6 +425,13 @@ leaves room for roughly 900 characters of text.
   independently audited, and being pure Dart they are unlikely to run in
   constant time. This is a further reason why the layer is only ever added on
   top of the base encryption.
+- `dart_pg` 2.1.0 fails to check some valid Ed25519 signatures, those in which
+  one of the two numbers begins with a zero byte: roughly one in a hundred.
+    Seen while making keys, where the app now tries again. The same code checks
+  messages, so a genuine message signed by a contact's Ed25519 key would at
+  times fail to verify in the app; that has not been observed or measured.
+  Nothing forged is accepted because of it. The Linux client uses `gpg` and
+  is not affected.
 - An imported OpenPGP private key is stored on the phone with its passphrase,
   protected like the rest of the profile. Hardware tokens are not supported
   in the app. On Linux, `gpg` keeps the keys and can use a token.

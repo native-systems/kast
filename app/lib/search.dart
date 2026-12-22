@@ -53,7 +53,9 @@ SearchResult search(Iterable<Conversation> all, String query) {
   for (final c in all) {
     for (final m in c.messages) {
       // Notes such as "the group moved" are not something anyone said
-      if (m.event || m.broken) continue;
+      // nor are the public keys two phones exchange: long runs of letters
+      // in which any short word would be found
+      if (m.event || m.broken || m.keyLabel != null) continue;
       final text = m.text.isNotEmpty
           ? m.text
           : m.isFile

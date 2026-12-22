@@ -82,12 +82,23 @@ bool looksLikePgpPublic(String text) =>
 
 /// A new Ed25519 and Curve25519 key in the format GnuPG reads, locked with
 /// [passphrase]; armored
-String pgpGenerate((String user, String passphrase) a) => OpenPGP.generateKey(
-  [a.$1],
-  a.$2,
-  type: KeyType.ecc,
-  curve: Ecc.ed25519,
-).armor();
+String pgpGenerate((String user, String passphrase) a) {
+  // dart_pg checks the signatures of the key it has just made, and its check
+  // fails for about one Ed25519 signature in a hundred (those with a part
+  // that starts with a zero byte). A key made again does not meet it twice.
+  for (var attempt = 0; ; attempt++) {
+    try {
+      return OpenPGP.generateKey(
+        [a.$1],
+        a.$2,
+        type: KeyType.ecc,
+        curve: Ecc.ed25519,
+      ).armor();
+    } on RangeError {
+      if (attempt == 4) rethrow;
+    }
+  }
+}
 
 /// Reads a private key, checking that the passphrase opens it
 PgpInfo pgpPrivateInfo((String armored, String passphrase) a) {
