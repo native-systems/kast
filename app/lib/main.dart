@@ -596,10 +596,36 @@ class _SwipeState extends State<_Swipe> {
   double get _max => widget.left.length * _width;
   double get _min => -widget.right.length * _width;
 
+  /// How far right the row must be dragged for the first left action to run
+  /// on release, without tapping it
+  double get _full => (context.size?.width ?? 400) * 0.5;
+  bool get _pastFull => widget.left.isNotEmpty && _dx >= _full;
+
+  void _drag(double delta) {
+    final before = _pastFull;
+    setState(() {
+      final limit = widget.left.isEmpty ? 0.0 : (context.size?.width ?? 400);
+      _dx = (_dx + delta).clamp(_min, limit);
+    });
+    if (_pastFull != before) {
+      unawaited(HapticFeedback.selectionClick());
+    }
+  }
+
   void _settle(double velocity) {
+    if (_pastFull) {
+      setState(() {
+        _dragging = false;
+        _dx = 0;
+      });
+      widget.left.first.onTap();
+      return;
+    }
     setState(() {
       _dragging = false;
-      if (_dx > 0) {
+      if (_dx > _max) {
+        _dx = _max;
+      } else if (_dx > 0) {
         _dx = velocity > -300 && (_dx > _max / 2 || velocity > 300) ? _max : 0;
       } else if (_dx < 0) {
         _dx = velocity < 300 && (_dx < _min / 2 || velocity < -300) ? _min : 0;
@@ -635,8 +661,7 @@ class _SwipeState extends State<_Swipe> {
   @override
   Widget build(BuildContext context) => GestureDetector(
     onHorizontalDragStart: (_) => _dragging = true,
-    onHorizontalDragUpdate: (d) =>
-        setState(() => _dx = (_dx + d.delta.dx).clamp(_min, _max)),
+    onHorizontalDragUpdate: (d) => _drag(d.delta.dx),
     onHorizontalDragEnd: (d) => _settle(d.primaryVelocity ?? 0),
     onHorizontalDragCancel: () => _settle(0),
     child: Stack(
@@ -651,6 +676,44 @@ class _SwipeState extends State<_Swipe> {
                 const Spacer(),
                 for (final a in widget.right) _button(context, a),
               ],
+            ),
+          ),
+        // Dragged past its buttons: the first action fills the gap, and
+        // changes colour once letting go would run it
+        if (_dx > _max && widget.left.isNotEmpty)
+          Positioned(
+            left: 0,
+            top: 0,
+            bottom: 0,
+            width: _dx,
+            child: Builder(
+              builder: (context) {
+                final scheme = Theme.of(context).colorScheme;
+                final a = widget.left.first;
+                final color = _pastFull
+                    ? scheme.onPrimary
+                    : scheme.onSecondaryContainer;
+                return ColoredBox(
+                  color: _pastFull ? scheme.primary : scheme.secondaryContainer,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: SizedBox(
+                      width: _width,
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(a.icon, color: color),
+                          const SizedBox(height: 4),
+                          Text(
+                            a.label,
+                            style: TextStyle(fontSize: 11, color: color),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
             ),
           ),
         AnimatedContainer(
@@ -704,8 +767,11 @@ class ArchivedPage extends StatelessWidget {
                     Padding(
                       padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
                       child: Text(
-                        'A conversation comes back to the main list when a '
-                        'new message arrives in it.',
+                        engine.unarchiveOnMessage
+                            ? 'A conversation comes back to the main list when '
+                                  'a new message arrives in it.'
+                            : 'Conversations stay here when new messages '
+                                  'arrive. Settings can change that.',
                         style: TextStyle(
                           color: Theme.of(context).colorScheme.onSurfaceVariant,
                         ),
@@ -1960,6 +2026,19 @@ class SettingsPage extends StatelessWidget {
                 ),
                 value: engine.hidePresence,
                 onChanged: engine.setHidePresence,
+              ),
+              _section(context, 'Conversations'),
+              SwitchListTile(
+                contentPadding: pad,
+                secondary: const Icon(Icons.unarchive_outlined),
+                title: const Text('Unarchive on new message'),
+                subtitle: const Text(
+                  'An archived conversation returns to the main list when a '
+                  'message arrives in it. When off, it stays archived and '
+                  'you are still notified.',
+                ),
+                value: engine.unarchiveOnMessage,
+                onChanged: engine.setUnarchiveOnMessage,
               ),
               _section(context, 'Advanced'),
               SwitchListTile(

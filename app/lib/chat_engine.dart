@@ -449,6 +449,9 @@ class ChatEngine extends ChangeNotifier {
   /// Whether chat bubbles show how each message travelled
   bool showDetails = false;
 
+  /// Whether a new message brings an archived conversation back to the main list
+  bool unarchiveOnMessage = true;
+
   /// Whether to keep contacts from seeing when we are connected: no route is
   /// published, so they cannot deliver directly, and read confirmations wait
   /// until we send something ourselves
@@ -552,6 +555,7 @@ class ChatEngine extends ChangeNotifier {
     _askedMetered = (j['metered_asked'] as bool?) ?? false;
     showDetails = (j['show_details'] as bool?) ?? false;
     hidePresence = (j['hide_presence'] as bool?) ?? false;
+    unarchiveOnMessage = (j['unarchive_on_message'] as bool?) ?? true;
     conversations.addAll(
       ((j['contacts'] as List?) ?? []).map(
         (c) => Conversation.fromJson(c as Map<String, dynamic>),
@@ -582,6 +586,7 @@ class ChatEngine extends ChangeNotifier {
         'metered_asked': _askedMetered,
         'show_details': showDetails,
         'hide_presence': hidePresence,
+        'unarchive_on_message': unarchiveOnMessage,
         'contacts': conversations.map((c) => c.toJson()).toList(),
       }),
     );
@@ -883,6 +888,12 @@ class ChatEngine extends ChangeNotifier {
     }
     final fresh = conversations.fold(0, (n, c) => n + c.unread) - before;
     return '$fresh new in ${sw.elapsedMilliseconds} ms';
+  }
+
+  Future<void> setUnarchiveOnMessage(bool value) async {
+    unarchiveOnMessage = value;
+    await _saveProfile();
+    notifyListeners();
   }
 
   Future<void> setHidePresence(bool value) async {
@@ -1559,7 +1570,9 @@ class ChatEngine extends ChangeNotifier {
         info: 'via $path, $lag ms',
       ),
     );
-    c.archived = false;
+    if (unarchiveOnMessage) {
+      c.archived = false;
+    }
     if (!identical(viewing, c) || !inForeground) {
       c.unread++;
     }
@@ -1752,7 +1765,9 @@ class ChatEngine extends ChangeNotifier {
         from: m.name,
       ),
     );
-    c.archived = false;
+    if (unarchiveOnMessage) {
+      c.archived = false;
+    }
     if (!identical(viewing, c) || !inForeground) {
       c.unread++;
     }
