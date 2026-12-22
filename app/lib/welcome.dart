@@ -3,8 +3,9 @@ import 'package:flutter/material.dart';
 import 'backup_page.dart';
 import 'chat_engine.dart';
 
-/// The first thing a new user sees: a few words, and more for whoever asks.
-class WelcomePage extends StatelessWidget {
+/// The first thing a new user sees: a few words, then one idea per page for
+/// whoever swipes on.
+class WelcomePage extends StatefulWidget {
   const WelcomePage({required this.engine, super.key});
 
   final ChatEngine engine;
@@ -13,103 +14,94 @@ class WelcomePage extends StatelessWidget {
   /// not only the first. Set to false to show it once.
   static bool everyStart = true;
 
+  @override
+  State<WelcomePage> createState() => _WelcomePageState();
+}
+
+class _WelcomePageState extends State<WelcomePage>
+    with SingleTickerProviderStateMixin {
   static const _blue = Color(0xFF4F7BE8);
   static const _violet = Color(0xFF8E63D9);
   static const _rose = Color(0xFFE46A9B);
+  static const _green = Color(0xFF2E9E5B);
+  static const _amber = Color(0xFFD9822B);
 
-  static const _points = [
+  /// Each page: its tint, an icon, the words in the text colour, the words in
+  /// the accent colour, and a sentence. The first has no icon or sentence.
+  static const List<(Color, IconData?, String, String, String?)> _pages = [
+    (_violet, null, 'Private\nmessages.', 'No accounts.\nNo servers.', null),
     (
-      Icons.hub_outlined,
       _blue,
-      'No accounts, no servers',
+      Icons.hub_outlined,
+      'Straight',
+      'between\nphones.',
       'Messages travel over Veilid, a network run by the people who use it. '
-          'No company keeps them or knows who you talk to, and you need no '
-          'phone number.',
+          'No company keeps them, and you need no phone number.',
     ),
     (
+      _green,
       Icons.qr_code_2,
-      Color(0xFF2E9E5B),
-      'Contacts by invitation',
-      'You add someone by showing them a code to scan, or by sending it to '
-          'them. A safety code lets the two of you be sure of each other.',
+      'Add people',
+      'with a code.',
+      'Show someone a code to scan, or send it to them. A safety code lets '
+          'the two of you be sure of each other.',
     ),
     (
+      _rose,
       Icons.lock_outline,
-      _violet,
-      'Encrypted end to end',
-      'Messages, pictures, files and calls with a contact can be read only '
-          'by the two of you. A second layer, such as post-quantum keys, can '
-          'be added for any contact.',
+      'Only the two',
+      'of you can\nread.',
+      'Messages, pictures, files and calls are encrypted end to end. A '
+          'post-quantum layer can be added for any contact.',
     ),
     (
+      _amber,
       Icons.schedule,
-      Color(0xFFD9822B),
-      'You choose when it connects',
-      'A message for someone who is away waits in the network. Staying '
-          'connected uses data, so Kast connects only while it is open unless '
-          'you choose otherwise. A small server of your own, a relay, can '
-          'stay connected for your phone.',
+      'You decide',
+      'when it\nconnects.',
+      'Messages wait in the network while you are away. Kast connects only '
+          'while it is open unless you choose otherwise, and a relay of your '
+          'own can stay connected for your phone.',
     ),
   ];
 
-  void _more(BuildContext context) {
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      builder: (context) {
-        final theme = Theme.of(context);
-        return SafeArea(
-          child: ListView(
-            shrinkWrap: true,
-            padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(bottom: 16),
-                child: Text(
-                  'How Kast works',
-                  style: theme.textTheme.titleLarge,
-                ),
-              ),
-              for (final (icon, color, title, text) in _points)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 18),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Container(
-                        width: 40,
-                        height: 40,
-                        decoration: BoxDecoration(
-                          color: color.withValues(alpha: 0.14),
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(icon, size: 22, color: color),
-                      ),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(title, style: theme.textTheme.titleMedium),
-                            const SizedBox(height: 2),
-                            Text(
-                              text,
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-        );
-      },
-    );
+  final _controller = PageController();
+  late final AnimationController _nudge = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1400),
+  )..repeat(reverse: true);
+
+  /// Where the pages are, as a fraction: 1.5 is halfway from the second to
+  /// the third
+  double _at = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(() {
+      final page = _controller.page ?? 0;
+      if (page != _at) setState(() => _at = page);
+    });
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    _nudge.dispose();
+    super.dispose();
+  }
+
+  void _go(int page) => _controller.animateToPage(
+    page,
+    duration: const Duration(milliseconds: 350),
+    curve: Curves.easeOutCubic,
+  );
+
+  /// The tint of the page in view, blended with the next while swiping
+  Color get _tint {
+    final i = _at.floor().clamp(0, _pages.length - 1);
+    final j = (i + 1).clamp(0, _pages.length - 1);
+    return Color.lerp(_pages[i].$1, _pages[j].$1, _at - i)!;
   }
 
   @override
@@ -117,14 +109,10 @@ class WelcomePage extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final surface = scheme.surface;
+    final tint = _tint;
     // Colours thinned with the background, so that they stay a tint
-    Color soft(Color c) => Color.lerp(c, surface, 0.72)!;
-    final big = theme.textTheme.displaySmall?.copyWith(
-      fontSize: 42,
-      height: 1.12,
-      fontWeight: FontWeight.w700,
-      letterSpacing: -0.5,
-    );
+    Color soft(Color c, [double by = 0.72]) => Color.lerp(c, surface, by)!;
+    final current = _at.round();
     return Scaffold(
       body: Stack(
         fit: StackFit.expand,
@@ -135,7 +123,11 @@ class WelcomePage extends StatelessWidget {
               gradient: LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.topRight,
-                colors: [soft(_blue), soft(_violet), soft(_rose)],
+                colors: [
+                  soft(Color.lerp(tint, _blue, 0.45)!),
+                  soft(tint, 0.66),
+                  soft(Color.lerp(tint, _rose, 0.45)!),
+                ],
               ),
             ),
           ),
@@ -151,57 +143,159 @@ class WelcomePage extends StatelessWidget {
             ),
           ),
           SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(32, 0, 32, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Spacer(flex: 3),
-                  Text(
-                    'Kast',
-                    style: theme.textTheme.titleLarge?.copyWith(
-                      color: scheme.primary,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.5,
-                    ),
+            child: Column(
+              children: [
+                Expanded(
+                  child: PageView.builder(
+                    controller: _controller,
+                    itemCount: _pages.length,
+                    itemBuilder: (context, i) => _page(context, i),
                   ),
-                  const SizedBox(height: 20),
-                  Text('Private\nmessages.', style: big),
-                  Text(
-                    'No accounts.\nNo servers.',
-                    style: big?.copyWith(color: scheme.primary),
-                  ),
-                  const SizedBox(height: 20),
-                  TextButton.icon(
-                    style: TextButton.styleFrom(
-                      padding: EdgeInsets.zero,
-                      tapTargetSize: MaterialTapTargetSize.padded,
-                    ),
-                    onPressed: () => _more(context),
-                    icon: const Icon(Icons.arrow_forward, size: 18),
-                    iconAlignment: IconAlignment.end,
-                    label: const Text('How it works'),
-                  ),
-                  const Spacer(flex: 4),
-                  SizedBox(
+                ),
+                // The dots: where we are, and a way to jump
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    for (var i = 0; i < _pages.length; i++)
+                      Semantics(
+                        button: true,
+                        selected: i == current,
+                        label: 'Page ${i + 1} of ${_pages.length}',
+                        child: InkResponse(
+                          radius: 20,
+                          onTap: () => _go(i),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 14,
+                            ),
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 200),
+                              width: i == current ? 22 : 8,
+                              height: 8,
+                              decoration: BoxDecoration(
+                                color: i == current
+                                    ? scheme.primary
+                                    : scheme.outlineVariant,
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(32, 6, 32, 0),
+                  child: SizedBox(
                     width: double.infinity,
                     height: 54,
                     child: FilledButton(
-                      onPressed: engine.setWelcomed,
+                      onPressed: widget.engine.setWelcomed,
                       child: const Text('Get started'),
                     ),
                   ),
-                  Center(
-                    child: TextButton(
-                      // A restored profile counts as welcomed
-                      onPressed: () => restoreFlow(context, engine),
-                      child: const Text('Restore from a backup'),
-                    ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: TextButton(
+                    // A restored profile counts as welcomed
+                    onPressed: () => restoreFlow(context, widget.engine),
+                    child: const Text('Restore from a backup'),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _page(BuildContext context, int i) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final (color, icon, dark, accent, text) = _pages[i];
+    final big = theme.textTheme.displaySmall?.copyWith(
+      fontSize: 42,
+      height: 1.12,
+      fontWeight: FontWeight.w700,
+      letterSpacing: -0.5,
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 32),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Spacer(flex: 3),
+          if (icon == null)
+            Text(
+              'Kast',
+              style: theme.textTheme.titleLarge?.copyWith(
+                color: scheme.primary,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.5,
+              ),
+            )
+          else
+            Container(
+              width: 56,
+              height: 56,
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: 0.16),
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Icon(icon, size: 28, color: color),
+            ),
+          const SizedBox(height: 20),
+          Text(dark, style: big),
+          Text(accent, style: big?.copyWith(color: scheme.primary)),
+          const SizedBox(height: 20),
+          if (text != null)
+            Text(
+              text,
+              style: theme.textTheme.bodyLarge?.copyWith(
+                color: scheme.onSurfaceVariant,
+                height: 1.4,
+              ),
+            )
+          else
+            // On the first page: there is more to the right
+            InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => _go(1),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'Swipe to see how',
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        color: scheme.primary,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    AnimatedBuilder(
+                      animation: _nudge,
+                      builder: (context, child) => Transform.translate(
+                        offset: Offset(
+                          10 * Curves.easeInOut.transform(_nudge.value),
+                          0,
+                        ),
+                        child: child,
+                      ),
+                      child: Icon(
+                        Icons.arrow_forward,
+                        size: 18,
+                        color: scheme.primary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          const Spacer(flex: 4),
         ],
       ),
     );

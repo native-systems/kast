@@ -161,13 +161,16 @@ void main() {
     await _show(tester, engine);
     expect(find.text('Get started'), findsOneWidget);
     expect(find.text('Conversations'), findsNothing);
-    // More only when asked
+    // One idea per page: by swiping, or by the dots
+    expect(find.text('Swipe to see how'), findsOneWidget);
     expect(find.textContaining('a network run by the people'), findsNothing);
-    await tester.tap(find.text('How it works'));
-    await tester.pump(const Duration(milliseconds: 500));
+    await tester.drag(find.byType(PageView), const Offset(-600, 0));
+    await tester.pump(const Duration(seconds: 1));
     expect(find.textContaining('a network run by the people'), findsOneWidget);
-    await tester.tapAt(const Offset(20, 20));
-    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.bySemanticsLabel('Page 5 of 5'));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('You decide'), findsOneWidget);
     expect(find.text('Restore from a backup'), findsOneWidget);
     engine
       ..welcomed = true
