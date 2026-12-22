@@ -2430,6 +2430,10 @@ impl Chat {
                 match rc.app_call(Target::RouteId(route_id), payload).await {
                     // Not counted as read: the peer replies before it has saved
                     // the message, so only its header confirms that
+                    // Their relay answers for a phone that is away
+                    Ok(answer) if answer == b"held" => {
+                        status(format!("#{seq} held by their relay"))
+                    }
                     Ok(_) => status(format!(
                         "#{seq} acknowledged by peer over route in {} ms",
                         started.elapsed().as_millis()
@@ -2464,6 +2468,12 @@ impl Chat {
             VeilidUpdate::AppCall(call) => {
                 // Acknowledge first so the sender is not kept waiting
                 let _ = self.node.api.app_call_reply(call.id(), b"ok".to_vec()).await;
+                // Only asked whether this client is there; the answer said so
+                let ping = serde_json::from_slice::<serde_json::Value>(call.message())
+                    .is_ok_and(|v| v.get("ping").is_some());
+                if ping {
+                    return Ok(());
+                }
                 match serde_json::from_slice::<Direct>(call.message()) {
                     Ok(d) if d.c == self.contact.id => {
                         match unseal(&self.node.api, &self.contact, &d.e) {

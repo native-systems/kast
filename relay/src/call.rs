@@ -27,6 +27,8 @@ const QUEUE: usize = 50;
 /// A call is cut after this long
 const MAX_CALL: Duration = Duration::from_secs(4 * 3600);
 
+/// A frame of text: what the node tells a phone
+pub const TEXT: u8 = 0x1;
 const BINARY: u8 = 0x2;
 const CLOSE: u8 = 0x8;
 const PING: u8 = 0x9;
@@ -109,9 +111,12 @@ pub fn write_frame(w: &mut impl Write, opcode: u8, payload: &[u8]) -> io::Result
     frame.push(0x80 | opcode);
     if payload.len() < 126 {
         frame.push(payload.len() as u8);
-    } else {
+    } else if payload.len() <= u16::MAX as usize {
         frame.push(126);
         frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    } else {
+        frame.push(127);
+        frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
     }
     frame.extend_from_slice(payload);
     w.write_all(&frame)?;

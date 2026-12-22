@@ -1694,10 +1694,18 @@ name = "kast-relay"
 version = "1.0.0"
 dependencies = [
  "clap",
+ "data-encoding",
  "getrandom 0.2.17",
+ "rustls",
+ "serde",
+ "serde_json",
  "sha1",
  "sha2 0.10.9",
  "tiny_http",
+ "tokio",
+ "ureq",
+ "veilid-core",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]

@@ -1,8 +1,12 @@
 # /etc/systemd/system/kast-relay.service
 # Put the setup key in /etc/kast-relay.env as KAST_RELAY_SETUP_KEY=<your key>
 # and make that file readable by root only.
+#
+# As a personal relay: add --node to ExecStart, raise MemoryMax to 1G, and
+# add AF_NETLINK AF_UNIX to RestrictAddressFamilies, which the Veilid node
+# uses to learn about the machine's network interfaces.
 [Unit]
-Description=Kast private relay
+Description=Kast relay
 After=network-online.target
 Wants=network-online.target
 

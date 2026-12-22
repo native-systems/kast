@@ -2,7 +2,7 @@
 name = "kast-relay"
 version = "1.0.0"
 edition = "2021"
-description = "Private relay for Kast: holds encrypted pictures and files for pairs of contacts who share a channel on it"
+description = "Relay for Kast: holds encrypted pictures and files, carries calls, and can run the Veilid node for the people who have an account on it"
 
 [dependencies]
 tiny_http = "0.12"
@@ -10,3 +10,11 @@ clap = { version = "4.5", features = ["derive", "env"] }
 getrandom = "0.2"
 sha2 = "0.10"
 sha1 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+data-encoding = "2.9"
+ureq = "2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "0.26"
+veilid-core = { version = "0.6.0", features = ["json-camel-case"] }
+tokio = { version = "1.43", features = ["rt-multi-thread", "sync", "time"] }
