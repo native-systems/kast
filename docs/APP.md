@@ -5,11 +5,12 @@ it, see the [README](../README.md#get-it).
 
 ## First start
 
-The first time it is opened, the app shows a short welcome with four
-headings: no accounts and no servers, contacts by invitation, end-to-end
-encryption, and choosing when the app connects. Tapping a heading says more
-about it. **Get started** leads to the empty contact list; **Restore from a
-backup** brings back what a backup holds instead.
+The first time it is opened, the app shows a welcome of a few words.
+**How it works** opens a sheet on four ideas: no accounts and no servers,
+contacts by invitation, end-to-end encryption, and choosing when the app
+connects. **Get started** leads to the contact list; **Restore from a
+backup** brings back what a backup holds instead. While the welcome is being
+refined it is shown at every start (`WelcomePage.everyStart`).
 
 ## Conversations
 

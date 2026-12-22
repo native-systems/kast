@@ -177,7 +177,9 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
     home: ListenableBuilder(
       listenable: engine,
       // The welcome waits until it is known that nothing was saved before
-      builder: (context, _) => engine.profileLoaded && !engine.welcomed
+      builder: (context, _) =>
+          engine.profileLoaded &&
+              (WelcomePage.everyStart ? !engine.welcomeDone : !engine.welcomed)
           ? WelcomePage(engine: engine)
           : ContactsPage(engine: engine),
     ),

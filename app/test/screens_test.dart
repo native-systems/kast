@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart' hide EnginePhase;
 import 'package:kast_app/chat_engine.dart';
 import 'package:kast_app/main.dart';
 import 'package:kast_app/relay_page.dart';
+import 'package:kast_app/welcome.dart';
 
 const _a = 'VLD0:KOLgabi9_VOROD-TZ1C1YCEc1mYPMCinPYf-ghFt7GM';
 const _b = '1oaPUWhgifBbNLFtCuh1mdSO0UPOlgjFf6IJKeP2eII';
@@ -153,24 +154,27 @@ void main() {
   });
 
   testWidgets('a first start shows the welcome, and only then', (tester) async {
+    WelcomePage.everyStart = false;
     final engine = ChatEngine()
       ..phase = EnginePhase.ready
       ..profileLoaded = true;
     await _show(tester, engine);
-    expect(find.text('Welcome to Kast'), findsOneWidget);
+    expect(find.text('Get started'), findsOneWidget);
     expect(find.text('Conversations'), findsNothing);
-    // More about a point only when asked
+    // More only when asked
     expect(find.textContaining('a network run by the people'), findsNothing);
-    await tester.tap(find.text('No accounts, no servers'));
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('How it works'));
+    await tester.pump(const Duration(milliseconds: 500));
     expect(find.textContaining('a network run by the people'), findsOneWidget);
+    await tester.tapAt(const Offset(20, 20));
+    await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Restore from a backup'), findsOneWidget);
     engine
       ..welcomed = true
       // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
       ..notifyListeners();
     await tester.pump();
-    expect(find.text('Welcome to Kast'), findsNothing);
+    expect(find.text('Get started'), findsNothing);
     expect(find.text('Conversations'), findsOneWidget);
     await _close(tester);
   });
@@ -178,11 +182,12 @@ void main() {
   testWidgets('someone with conversations is not welcomed again', (
     tester,
   ) async {
+    WelcomePage.everyStart = false;
     final engine = _engine()
       ..profileLoaded = true
       ..welcomed = true;
     await _show(tester, engine);
-    expect(find.text('Welcome to Kast'), findsNothing);
+    expect(find.text('Get started'), findsNothing);
     expect(find.text('Maya'), findsOneWidget);
     await _close(tester);
   });

@@ -845,6 +845,9 @@ class ChatEngine extends ChangeNotifier {
   /// Whether the welcome has been read. False only on a first start.
   bool welcomed = false;
 
+  /// Whether the welcome was left behind since the app started
+  bool welcomeDone = false;
+
   /// Whether what was saved has been read, so that [welcomed] means something
   bool profileLoaded = false;
   bool _sealedNoted = false;
@@ -2192,6 +2195,10 @@ class ChatEngine extends ChangeNotifier {
   // ---------------------------------------------------------------- backup
 
   Future<void> setWelcomed() async {
+    if (!welcomeDone) {
+      welcomeDone = true;
+      notifyListeners();
+    }
     if (welcomed) return;
     welcomed = true;
     await _saveProfile();
@@ -2361,6 +2368,7 @@ class ChatEngine extends ChangeNotifier {
     viewing = null;
     _applyProfile(profile);
     welcomed = true;
+    welcomeDone = true;
     for (final c in conversations) {
       c.restored = true;
     }
