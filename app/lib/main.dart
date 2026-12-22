@@ -14,6 +14,7 @@ import 'backup_page.dart';
 import 'call.dart';
 import 'chat_engine.dart';
 import 'extra_pages.dart';
+import 'logo.dart';
 import 'relay_page.dart';
 import 'search.dart';
 import 'usage.dart';
@@ -144,8 +145,7 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
           outline: Color(light ? 0xFF7A7A7A : 0xFF8E8E8E),
           outlineVariant: Color(light ? 0xFFD2D2D2 : 0xFF444444),
         );
-    // Words in the accent colour, on a white page, need it deeper to be read
-    final accentText = light ? const Color(0xFF0B74B5) : scheme.primary;
+    final accentWords = accentText(scheme);
     return ThemeData(
       colorScheme: scheme,
       // Material's type scale spreads letters apart (up to half a pixel each);
@@ -156,10 +156,10 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
       ),
       scaffoldBackgroundColor: scheme.surface,
       textButtonTheme: TextButtonThemeData(
-        style: TextButton.styleFrom(foregroundColor: accentText),
+        style: TextButton.styleFrom(foregroundColor: accentWords),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
-        style: OutlinedButton.styleFrom(foregroundColor: accentText),
+        style: OutlinedButton.styleFrom(foregroundColor: accentWords),
       ),
       appBarTheme: AppBarTheme(
         backgroundColor: scheme.surface,
@@ -768,7 +768,7 @@ Widget _conversationTile(
           Text(
             _shortWhen(context, last.ts),
             style: text.labelSmall?.copyWith(
-              color: unread ? scheme.primary : scheme.onSurfaceVariant,
+              color: unread ? accentText(scheme) : scheme.onSurfaceVariant,
             ),
           ),
         if (unread) ...[
@@ -1129,7 +1129,7 @@ class _ContactsPageState extends State<ContactsPage> {
       padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
       child: Text(
         label,
-        style: text.labelLarge?.copyWith(color: scheme.primary),
+        style: text.labelLarge?.copyWith(color: accentText(scheme)),
       ),
     );
     return [
@@ -1723,7 +1723,7 @@ class _ChatLinkStrip extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
-                    color: scheme.primary,
+                    color: accentText(scheme),
                   ),
                 ),
             ],
@@ -2163,7 +2163,7 @@ class SettingsPage extends StatelessWidget {
       return ListTile(
         leading: Icon(
           selected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
-          color: selected ? scheme.primary : null,
+          color: selected ? accentText(scheme) : null,
         ),
         title: Text(label),
         subtitle: Text(hint),
@@ -2276,7 +2276,7 @@ class SettingsPage extends StatelessWidget {
       return ListTile(
         leading: Icon(
           selected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
-          color: selected ? scheme.primary : null,
+          color: selected ? accentText(scheme) : null,
         ),
         title: Text(title),
         subtitle: Text(hint),
@@ -3410,7 +3410,7 @@ class _Bubble extends StatelessWidget {
             child: Text(
               message.from!,
               style: text.labelMedium?.copyWith(
-                color: scheme.primary,
+                color: accentText(scheme),
                 fontWeight: FontWeight.w600,
               ),
             ),
@@ -4081,7 +4081,7 @@ class _DetailsPageState extends State<DetailsPage> {
     child: Text(
       title,
       style: Theme.of(context).textTheme.labelLarge?.copyWith(
-        color: Theme.of(context).colorScheme.primary,
+        color: accentText(Theme.of(context).colorScheme),
         fontWeight: FontWeight.w600,
       ),
     ),

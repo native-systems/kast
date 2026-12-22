@@ -287,7 +287,7 @@ class _WelcomePageState extends State<WelcomePage>
                       Text(
                         'Swipe to see how',
                         style: theme.textTheme.titleSmall?.copyWith(
-                          color: scheme.primary,
+                          color: accentText(scheme),
                         ),
                       ),
                       const SizedBox(width: 6),
