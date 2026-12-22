@@ -134,6 +134,8 @@ uploaded to the first server that accepts it. A received picture is fetched
 automatically only when it is held by a server on the receiver's own list;
 otherwise the chat shows which server holds it and fetches on a tap, because a
 server chosen by the sender learns the receiver's network address.
+A tap on a picture opens it full screen, where it can be zoomed and saved to
+the phone's gallery under Pictures/Kast.
 
 ## Android app
 

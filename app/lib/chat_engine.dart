@@ -2095,6 +2095,16 @@ class ChatEngine extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Copy a picture into the phone's own gallery, under Pictures/Kast.
+  Future<bool> savePicture(String path) async {
+    try {
+      return (await _native.invokeMethod<bool>('saveImage', {'path': path})) ?? false;
+    } on Object catch (e) {
+      _log('picture not saved: $e');
+      return false;
+    }
+  }
+
   /// Whether a picture is held by one of our own store servers
   bool trustedStore(ChatMessage m) {
     final u = (m.media?['u'] as String?) ?? '';

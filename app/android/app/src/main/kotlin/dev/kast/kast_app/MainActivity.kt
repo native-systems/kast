@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -116,6 +117,41 @@ class MainActivity : FlutterActivity() {
                             val rx = android.net.TrafficStats.getUidRxBytes(uid)
                             val tx = android.net.TrafficStats.getUidTxBytes(uid)
                             result.success(if (rx < 0 || tx < 0) null else rx + tx)
+                        }
+                        // Copy a picture into the phone's gallery, under Pictures/Kast
+                        "saveImage" -> {
+                            val path = call.argument<String>("path")
+                            if (path == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                                result.success(false)
+                            } else {
+                                val resolver = app.contentResolver
+                                Thread {
+                                    val ok = try {
+                                        val bounds = android.graphics.BitmapFactory.Options()
+                                        bounds.inJustDecodeBounds = true
+                                        android.graphics.BitmapFactory.decodeFile(path, bounds)
+                                        val mime = bounds.outMimeType ?: "image/jpeg"
+                                        val ext = android.webkit.MimeTypeMap.getSingleton()
+                                            .getExtensionFromMimeType(mime) ?: "jpg"
+                                        val values = android.content.ContentValues()
+                                        values.put(MediaStore.MediaColumns.DISPLAY_NAME, "kast-${System.currentTimeMillis()}.$ext")
+                                        values.put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                                        values.put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Kast")
+                                        values.put(MediaStore.MediaColumns.IS_PENDING, 1)
+                                        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)!!
+                                        resolver.openOutputStream(uri)!!.use { out ->
+                                            java.io.File(path).inputStream().use { it.copyTo(out) }
+                                        }
+                                        values.clear()
+                                        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                                        resolver.update(uri, values, null, null)
+                                        true
+                                    } catch (e: Exception) {
+                                        false
+                                    }
+                                    Handler(Looper.getMainLooper()).post { result.success(ok) }
+                                }.start()
+                            }
                         }
                         // Wake up every so often to fetch messages; 0 stops it
                         "scheduleChecks" -> {

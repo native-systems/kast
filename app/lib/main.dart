@@ -2570,14 +2570,26 @@ class _ChatPageState extends State<ChatPage> {
       // Messages oldest first, with a separator before each new day
       final items = <Widget>[];
       DateTime? lastDay;
-      for (final m in conv.messages) {
+      // Messages from one sender within the same minute form a run: they
+      // sit closer together, and only the last one shows the time
+      bool together(ChatMessage a, ChatMessage b) =>
+          a.mine == b.mine && a.from == b.from && a.ts ~/ 60000 == b.ts ~/ 60000;
+      final all = conv.messages;
+      for (var i = 0; i < all.length; i++) {
+        final m = all[i];
         final day = _day(DateTime.fromMillisecondsSinceEpoch(m.ts));
         if (day != lastDay) {
           lastDay = day;
           items.add(_DayChip(_dayLabel(context, day)));
         }
         items.add(
-          _Bubble(engine: engine, message: m, showDetails: engine.showDetails),
+          _Bubble(
+            engine: engine,
+            message: m,
+            showDetails: engine.showDetails,
+            first: i == 0 || !together(all[i - 1], m),
+            last: i == all.length - 1 || !together(m, all[i + 1]),
+          ),
         );
       }
 
@@ -2765,113 +2777,126 @@ class _Bubble extends StatelessWidget {
     required this.engine,
     required this.message,
     required this.showDetails,
+    required this.first,
+    required this.last,
   });
 
   final ChatEngine engine;
   final ChatMessage message;
   final bool showDetails;
 
+  /// Whether the message starts, and ends, a run of messages sent together
+  final bool first;
+  final bool last;
+
+  /// Corners are large on the outside of a run and small where two of its
+  /// pieces meet, on the sender's side.
+  BorderRadius _shape({required bool top, required bool bottom}) {
+    const big = Radius.circular(18);
+    const small = Radius.circular(5);
+    final mine = message.mine;
+    return BorderRadius.only(
+      topLeft: mine || top ? big : small,
+      bottomLeft: mine || bottom ? big : small,
+      topRight: !mine || top ? big : small,
+      bottomRight: !mine || bottom ? big : small,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final mine = message.mine;
-    final background = mine ? scheme.primary : scheme.surfaceContainerHigh;
-    final foreground = mine ? scheme.onPrimary : scheme.onSurface;
-    final faint = foreground.withValues(alpha: 0.7);
-    const round = Radius.circular(18);
-    const tail = Radius.circular(4);
-    return Align(
-      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-      child: GestureDetector(
-        onLongPress: () {
-          if (message.text.isEmpty) return;
-          unawaited(Clipboard.setData(ClipboardData(text: message.text)));
-          ScaffoldMessenger.of(context)
-              .showSnackBar(const SnackBar(content: Text('Message copied')));
-        },
-        child: Container(
-          constraints: BoxConstraints(
-            maxWidth: MediaQuery.sizeOf(context).width * 0.78,
-          ),
-          margin: const EdgeInsets.symmetric(vertical: 2),
-          padding: message.media != null
-              ? const EdgeInsets.fromLTRB(5, 5, 5, 6)
-              : const EdgeInsets.fromLTRB(14, 8, 12, 6),
-          decoration: BoxDecoration(
-            color: background,
-            borderRadius: BorderRadius.only(
-              topLeft: round,
-              topRight: round,
-              bottomLeft: mine ? round : tail,
-              bottomRight: mine ? tail : round,
-            ),
-          ),
-          child: IntrinsicWidth(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (message.from != null)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 2),
-                    child: Text(
-                      message.from!,
-                      style: text.labelMedium?.copyWith(
-                        color: scheme.primary,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                if (message.media != null)
-                  _Picture(
-                    engine: engine,
-                    message: message,
-                    foreground: foreground,
-                  ),
-                if (message.text.isNotEmpty)
-                  Padding(
-                    padding: message.media != null
-                        ? const EdgeInsets.fromLTRB(9, 6, 7, 0)
-                        : EdgeInsets.zero,
-                    child: Text(
-                      message.text,
-                      style: text.bodyLarge?.copyWith(color: foreground),
-                    ),
-                  ),
-                const SizedBox(height: 2),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    Text(
-                      _time(context, message.ts),
-                      style: text.labelSmall?.copyWith(color: faint),
-                    ),
-                    if (mine) ...[
-                      const SizedBox(width: 4),
-                      Icon(
-                        message.delivered
-                            ? Icons.done_all
-                            : message.stored
-                            ? Icons.done
-                            : Icons.schedule,
-                        size: 15,
-                        color: faint,
-                      ),
-                    ],
-                  ],
+    final faint = scheme.onSurfaceVariant;
+    final picture = message.media != null;
+    final words = message.text.isNotEmpty;
+    return Padding(
+      padding: EdgeInsets.only(top: first ? 8 : 2),
+      child: Column(
+        crossAxisAlignment: mine
+            ? CrossAxisAlignment.end
+            : CrossAxisAlignment.start,
+        children: [
+          if (first && message.from != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 8, bottom: 3),
+              child: Text(
+                message.from!,
+                style: text.labelMedium?.copyWith(
+                  color: scheme.primary,
+                  fontWeight: FontWeight.w600,
                 ),
-                if (showDetails && message.info.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2),
-                    child: Text(
-                      message.info,
-                      style: text.labelSmall?.copyWith(color: faint),
-                    ),
-                  ),
-              ],
+              ),
             ),
-          ),
-        ),
+          if (picture)
+            _Picture(
+              engine: engine,
+              message: message,
+              shape: _shape(top: first, bottom: last && !words),
+            ),
+          if (picture && words) const SizedBox(height: 2),
+          if (words || !picture)
+            GestureDetector(
+              onLongPress: () {
+                unawaited(Clipboard.setData(ClipboardData(text: message.text)));
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Message copied')),
+                );
+              },
+              child: Container(
+                constraints: BoxConstraints(
+                  maxWidth: MediaQuery.sizeOf(context).width * 0.78,
+                ),
+                padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+                decoration: BoxDecoration(
+                  color: mine ? scheme.primary : scheme.surfaceContainerHigh,
+                  borderRadius: _shape(top: first && !picture, bottom: last),
+                ),
+                child: Text(
+                  message.text,
+                  style: text.bodyLarge?.copyWith(
+                    color: mine ? scheme.onPrimary : scheme.onSurface,
+                  ),
+                ),
+              ),
+            ),
+          // Under the run, not inside it; with delivery details on, under
+          // every message
+          if (last || showDetails)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(6, 3, 6, 0),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _time(context, message.ts),
+                    style: text.labelSmall?.copyWith(color: faint),
+                  ),
+                  if (mine) ...[
+                    const SizedBox(width: 4),
+                    Icon(
+                      message.delivered
+                          ? Icons.done_all
+                          : message.stored
+                          ? Icons.done
+                          : Icons.schedule,
+                      size: 15,
+                      color: faint,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          if (showDetails && message.info.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(6, 1, 6, 0),
+              child: Text(
+                message.info,
+                style: text.labelSmall?.copyWith(color: faint),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -2883,14 +2908,14 @@ class _Picture extends StatelessWidget {
   const _Picture({
     required this.engine,
     required this.message,
-    required this.foreground,
+    required this.shape,
   });
 
   final ChatEngine engine;
   final ChatMessage message;
-  final Color foreground;
+  final BorderRadius shape;
 
-  static const _side = 220.0;
+  static const _side = 240.0;
 
   Widget _note(BuildContext context, Widget mark, String label) => SizedBox(
     width: _side,
@@ -2905,8 +2930,7 @@ class _Picture extends StatelessWidget {
           child: Text(
             label,
             textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.bodySmall
-                ?.copyWith(color: foreground),
+            style: Theme.of(context).textTheme.bodySmall,
           ),
         ),
       ],
@@ -2915,12 +2939,15 @@ class _Picture extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     final path = message.file;
     final Widget child;
     if (path != null) {
       child = GestureDetector(
         onTap: () => Navigator.of(context).push(
-          MaterialPageRoute<void>(builder: (_) => _PictureView(path)),
+          MaterialPageRoute<void>(
+            builder: (_) => _PictureView(engine: engine, path: path),
+          ),
         ),
         child: Image.file(
           File(path),
@@ -2928,10 +2955,10 @@ class _Picture extends StatelessWidget {
           height: _side,
           fit: BoxFit.cover,
           // Decoded at the size shown, not at the picture's own
-          cacheWidth: 660,
+          cacheWidth: 720,
           errorBuilder: (context, _, _) => _note(
             context,
-            Icon(Icons.broken_image_outlined, color: foreground),
+            const Icon(Icons.broken_image_outlined),
             'This picture cannot be shown',
           ),
         ),
@@ -2939,10 +2966,10 @@ class _Picture extends StatelessWidget {
     } else if (message.fetching) {
       child = _note(
         context,
-        SizedBox(
+        const SizedBox(
           width: 22,
           height: 22,
-          child: CircularProgressIndicator(strokeWidth: 2.5, color: foreground),
+          child: CircularProgressIndicator(strokeWidth: 2.5),
         ),
         'Fetching picture…',
       );
@@ -2951,10 +2978,7 @@ class _Picture extends StatelessWidget {
         onTap: () => engine.fetchMedia(message),
         child: _note(
           context,
-          Icon(
-            message.fetchFailed ? Icons.refresh : Icons.download_outlined,
-            color: foreground,
-          ),
+          Icon(message.fetchFailed ? Icons.refresh : Icons.download_outlined),
           message.fetchFailed
               ? 'Could not fetch the picture. Tap to try again.'
               : 'Picture held by ${message.mediaHost}. Tap to fetch it.',
@@ -2962,29 +2986,65 @@ class _Picture extends StatelessWidget {
       );
     }
     return ClipRRect(
-      borderRadius: BorderRadius.circular(14),
-      child: Material(color: foreground.withValues(alpha: 0.08), child: child),
+      borderRadius: shape,
+      child: Material(color: scheme.surfaceContainerHigh, child: child),
     );
   }
 }
 
-/// One picture on the whole screen, which can be pinched to zoom
-class _PictureView extends StatelessWidget {
-  const _PictureView(this.path);
+/// One picture on the whole screen, which can be pinched to zoom and saved
+class _PictureView extends StatefulWidget {
+  const _PictureView({required this.engine, required this.path});
 
+  final ChatEngine engine;
   final String path;
+
+  @override
+  State<_PictureView> createState() => _PictureViewState();
+}
+
+class _PictureViewState extends State<_PictureView> {
+  bool _saving = false;
+
+  Future<void> _save() async {
+    setState(() => _saving = true);
+    final saved = await widget.engine.savePicture(widget.path);
+    if (!mounted) return;
+    setState(() => _saving = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          saved
+              ? 'Saved to Pictures/Kast'
+              : 'The picture could not be saved',
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: Colors.black,
+    // The picture has the whole screen, bar included, so it sits in the
+    // middle and zooming uses all of it
+    extendBodyBehindAppBar: true,
     appBar: AppBar(
-      backgroundColor: Colors.black,
+      backgroundColor: Colors.black45,
       foregroundColor: Colors.white,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      actions: [
+        IconButton(
+          tooltip: 'Save to phone',
+          icon: const Icon(Icons.download_outlined),
+          onPressed: _saving ? null : _save,
+        ),
+      ],
     ),
-    body: Center(
-      child: InteractiveViewer(
-        maxScale: 5,
-        child: Image.file(File(path)),
+    body: InteractiveViewer(
+      maxScale: 6,
+      child: SizedBox.expand(
+        child: Image.file(File(widget.path), fit: BoxFit.contain),
       ),
     ),
   );
