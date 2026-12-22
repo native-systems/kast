@@ -128,3 +128,20 @@ connecting, so a change that happened while the app was asleep is not missed.
 Contact details → **Private relay** proposes a relay to that contact, answers
 a proposal, or stops using one. See [RELAY.md](RELAY.md) for what a relay is
 and how to run one.
+
+## Voice calls
+
+With a contact who shares a private relay with you, a phone button appears at
+the top of the conversation. Tapping it rings their phone for 45 seconds.
+The first time, Android asks whether Kast may use the microphone.
+
+- The call screen shows who you are talking to, for how long, and the relay
+  the sound goes through. **Mute** stops your microphone, **Speaker** switches
+  between the earpiece and the loudspeaker, and held to the ear the screen
+  goes dark.
+- A call goes on when you leave the app; a notification leads back to it.
+- The conversation keeps a line for each call: how long it lasted, or that
+  it was missed, declined or cancelled.
+- A phone rings only while Kast is connected. With "only while open" and the
+  app closed, the call is shown as missed the next time Kast connects.
+- There are no group calls and no video.

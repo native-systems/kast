@@ -33,6 +33,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:veilid/veilid.dart';
 
+import 'call.dart';
 import 'extra_layer.dart';
 import 'group_move.dart';
 import 'relay.dart';
@@ -670,6 +671,52 @@ enum MeteredPolicy {
 /// The connection as the user should see it
 enum Link { connecting, online, offline, metered, failed }
 
+enum CallPhase {
+  /// Ringing on the other side
+  outgoing,
+
+  /// Ringing here
+  incoming,
+
+  /// Answered; reaching the relay
+  connecting,
+
+  /// Sound is flowing
+  active,
+}
+
+/// A voice call with one contact
+class Call {
+  Call({
+    required this.conv,
+    required this.id,
+    required this.key,
+    required this.phase,
+  });
+
+  final Conversation conv;
+  final String id;
+
+  /// Made for this call alone, and forgotten with it
+  final SharedSecret key;
+  CallPhase phase;
+
+  /// When the sound started
+  DateTime? answered;
+
+  /// When a frame from the other side was last played
+  DateTime? heard;
+
+  /// Nothing heard for a few seconds
+  bool weak = false;
+  bool muted = false;
+  bool speaker = false;
+
+  /// The numbers of the last frame sent and of the last one played
+  int sent = 0;
+  int received = 0;
+}
+
 class ChatEngine extends ChangeNotifier {
   /// Record an error that nothing else caught. Only its kind and message are
   /// kept, never a message's text.
@@ -796,7 +843,10 @@ class ChatEngine extends ChangeNotifier {
   bool _suspended = false;
 
   bool get _wantDetached =>
-      offline || meteredHold || (!inForeground && !backgroundReceive);
+      offline ||
+      meteredHold ||
+      // A call is ended through the network, so it keeps the connection
+      (!inForeground && !backgroundReceive && call == null);
 
   String get _detachedStatus =>
       offline ? 'Offline' : 'Not connecting: metered network';
@@ -1014,6 +1064,8 @@ class ChatEngine extends ChangeNotifier {
           case 'meteredAnswer':
             // "Use this network" was tapped on the notification
             await setAllowMetered(true);
+          case 'callAudio':
+            _callOut(call.arguments as Uint8List);
         }
         return null;
       });
@@ -2407,6 +2459,16 @@ class ChatEngine extends ChangeNotifier {
         extra = 'missing';
       }
     }
+    if (text.startsWith(callPrefix)) {
+      // With the extra layer on, a call that came outside it is not taken
+      final v = extra == null || extra == c.extraKind ? callParse(text) : null;
+      if (v != null) {
+        await _takeCall(c, v, ts);
+      }
+      await _saveProfile();
+      notifyListeners();
+      return;
+    }
     c.messages.add(
       ChatMessage(
         mine: false,
@@ -3623,6 +3685,392 @@ class ChatEngine extends ChangeNotifier {
     notifyListeners();
   }
 
+  // ------------------------------------------------------------------- calls
+  /// The call being made, ringing or in progress; one at a time
+  Call? call;
+  Timer? _callTimer;
+  Timer? _callWatch;
+  WebSocket? _callUp;
+  WebSocket? _callDown;
+  Future<void> _callSealing = Future.value();
+  Future<void> _callOpening = Future.value();
+
+  /// Why [c] cannot be called right now, or null if it can
+  String? callBlocked(Conversation c) => c.isGroup
+      ? 'Calls are between two people'
+      : !c.relayOn
+      ? 'Calls go through a private relay: set one up with ${c.name} first'
+      : call != null
+      ? 'You are already in a call'
+      : !c.open ||
+            !c.peerJoined ||
+            link != Link.online ||
+            offline ||
+            meteredHold
+      ? 'Connect first'
+      : !extraReady(c)
+      ? 'Extra encryption is not fully set up'
+      : null;
+
+  Future<void> _callSay(Conversation c, Map<String, dynamic> what) =>
+      _post(c, '$callPrefix${jsonEncode(what)}', hidden: true);
+
+  Future<bool> _microphone() async {
+    try {
+      return (await _native.invokeMethod<bool>('microphone')) ?? false;
+    } on Object {
+      return false;
+    }
+  }
+
+  void _callSound(String method, [Object? argument]) => unawaited(
+    _native.invokeMethod<void>(method, argument).catchError((Object _) {}),
+  );
+
+  /// Call a contact. Returns what prevents it, or null once it is ringing.
+  Future<String?> startCall(Conversation c) async {
+    final blocked = callBlocked(c);
+    if (blocked != null) return blocked;
+    if (!await _microphone()) return 'Kast needs the microphone for calls';
+    if (call != null) return 'You are already in a call';
+    final key = await _cs.randomSharedSecret();
+    final id = hexOf(await _cs.randomBytes(16));
+    call = Call(conv: c, id: id, key: key, phase: CallPhase.outgoing);
+    notifyListeners();
+    _log('${c.name}: calling');
+    _callSound('callRing', false);
+    _callTimer = Timer(callRings, () {
+      if (call?.id == id && call?.phase == CallPhase.outgoing) {
+        unawaited(_callSay(c, {'t': 'end', 'id': id}));
+        _callOver('No answer');
+      }
+    });
+    await _callSay(c, {
+      't': 'ring',
+      'id': id,
+      'k': base64.encode(key.value.toBytes()),
+    });
+    return null;
+  }
+
+  /// Something about a call arrived in a conversation.
+  Future<void> _takeCall(Conversation c, Map<String, dynamic> v, int ts) async {
+    final id = v['id'] as String;
+    final ours = call;
+    switch (v['t']) {
+      case 'ring':
+        final missed = _nowMs() - ts > callRings.inMilliseconds;
+        if (missed || ours != null || !c.relayOn) {
+          if (!missed && ours != null) {
+            unawaited(_callSay(c, {'t': 'busy', 'id': id}));
+          }
+          _callNote(c, 'Missed call', unread: true);
+          return;
+        }
+        call = Call(
+          conv: c,
+          id: id,
+          key: SharedSecret(
+            kind: _cs.kind(),
+            value: BareSharedSecret.fromBytes(base64.decode(v['k'] as String)),
+          ),
+          phase: CallPhase.incoming,
+        );
+        _log('${c.name}: is calling');
+        _callSound('callRing', true);
+        if (!inForeground) {
+          _callSound('notify', {
+            'id': c.notificationId,
+            'title': c.name,
+            'body': 'Incoming call',
+          });
+        }
+        _callTimer = Timer(
+          callRings - Duration(milliseconds: max(0, _nowMs() - ts)),
+          () {
+            if (call?.id == id && call?.phase == CallPhase.incoming) {
+              _callOver('Missed call', unread: true);
+            }
+          },
+        );
+      case 'accept':
+        if (ours?.id == id && ours?.phase == CallPhase.outgoing) {
+          unawaited(_callConnect());
+        }
+      case 'decline':
+        if (ours?.id == id && ours?.phase == CallPhase.outgoing) {
+          _callOver('${c.name} declined the call');
+        }
+      case 'busy':
+        if (ours?.id == id && ours?.phase == CallPhase.outgoing) {
+          _callOver('${c.name} is in another call');
+        }
+      case 'end':
+        if (ours?.id == id) {
+          ours!.phase == CallPhase.incoming
+              ? _callOver('Missed call', unread: true)
+              : _callOver(null);
+        }
+    }
+  }
+
+  /// Answer the call that is ringing. Returns what went wrong, or null.
+  Future<String?> answerCall() async {
+    final c = call;
+    if (c == null || c.phase != CallPhase.incoming) return null;
+    if (!await _microphone()) {
+      return 'Kast needs the microphone to answer';
+    }
+    if (!identical(call, c) || c.phase != CallPhase.incoming) return null;
+    c.phase = CallPhase.connecting;
+    _callTimer?.cancel();
+    _callSound('callSilence');
+    notifyListeners();
+    await _callSay(c.conv, {'t': 'accept', 'id': c.id});
+    await _callConnect();
+    return null;
+  }
+
+  /// Refuse the call that is ringing.
+  Future<void> declineCall() async {
+    final c = call;
+    if (c == null || c.phase != CallPhase.incoming) return;
+    unawaited(_callSay(c.conv, {'t': 'decline', 'id': c.id}));
+    _callOver('You declined a call');
+  }
+
+  /// End the call, or give up one that is still ringing on the other side.
+  Future<void> hangUp() async {
+    final c = call;
+    if (c == null) return;
+    if (c.phase == CallPhase.incoming) return declineCall();
+    unawaited(_callSay(c.conv, {'t': 'end', 'id': c.id}));
+    _callOver(c.phase == CallPhase.outgoing ? 'Call cancelled' : null);
+  }
+
+  void setCallMuted(bool value) {
+    final c = call;
+    if (c == null) return;
+    c.muted = value;
+    _callSound('callMute', value);
+    notifyListeners();
+  }
+
+  void setCallSpeaker(bool value) {
+    final c = call;
+    if (c == null) return;
+    c.speaker = value;
+    _callSound('callSpeaker', value);
+    notifyListeners();
+  }
+
+  /// Open the two connections to the relay and start the sound.
+  Future<void> _callConnect() async {
+    final c = call;
+    if (c == null) return;
+    final conv = c.conv;
+    c.phase = CallPhase.connecting;
+    _callTimer?.cancel();
+    _callSound('callSilence');
+    notifyListeners();
+    Future<WebSocket> open(bool up) async {
+      final uri = callUri(
+        conv.relayUrl!,
+        relayChannel(conv.relaySecret!)!,
+        c.id,
+        conv.side,
+        up,
+      );
+      Object? last;
+      for (var i = 0; i < 4; i++) {
+        try {
+          return await WebSocket.connect(
+            uri.toString(),
+            headers: _relayAuth(conv),
+          ).timeout(const Duration(seconds: 10));
+        } on Object catch (e) {
+          last = e;
+          await Future<void>.delayed(const Duration(milliseconds: 700));
+        }
+      }
+      throw StateError('$last');
+    }
+
+    try {
+      final down = await open(false);
+      final up = await open(true);
+      if (!identical(call, c)) {
+        unawaited(down.close());
+        unawaited(up.close());
+        return;
+      }
+      _callDown = down;
+      _callUp = up;
+      final problem = await _native.invokeMethod<String>('callStart', {
+        'name': conv.name,
+      });
+      if (problem != null) throw StateError(problem);
+      if (!identical(call, c)) {
+        _callSound('callStop');
+        return;
+      }
+      down.listen(
+        (data) {
+          if (data is List<int>) _callIn(c, data);
+        },
+        onDone: () {
+          if (identical(call, c)) _callOver(null, cut: true);
+        },
+        onError: (Object _) {},
+      );
+      c
+        ..phase = CallPhase.active
+        ..answered = DateTime.now()
+        ..heard = DateTime.now();
+      _log('${conv.name}: call connected through ${conv.relayHost}');
+      // Once a second: the clock on the screen, and whether sound still comes
+      _callWatch = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!identical(call, c)) return;
+        final silent = DateTime.now().difference(c.heard!);
+        c.weak = silent > const Duration(seconds: 4);
+        if (silent > const Duration(seconds: 25)) {
+          unawaited(_callSay(conv, {'t': 'end', 'id': c.id}));
+          _callOver(null, cut: true);
+        } else {
+          notifyListeners();
+        }
+      });
+      notifyListeners();
+    } on Object catch (e) {
+      _log('${conv.name}: call not connected: $e');
+      if (identical(call, c)) {
+        unawaited(_callSay(conv, {'t': 'end', 'id': c.id}));
+        _callOver('Call failed: the relay could not be reached');
+      }
+    }
+  }
+
+  /// A frame from our microphone: seal it and send it, in order.
+  void _callOut(Uint8List frame) {
+    final c = call;
+    final up = _callUp;
+    if (c == null || up == null || c.phase != CallPhase.active) return;
+    final n = ++c.sent;
+    _callSealing = _callSealing.then((_) async {
+      try {
+        final sealed = await _cs.encryptAead(
+          frame,
+          Nonce.fromBytes(callNonce(c.conv.side, n)),
+          c.key,
+          null,
+        );
+        if (identical(call, c) && up.readyState == WebSocket.open) {
+          up.add(callPack(n, sealed));
+        }
+      } on Object catch (_) {}
+    });
+  }
+
+  /// A frame from the other side: open it and play it, in order. A frame
+  /// whose number is not above the last one is a replay, and is dropped.
+  void _callIn(Call c, List<int> data) {
+    final frame = callUnpack(data);
+    if (frame == null) return;
+    final (n, sealed) = frame;
+    _callOpening = _callOpening.then((_) async {
+      if (!identical(call, c) || n <= c.received) return;
+      try {
+        final plain = await _cs.decryptAead(
+          sealed,
+          Nonce.fromBytes(callNonce(1 - c.conv.side, n)),
+          c.key,
+          null,
+        );
+        if (!identical(call, c) || n <= c.received) return;
+        c
+          ..received = n
+          ..heard = DateTime.now();
+        _callSound('callFrame', plain);
+      } on Object catch (_) {
+        // Not sealed with this call's key: not ours to play
+      }
+    });
+  }
+
+  /// What the phone's sound side counted, for the delivery details.
+  Future<Map<String, dynamic>> callStats() async {
+    try {
+      final stats = await _native.invokeMapMethod<String, dynamic>('callStats');
+      return stats ?? const {};
+    } on Object {
+      return const {};
+    }
+  }
+
+  void _callNote(Conversation c, String text, {bool unread = false}) {
+    _event(c, text);
+    if (unread && (!identical(viewing, c) || !inForeground)) {
+      c.unread++;
+      if (!inForeground) {
+        _callSound('notify', {
+          'id': c.notificationId,
+          'title': c.name,
+          'body': text,
+        });
+      }
+    }
+    unawaited(_saveProfile());
+    notifyListeners();
+  }
+
+  /// The call is over: stop everything and leave a note in the conversation.
+  /// Without a [note], the note says how long the call lasted.
+  void _callOver(String? note, {bool unread = false, bool cut = false}) {
+    final c = call;
+    if (c == null) return;
+    call = null;
+    _callTimer?.cancel();
+    _callWatch?.cancel();
+    unawaited(_callUp?.close().then((_) {}, onError: (Object _) {}));
+    unawaited(_callDown?.close().then((_) {}, onError: (Object _) {}));
+    _callUp = null;
+    _callDown = null;
+    final answered = c.answered;
+    if (answered != null) {
+      // Counts and loudness only: what shows that sound went both ways
+      unawaited(
+        callStats().then((s) {
+          _log(
+            'call sound: ${s['sent']} frames sent, ${s['received']} '
+            'received, ${s['played']} played; loudness ${s['mic']} in, '
+            '${s['heard']} out${s['problem'] == null ? '' : '; ${s['problem']}'}',
+          );
+          _callSound('callStop');
+        }),
+      );
+    } else {
+      _callSound('callStop');
+    }
+    final length = answered == null
+        ? null
+        : callLength(DateTime.now().difference(answered));
+    _log('${c.conv.name}: call over${length == null ? '' : ' after $length'}');
+    _callNote(
+      c.conv,
+      note ??
+          (length == null
+              ? 'Call ended'
+              : cut
+              ? 'Call · $length · cut off'
+              : 'Call · $length'),
+      unread: unread,
+    );
+    if (!inForeground && !backgroundReceive) {
+      // The connection was only kept for the call
+      _serial('disconnect', _suspend);
+    }
+  }
+
   // ------------------------------------------------------------------ groups
   void _event(Conversation c, String text) {
     c.messages.add(
@@ -3962,6 +4410,7 @@ class ChatEngine extends ChangeNotifier {
     int? del,
     Map<String, dynamic>? profile,
     Map<String, dynamic>? relay,
+    bool hidden = false,
   }) async {
     if (!c.open ||
         !c.peerJoined ||
@@ -3976,6 +4425,7 @@ class ChatEngine extends ChangeNotifier {
     if (del == null &&
         profile == null &&
         relay == null &&
+        !hidden &&
         (ctl == null || shown != null)) {
       entry = ChatMessage(
         mine: true,

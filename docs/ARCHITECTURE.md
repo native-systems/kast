@@ -133,7 +133,28 @@ only people who know that key can create channels; without it anyone who
 reaches the relay can. The relay speaks plain HTTP: put it behind a reverse
 proxy for HTTPS, without which a network observer can read the channel secret.
 
-Voice calls through the relay are not built.
+### Voice calls
+
+A call between two contacts who share a relay is set up with messages in the
+conversation whose text starts with `kast-call:` followed by JSON; the apps
+act on them and do not show them.
+
+| `t` | Sent by | Meaning |
+| --- | --- | --- |
+| `ring` | caller | a call starts; carries `id` (32 hex digits) and `k`, a 32-byte key in base64 |
+| `accept` | callee | answered: both sides connect to the relay |
+| `decline`, `busy` | callee | not taken |
+| `end` | either | hung up, or given up before an answer |
+
+The sound goes through the relay as WebSocket binary frames. Each side opens
+`/c/<channel>/call/<id>/<side>/down` to listen and `.../up` to send; the
+relay passes what arrives on one side's `up` to the other side's `down`,
+keeps nothing, and drops frames when a listener falls 50 behind. A frame is
+the frame's number (8 bytes, big-endian, starting at 1) followed by 20 ms of
+Opus sealed with XChaCha20-Poly1305 under `k`, with a nonce made of the
+sender's side and that number. The Android app encodes and plays the sound
+in Kotlin (`CallAudio.kt`); the Dart side seals, opens and carries the
+frames. The Linux client answers a `ring` with `decline`.
 
 In the app, a relay is proposed, answered and stopped from the contact's
 details → **Private relay**. A picture is scaled to at most 1600 pixels a side

@@ -9,6 +9,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:veilid/veilid.dart' show KeyPair;
 
+import 'call.dart';
 import 'chat_engine.dart';
 import 'extra_pages.dart';
 import 'relay_page.dart';
@@ -50,16 +51,38 @@ class KastApp extends StatefulWidget {
 class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
   ChatEngine get engine => widget.engine;
 
+  final _navigator = GlobalKey<NavigatorState>();
+  bool _callShown = false;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    engine.addListener(_showCall);
   }
 
   @override
   void dispose() {
+    engine.removeListener(_showCall);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  /// A call takes the whole screen, whatever page was open
+  void _showCall() {
+    final navigator = _navigator.currentState;
+    if (engine.call == null || _callShown || navigator == null) {
+      return;
+    }
+    _callShown = true;
+    navigator
+        .push(
+          MaterialPageRoute<void>(
+            fullscreenDialog: true,
+            builder: (_) => CallPage(engine: engine),
+          ),
+        )
+        .whenComplete(() => _callShown = false);
   }
 
   @override
@@ -108,6 +131,7 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'Kast',
+    navigatorKey: _navigator,
     debugShowCheckedModeBanner: false,
     theme: _theme(Brightness.light),
     darkTheme: _theme(Brightness.dark),
@@ -2341,6 +2365,14 @@ class _ChatPageState extends State<ChatPage> {
   ChatEngine get engine => widget.engine;
   Conversation get conv => widget.conversation;
 
+  Future<void> _call() async {
+    final problem = await engine.startCall(conv);
+    if (problem != null && mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(problem)));
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -2717,6 +2749,12 @@ class _ChatPageState extends State<ChatPage> {
                     builder: (_) => ExtraPage(engine: engine, conv: conv),
                   ),
                 ),
+              ),
+            if (conv.relayOn && !conv.isGroup)
+              IconButton(
+                tooltip: 'Call',
+                icon: const Icon(Icons.call_outlined),
+                onPressed: _call,
               ),
             IconButton(
               tooltip: conv.isGroup ? 'Group details' : 'Contact details',
@@ -4379,4 +4417,227 @@ class _ProfilePageState extends State<ProfilePage> {
       );
     },
   );
+}
+
+// --------------------------------------------------------------------- calls
+
+/// The screen of a call: ringing either way, connecting, or in progress.
+/// It closes by itself when the call is over.
+class CallPage extends StatefulWidget {
+  const CallPage({required this.engine, super.key});
+
+  final ChatEngine engine;
+
+  @override
+  State<CallPage> createState() => _CallPageState();
+}
+
+class _CallPageState extends State<CallPage> {
+  ChatEngine get engine => widget.engine;
+  late final Conversation _conv = engine.call!.conv;
+  String? _problem;
+  bool _closed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    engine.addListener(_changed);
+  }
+
+  @override
+  void dispose() {
+    engine.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    if (!mounted) return;
+    if (engine.call == null) {
+      // Once: the engine reports again after the call, and a second pop
+      // would close the page underneath
+      if (!_closed) {
+        _closed = true;
+        Navigator.of(context).pop();
+      }
+    } else {
+      setState(() {});
+    }
+  }
+
+  Future<void> _answer() async {
+    final problem = await engine.answerCall();
+    if (problem != null && mounted) {
+      setState(() => _problem = problem);
+    }
+  }
+
+  String _status(Call call) => switch (call.phase) {
+    CallPhase.outgoing => 'Ringing…',
+    CallPhase.incoming => 'Incoming call',
+    CallPhase.connecting => 'Connecting…',
+    CallPhase.active =>
+      call.weak
+          ? 'Reconnecting…'
+          : callClock(DateTime.now().difference(call.answered!)),
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final call = engine.call;
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final incoming = call?.phase == CallPhase.incoming;
+    final active = call?.phase == CallPhase.active;
+    final muted = call?.muted ?? false;
+    return PopScope(
+      // The call ends with its buttons, not with the back gesture
+      canPop: call == null,
+      child: Scaffold(
+        body: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 48, 24, 40),
+            child: Column(
+              children: [
+                _Avatar(_conv, radius: 64),
+                const SizedBox(height: 24),
+                Text(
+                  _conv.name,
+                  style: text.headlineMedium,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  call == null ? 'Call ended' : _status(call),
+                  style: text.titleMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                const SizedBox(height: 20),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.lock_outline, size: 16, color: scheme.outline),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        'Encrypted end to end · through ${_conv.relayHost}',
+                        style: text.bodySmall?.copyWith(color: scheme.outline),
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  ],
+                ),
+                if (_problem != null) ...[
+                  const SizedBox(height: 16),
+                  Text(
+                    _problem!,
+                    style: text.bodyMedium?.copyWith(color: scheme.error),
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+                const Spacer(),
+                if (incoming)
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [
+                      _CallButton(
+                        label: 'Decline',
+                        icon: Icons.call_end,
+                        background: scheme.error,
+                        foreground: scheme.onError,
+                        onPressed: engine.declineCall,
+                      ),
+                      _CallButton(
+                        label: 'Answer',
+                        icon: Icons.call,
+                        background: _green,
+                        foreground: Colors.white,
+                        onPressed: _answer,
+                      ),
+                    ],
+                  )
+                else
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [
+                      _CallButton(
+                        label: muted ? 'Unmute' : 'Mute',
+                        icon: muted ? Icons.mic_off : Icons.mic,
+                        selected: muted,
+                        onPressed: active
+                            ? () => engine.setCallMuted(!muted)
+                            : null,
+                      ),
+                      _CallButton(
+                        label: 'Hang up',
+                        icon: Icons.call_end,
+                        background: scheme.error,
+                        foreground: scheme.onError,
+                        onPressed: engine.hangUp,
+                      ),
+                      _CallButton(
+                        label: 'Speaker',
+                        icon: Icons.volume_up,
+                        selected: call?.speaker ?? false,
+                        onPressed: active
+                            ? () => engine.setCallSpeaker(!call!.speaker)
+                            : null,
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CallButton extends StatelessWidget {
+  const _CallButton({
+    required this.label,
+    required this.icon,
+    required this.onPressed,
+    this.background,
+    this.foreground,
+    this.selected = false,
+  });
+
+  final String label;
+  final IconData icon;
+  final VoidCallback? onPressed;
+  final Color? background;
+  final Color? foreground;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final back =
+        background ??
+        (selected ? scheme.primary : scheme.surfaceContainerHighest);
+    final front =
+        foreground ?? (selected ? scheme.onPrimary : scheme.onSurface);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton.filled(
+          tooltip: label,
+          onPressed: onPressed,
+          icon: Icon(icon, size: 30),
+          style: IconButton.styleFrom(
+            backgroundColor: back,
+            foregroundColor: front,
+            fixedSize: const Size(68, 68),
+          ),
+        ),
+        const SizedBox(height: 8),
+        ExcludeSemantics(
+          child: Text(label, style: Theme.of(context).textTheme.labelMedium),
+        ),
+      ],
+    );
+  }
 }

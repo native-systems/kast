@@ -51,6 +51,10 @@ class MainActivity : FlutterActivity() {
 
         // The Dart call waiting for the user to choose a file
         private var pendingPick: MethodChannel.Result? = null
+
+        // The Dart call waiting for the user to allow the microphone
+        private const val ASK_MICROPHONE = 2
+        private var pendingMicrophone: MethodChannel.Result? = null
         private var pickMax = 0L
 
         // Whether screenshots and the preview in recent apps are blocked;
@@ -343,6 +347,61 @@ class MainActivity : FlutterActivity() {
                             manager.cancel(call.argument<Int>("id") ?: 0)
                             result.success(null)
                         }
+                        // Voice calls: the microphone, the sound and the ring
+                        "microphone" -> {
+                            val activity = current.get()
+                            val granted = app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                                PackageManager.PERMISSION_GRANTED
+                            if (granted || activity == null || pendingMicrophone != null) {
+                                result.success(granted)
+                            } else {
+                                pendingMicrophone = result
+                                activity.requestPermissions(
+                                    arrayOf(Manifest.permission.RECORD_AUDIO), ASK_MICROPHONE,
+                                )
+                            }
+                        }
+                        "callStart" -> {
+                            val problem = CallAudio.start(app, channel)
+                            if (problem == null) {
+                                try {
+                                    app.startForegroundService(
+                                        Intent(app, CallService::class.java)
+                                            .putExtra(CallService.NAME, call.argument<String>("name"))
+                                    )
+                                } catch (e: Exception) {
+                                    // The call goes on while the app is on the screen
+                                }
+                            }
+                            result.success(problem)
+                        }
+                        "callStop" -> {
+                            CallAudio.silence()
+                            CallAudio.stop(app)
+                            app.stopService(Intent(app, CallService::class.java))
+                            result.success(null)
+                        }
+                        "callFrame" -> {
+                            CallAudio.frame(call.arguments as ByteArray)
+                            result.success(null)
+                        }
+                        "callMute" -> {
+                            CallAudio.mute(call.arguments as Boolean)
+                            result.success(null)
+                        }
+                        "callSpeaker" -> {
+                            CallAudio.speaker(app, call.arguments as Boolean)
+                            result.success(null)
+                        }
+                        "callStats" -> result.success(CallAudio.stats())
+                        "callRing" -> {
+                            CallAudio.ring(app, call.arguments as Boolean)
+                            result.success(null)
+                        }
+                        "callSilence" -> {
+                            CallAudio.silence()
+                            result.success(null)
+                        }
                         else -> result.notImplemented()
                     }
                 }
@@ -358,6 +417,20 @@ class MainActivity : FlutterActivity() {
     }
 
     @Deprecated("Deprecated in Java")
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == ASK_MICROPHONE) {
+            pendingMicrophone?.success(
+                grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+            )
+            pendingMicrophone = null
+        }
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode != PICK_FILE) {
             super.onActivityResult(requestCode, resultCode, data)

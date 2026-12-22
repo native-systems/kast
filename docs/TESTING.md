@@ -115,3 +115,26 @@ x86_64) on the same network as each other but reaching Veilid separately.
 This run found that a message read after its recipient had been away kept a
 single tick; that is fixed. Not investigated: the phone still showed the
 emulator as online 25 s after its app was force-stopped.
+
+### Voice calls
+
+Single runs between the same phone and emulator, with the relay on a
+development machine that both reached through a forwarded port, so over
+plain HTTP and with more delay than a real relay would add. Nobody listened:
+the checks are the apps' own counts of frames and loudness.
+
+| Scenario | Result |
+|---|---|
+| Relay alone, two simulated sides | Wrong secret refused (403); 200 frames arrived in order on the other side only |
+| Emulator calls the phone, answered | Rang within about 6 s; both showed a running clock for a minute; mute and speaker switched; the call went on under a foreground service of type microphone; hanging up ended it on both and released the audio mode |
+| Phone calls the emulator, answered, 27 s | Each side sent about 1,350 frames and received and played 97% or more of the other's; the loudness measured at one microphone matched what the other side played |
+| Declined | "You declined a call" on one side, "… declined the call" on the other |
+| Given up before the answer | "Call cancelled" on the caller, "Missed call" on the other |
+| Relay unreachable after the answer | Both sides showed "Call failed: the relay could not be reached" once the attempts ran out |
+| Phone calls the Linux client | Declined at once, and the phone said so |
+
+Both rooms were silent, so these runs show that sound is captured, encoded,
+encrypted, carried, decoded and played, not what a voice sounds like. Not
+tested: speech quality and echo, a headset or Bluetooth, a call left to ring
+out, a call arriving while the app is in the background or during another
+call, a relay behind HTTPS, a poor network, and calls longer than a minute.

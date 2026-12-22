@@ -67,6 +67,11 @@ fn max_value(slots: u16) -> usize {
 fn max_value_single(slots: u16) -> usize {
     (1_048_576 / slots as usize).min(32_768) - VALUE_OVERHEAD
 }
+/// Start of the text of a message that announces, answers or ends a voice call.
+const CALL_PREFIX: &str = "kast-call:";
+/// How long a call rings before it counts as missed.
+const CALL_RINGS_MS: u64 = 45_000;
+
 /// Extra records kept per outbox before the oldest unread one is given up.
 const MAX_PAGES: usize = 8;
 /// Subkeys in a group member's head record.
@@ -1822,6 +1827,8 @@ struct Chat {
     ack_sent: u64,
     /// Group invitations and replies received but not handled yet
     pending_ctl: Vec<GroupCtl>,
+    /// Calls that rang here and are still to be declined
+    pending_calls: Vec<String>,
     /// Our profile, waiting to go out with the next message
     pending_profile: Option<ProfileCard>,
     /// A word about the private relay, waiting to go out likewise
@@ -1852,6 +1859,7 @@ impl Chat {
             peer_route: None,
             ack_sent,
             pending_ctl: Vec::new(),
+            pending_calls: Vec::new(),
             pending_profile: None,
             pending_relay: None,
         })
@@ -1888,6 +1896,14 @@ impl Chat {
     }
 
     async fn process_ctl(&mut self) -> AnyResult<()> {
+        // This client has no microphone side: a call is declined, so that the
+        // caller's phone stops ringing at once
+        for id in std::mem::take(&mut self.pending_calls) {
+            let answer = serde_json::json!({ "t": "decline", "id": id });
+            if let Err(e) = self.send(&format!("{CALL_PREFIX}{answer}")).await {
+                status(format!("call not declined: {e}"));
+            }
+        }
         for ctl in std::mem::take(&mut self.pending_ctl) {
             let done = match ctl.t.as_str() {
                 "invite" => self.join_group(ctl).await,
@@ -2168,7 +2184,21 @@ impl Chat {
                     }
                     (None, None) => (msg.clone(), String::new()),
                 };
-                if !silent(&msg, "the contact") {
+                if let Some(call) = msg.text.strip_prefix(CALL_PREFIX) {
+                    // Calls are made with messages; they are not text to show
+                    let call: serde_json::Value = serde_json::from_str(call).unwrap_or_default();
+                    match (call["t"].as_str(), call["id"].as_str()) {
+                        (Some("ring"), Some(id)) if lag < CALL_RINGS_MS => {
+                            status(format!(
+                                "{} is calling; this client cannot take calls, declining",
+                                self.name
+                            ));
+                            self.pending_calls.push(id.to_owned());
+                        }
+                        (Some("ring"), _) => status(format!("missed a call from {}", self.name)),
+                        _ => {}
+                    }
+                } else if !silent(&msg, "the contact") {
                     let text = shown(&self.node, &msg, self.contact.relay.as_ref());
                     println!(
                         "< {mark}{text}    [#{} via {}, {} ms after sending]",

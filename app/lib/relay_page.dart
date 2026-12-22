@@ -97,11 +97,13 @@ class _RelayPageState extends State<RelayPage> {
               'Pictures and files are large for the Veilid network. A private '
               'relay is a small server that you or ${conv.name} run, or that '
               'one of you trusts. It holds what you send each other until it '
-              'is fetched, which is much faster.\n\n'
+              'is fetched, which is much faster. It also carries voice calls '
+              'between the two of you.\n\n'
               'Everything is encrypted on the phone first and the key travels '
-              'in the conversation, so the relay cannot see what it holds. It '
-              'does see the network addresses of both phones, the sizes and '
-              'the times. Only the two of you can use your channel on it.\n\n'
+              'in the conversation, so the relay cannot see what it holds or '
+              'hear a call. It does see the network addresses of both phones, '
+              'the sizes and the times, and when you are in a call. Only the '
+              'two of you can use your channel on it.\n\n'
               'Messages themselves never go through the relay.',
               style: faint,
             ),
@@ -120,9 +122,10 @@ class _RelayPageState extends State<RelayPage> {
                 icon: Icons.check_circle_outline,
                 title: 'In use: ${conv.relayHost}',
                 body:
-                    'Pictures and files in this conversation go through '
-                    '${conv.relayUrl}. If it cannot be reached, they go over '
-                    'Veilid instead.',
+                    'Pictures, files and calls in this conversation go '
+                    'through ${conv.relayUrl}. If it cannot be reached, '
+                    'pictures and files go over Veilid instead, and calls '
+                    'are not possible.',
                 actions: [
                   OutlinedButton(
                     onPressed: _stop,
@@ -148,7 +151,7 @@ class _RelayPageState extends State<RelayPage> {
                 title: '${conv.name} proposes a relay',
                 body:
                     '${conv.relayUrl}\n\nIf you accept, this phone will '
-                    'contact that server to send and fetch pictures and files '
+                    'contact that server for pictures, files and calls '
                     'in this conversation, which shows it your network '
                     'address. Accept only if you trust ${conv.name} with '
                     'that.',

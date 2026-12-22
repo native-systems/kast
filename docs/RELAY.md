@@ -13,7 +13,8 @@ keeps blobs as files in one directory.
 It cannot read what it holds: every blob is encrypted on the sender's device
 with a key that travels only inside the conversation. It does see the
 network addresses of the people using it, the size of each blob and the
-times. It knows that two addresses share a channel. It writes none of this
+times. It knows that two addresses share a channel, and when and for how long they
+are in a [call](#voice-calls). It writes none of this
 to its log, but whoever runs the machine could record it. Run a relay for
 people who are comfortable with you seeing that much, and use one run by
 someone you would trust with it.
@@ -95,6 +96,7 @@ either side deletes the channel and everything in it.
 | `--quota-mb` | 4096 | Storage in all |
 | `--max-channels` | 1000 | Channels in all |
 | `--threads` | 8 | Requests served at once |
+| `--max-calls` | 16 | Voice calls at once; 0 turns calls off |
 
 When a limit is reached the relay answers `507` and the app sends that
 picture over Veilid instead.
@@ -107,4 +109,43 @@ person has to send again. There is no reason to back it up.
 
 ## Voice calls
 
-Not available. A relay does not carry calls.
+Two contacts who share a relay can call each other from the Android app: a
+phone button appears at the top of their conversation. Calls are between two
+people, sound only.
+
+The call is announced, answered and ended with ordinary Kast messages, which
+travel over Veilid like any other. Only the sound goes through the relay.
+Each phone opens two WebSocket connections on the pair's channel, one to send
+and one to listen, and the relay passes the frames of one side to the other
+unchanged:
+
+```
+GET /c/<channel>/call/<call id>/<side>/up      frames from this side
+GET /c/<channel>/call/<call id>/<side>/down    frames for this side
+```
+
+Both need the channel's secret, like every other request.
+
+The sound is encrypted on the phone with a key made for that call, which the
+caller sends inside the conversation. The relay cannot listen. During a call
+it sees the two addresses, when the call starts and ends, and a steady stream
+of frames of one size in each direction: the frames have a constant size on
+purpose, because the size of variable ones gives away what is being said.
+
+A call uses about 5 kB per second in each direction, or 18 MB per hour each
+way. The relay keeps nothing of it. `--max-calls` (default 16) limits how
+many run at once; `--max-calls 0` turns calls off, and the app then says so.
+
+Calls need the WebSocket upgrade to reach the relay. Caddy passes it without
+further settings. With nginx, add to the `location` that forwards to the
+relay:
+
+```
+proxy_http_version 1.1;
+proxy_set_header Upgrade $http_upgrade;
+proxy_set_header Connection "upgrade";
+proxy_read_timeout 1h;
+```
+
+The Linux client does not make calls. It declines one that comes in, so that
+the caller is not left ringing.

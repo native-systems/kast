@@ -220,6 +220,46 @@ reduces it to a plain file name inside its media directory. A file is not
 opened or scanned by Kast. Treat a received file as you would an email
 attachment.
 
+## Voice calls
+
+A call is possible only between two contacts who share a private relay, and
+only from the Android app.
+
+**Signalling.** Ringing, answering, declining and hanging up are messages in
+the conversation, with a text that the apps recognise and do not show. They
+are protected exactly like other messages, the extra layer included when it
+is on; with the layer on, a call message that arrives outside it is ignored.
+The first message carries a random 32-byte key and a random 128-bit call
+identifier. A ring older than 45 seconds is shown as a missed call.
+
+**Sound.** The microphone is encoded with Opus (16 kHz, mono, 20 ms frames,
+24 kbit/s at a constant bit rate) by Android's own codec. Each frame is
+sealed with XChaCha20-Poly1305 under the call's key. The nonce is one byte
+that says which side sent it followed by the frame's number, so the two
+directions never share a nonce. A frame is sent as its 8-byte number and the
+sealed sound. The receiver plays a frame only if it opens and its number is
+above that of the last one played, so a frame cannot be replayed, reordered
+or moved to the other direction. The key is forgotten when the call ends.
+
+**What the relay learns.** Both addresses, that the two are in a call, when
+and for how long, and the number of frames. Not the sound. Frames are of
+constant size so that their length says nothing about the speech, which
+variable-rate voice coding is known to leak; whether one side is muted is
+hidden for the same reason, since a muted phone sends encoded silence at the
+same size. The relay can drop or delay frames, or end the call.
+
+**Limits.**
+
+- The call's key is only as secret as the conversation it was sent in, which
+  has no forward secrecy: someone who later obtains a device's keys, and who
+  recorded both the conversation's messages and the call's frames, can
+  decrypt the call. The post-quantum layer covers the key when it is on.
+- Nothing authenticates the caller beyond the conversation itself. That is
+  the same guarantee as for a message.
+- The phone does not ring unless Kast is connected when the call is made.
+- Android's echo canceller and noise filter process the sound on the device
+  before it is encoded.
+
 ## Your profile
 
 A name and a picture set in the app are sent to each contact as a message in
@@ -355,7 +395,9 @@ Kast hides content, not all traffic patterns.
   observe much of the network. Your internet provider can see that you use
   Veilid.
 - **A private relay**, if you agreed on one, sees addresses and timings as described
-  under [Pictures](#pictures).
+  under [Pictures](#pictures), and when you are in a [call](#voice-calls).
+- **Whoever watches the network** between a phone and the relay sees the
+  steady stream of a call, and so that a call is taking place.
 - **The QR scanner** in the app is Google's ML Kit, which reports usage
   statistics to Google. It does not send the scanned content, but it does
   reveal that the scanner was used.
@@ -393,12 +435,15 @@ roughly in order of weight.
 10. **The private relay speaks plain HTTP** unless it is put behind a proxy
     that adds HTTPS, and the app does not refuse an `http://` address.
 11. **The Android app depends on Google's ML Kit** for scanning QR codes.
-12. **Only Android and Linux** exist. Nothing here has been built for iOS.
+12. **Voice calls have been tried only briefly**, in silence and over a test
+    relay: see [docs/TESTING.md](docs/TESTING.md#voice-calls).
+13. **Only Android and Linux** exist. Nothing here has been built for iOS.
 
 ## What has been tested
 
 The repository's tests cover the pieces that can be checked without a
-network: sequence tracking, paging, value size limits, the binding of the
+network: sequence tracking, paging, value size limits, call messages, frame
+numbering and nonces, the binding of the
 second layer to its message, ML-KEM round trips, the agreement of both
 clients on an ML-KEM key's fingerprint, and OpenPGP sealing, signing and
 rejection of a wrong signer or recipient (`cargo test`, and `flutter test` in

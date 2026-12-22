@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+- Voice calls between two contacts who share a private relay. The sound is
+  encrypted end to end with a key made for each call; the relay forwards it
+  and cannot listen. Relays gain `--max-calls`.
 - Choose the picture shown for a contact or a group. It stays on your phone
   and is shown instead of the one they sent.
+- Two ticks now also appear for a message the other person read after being
+  away.
 
 ## 1.0.0
 

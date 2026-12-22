@@ -35,6 +35,8 @@ credited in [docs/screenshots/CREDITS.md](docs/screenshots/CREDITS.md).
 - **Faster media between people who want it.** Two contacts can agree on a
   small relay server that one of them runs. It holds their encrypted pictures
   and files, never their messages, and cannot read what it holds.
+- **Voice calls** between two contacts who share such a relay, encrypted end
+  to end with a key made for each call.
 
 <p>
   <img src="docs/screenshots/04-contact-details.png" width="24%" alt="Contact details with the safety code">
@@ -144,7 +146,8 @@ client in `src/` (Rust) and the relay in `relay/` (Rust).
   before sending has not been checked.
 - **A private relay sees who uses it**: network addresses, sizes and times,
   though not content. See [docs/RELAY.md](docs/RELAY.md).
-- **No voice or video calls.**
+- **Voice calls need a private relay**, and ring only while the other phone
+  is connected. No video and no group calls.
 - **Extra encryption is per contact and not for groups.** With post-quantum
   keys a message holds about 900 characters.
 - **Deleting for everyone is a request.** The other person's app honours it;

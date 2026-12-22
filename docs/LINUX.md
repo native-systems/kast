@@ -24,6 +24,9 @@ Build it with `cargo build`, then:
 
 Received pictures are saved under `.kast/<profile>/media/`.
 
+The Linux client does not make voice calls. While `chat` is running it
+declines a call that comes in and says so.
+
 A profile handles one conversation at a time, so a group invitation is taken up
 when the invited profile next runs `chat` with the inviter, and the creator
 learns of it when it next runs `chat` with that contact.
