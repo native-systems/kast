@@ -16,13 +16,23 @@
 //! peer's identity is pinned the first time it is seen; comparing the safety code
 //! out of band detects an attacker who used an intercepted invite first.
 //!
+//! When a side's ring is full and the reader has not confirmed the messages in
+//! it, the writer continues in an extra record of its own instead of overwriting
+//! them. Each header says which page of messages the ring holds, lists the extra
+//! records, and confirms how far its writer has read the other side.
+//!
+//! A group has no shared record. Every member owns a head record laid out like
+//! one side of a conversation, and reads the heads of the others. The creator's
+//! header carries the member list. Invitations and replies travel as control
+//! messages over the existing one-to-one conversations.
+//!
 //! Two delivery paths run side by side:
 //!   route  an app_call over the peer's private route; instant, needs both online
 //!   dht    the message is written to the record; the peer reads it when next online
 
 use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -53,6 +63,14 @@ fn legacy_slots() -> u16 {
 fn max_value(slots: u16) -> usize {
     (1_048_576 / (2 * slots as usize)).min(32_768) - VALUE_OVERHEAD
 }
+/// Largest value Veilid accepts in a single-writer record with this many subkeys.
+fn max_value_single(slots: u16) -> usize {
+    (1_048_576 / slots as usize).min(32_768) - VALUE_OVERHEAD
+}
+/// Extra records kept per outbox before the oldest unread one is given up.
+const MAX_PAGES: usize = 8;
+/// Subkeys in a group member's head record.
+const GROUP_SLOTS: u16 = 128;
 const POLL_INTERVAL: Duration = Duration::from_secs(20);
 /// How many missed messages to fetch from the DHT at the same time.
 const FETCH_BATCH: usize = 16;
@@ -91,12 +109,73 @@ enum Command {
     Chat { name: String },
     /// Send one message and exit once it is stored in the DHT
     Send { name: String, text: String },
+    /// Create a group and invite contacts to it
+    GroupCreate {
+        /// Name of the group
+        name: String,
+        /// Contacts to invite; each must have accepted their invite already
+        contacts: Vec<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize, Default)]
 struct Profile {
     #[serde(default)]
-    contacts: std::collections::BTreeMap<String, Contact>,
+    contacts: BTreeMap<String, Contact>,
+    #[serde(default)]
+    groups: BTreeMap<String, Group>,
+}
+
+/// An extra record holding one page of an outbox.
+#[derive(Serialize, Deserialize, Clone)]
+struct PageRec {
+    key: String,
+    owner: String,
+}
+
+/// Where an outbox keeps its pages: one in the main record's ring, and the
+/// ones readers have not caught up on in extra records.
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct Spill {
+    /// Page held by the ring; unset in profiles from before paging
+    #[serde(default)]
+    main: Option<u64>,
+    #[serde(default)]
+    pages: BTreeMap<u64, PageRec>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct Member {
+    name: String,
+    /// What we have received from this member
+    #[serde(default)]
+    seen: Seen,
+    /// How far this member has confirmed reading our messages
+    #[serde(default)]
+    acked: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Group {
+    /// Random id shared by all members
+    gid: String,
+    /// The group's name as its creator set it
+    title: String,
+    /// Our head record and its owner keypair
+    head: String,
+    head_owner: String,
+    slots: u16,
+    next_seq: u64,
+    #[serde(default)]
+    spill: Spill,
+    /// The creator's head record; equal to `head` if we created the group
+    admin: String,
+    /// The other members, by head record
+    #[serde(default)]
+    members: BTreeMap<String, Member>,
+    /// Creator only: contacts invited but not joined yet, by conversation id
+    #[serde(default)]
+    invited: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -122,6 +201,11 @@ struct Contact {
     /// Subkeys per side of the record
     #[serde(default = "legacy_slots")]
     slots: u16,
+    #[serde(default)]
+    spill: Spill,
+    /// Which of our messages the contact has confirmed receiving
+    #[serde(default)]
+    acked: Seen,
 }
 
 /// What an invite code decodes to.
@@ -155,17 +239,73 @@ impl Seen {
             self.floor += 1;
         }
     }
+    /// Everything up to `floor` is received.
+    fn raise(&mut self, floor: u64) {
+        if floor > self.floor {
+            self.floor = floor;
+            self.extra.retain(|s| *s > floor);
+            while self.extra.remove(&(self.floor + 1)) {
+                self.floor += 1;
+            }
+        }
+    }
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Default)]
 struct Header {
     v: u8,
     /// Sequence number the next message will get; messages 1..next exist
     next: u64,
     /// Base64 private route blob, present while the owner is online
+    #[serde(default)]
     route: Option<String>,
-    /// The writer's identity public key
+    /// The writer's identity public key; empty in group heads
+    #[serde(default)]
     id: String,
+    /// The writer has received everything up to here from the other side
+    #[serde(default)]
+    ack: u64,
+    /// Page held by the ring; unset by versions that only had the ring
+    #[serde(default)]
+    main: Option<u64>,
+    /// Pages held in extra records, by page number
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pages: BTreeMap<u64, String>,
+    /// Groups: how far the writer has read each other member, by head record
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    acks: BTreeMap<String, u64>,
+    /// Groups, creator only: the other members
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    members: Vec<MemberEntry>,
+    /// Groups: the group's name
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+struct MemberEntry {
+    /// Head record
+    h: String,
+    /// Name, as the creator knows this member
+    n: String,
+}
+
+/// A group invitation or the reply to one, carried in a one-to-one message.
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+struct GroupCtl {
+    /// "invite" or "join"
+    t: String,
+    gid: String,
+    #[serde(default)]
+    name: String,
+    /// invite: the creator's head record
+    #[serde(default)]
+    admin: String,
+    /// join: the new member's head record
+    #[serde(default)]
+    head: String,
+    #[serde(default)]
+    slots: u16,
 }
 
 /// A signed and encrypted message, as stored in the DHT.
@@ -255,6 +395,56 @@ struct Message {
     /// Sender's clock, milliseconds since the Unix epoch
     ts: u64,
     text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    g: Option<GroupCtl>,
+}
+
+/// Whether two record key strings name the same record, whether or not each
+/// carries the record's encryption key as its last part.
+fn same_record(a: &str, b: &str) -> bool {
+    let base = |s: &str| s.split(':').take(2).collect::<Vec<_>>().join(":");
+    base(a) == base(b)
+}
+
+/// Messages per page: a record's subkeys minus the header.
+fn per_page(slots: u16) -> u64 {
+    slots as u64 - 1
+}
+
+fn page_of(seq: u64, slots: u16) -> u64 {
+    (seq - 1) / per_page(slots)
+}
+
+/// Subkey of a message within its page, counted from the page's first subkey.
+fn page_slot(seq: u64, slots: u16) -> ValueSubkey {
+    (1 + (seq - 1) % per_page(slots)) as ValueSubkey
+}
+
+/// Where a reader finds a message.
+enum Source {
+    Main,
+    Extra(String),
+    /// Overwritten or given up by the writer
+    Lost,
+}
+
+fn source(header: &Header, seq: u64, slots: u16) -> Source {
+    let page = page_of(seq, slots);
+    if let Some(key) = header.pages.get(&page) {
+        return Source::Extra(key.clone());
+    }
+    match header.main {
+        Some(main) if main == page => Source::Main,
+        Some(_) => Source::Lost,
+        // A plain ring: the last page's worth is still there
+        None if seq + per_page(slots) >= header.next => Source::Main,
+        None => Source::Lost,
+    }
+}
+
+enum Fetched {
+    Lost,
+    Value(Option<ValueData>),
 }
 
 fn header_slot(side: u8, slots: u16) -> ValueSubkey {
@@ -262,7 +452,7 @@ fn header_slot(side: u8, slots: u16) -> ValueSubkey {
 }
 
 fn slot(side: u8, seq: u64, slots: u16) -> ValueSubkey {
-    header_slot(side, slots) + (1 + (seq - 1) % (slots as u64 - 1)) as ValueSubkey
+    header_slot(side, slots) + page_slot(seq, slots)
 }
 
 fn now_ms() -> u64 {
@@ -316,6 +506,8 @@ struct Node {
     updates: mpsc::UnboundedReceiver<VeilidUpdate>,
     profile_path: PathBuf,
     profile: Profile,
+    /// Records opened besides the conversation's own
+    opened: std::sync::Mutex<HashSet<String>>,
 }
 
 impl Node {
@@ -370,7 +562,7 @@ impl Node {
         ));
 
         let rc = api.routing_context()?;
-        Ok(Self { api, rc, updates, profile_path, profile })
+        Ok(Self { api, rc, updates, profile_path, profile, opened: Default::default() })
     }
 
     fn save(&self) -> AnyResult<()> {
@@ -388,10 +580,14 @@ impl Node {
     ) -> AnyResult<()> {
         let (side, slots) = (contact.side, contact.slots);
         let mut header = Header {
-            v: 2,
+            v: 3,
             next: contact.next_seq,
             route: route.map(|b| data_encoding::BASE64.encode(b)),
             id: KeyPair::from_str(&contact.identity)?.key().to_string(),
+            ack: contact.seen.floor,
+            main: contact.spill.main,
+            pages: contact.spill.pages.iter().map(|(p, r)| (*p, r.key.clone())).collect(),
+            ..Default::default()
         };
         let mut bytes = serde_json::to_vec(&header)?;
         if bytes.len() > max_value(slots) {
@@ -405,6 +601,202 @@ impl Node {
         })
         .await?;
         Ok(())
+    }
+
+    /// Open a record unless it already is. Returns whether it was opened now.
+    async fn ensure_open(&self, key: &str, writer: Option<KeyPair>) -> AnyResult<bool> {
+        if self.opened.lock().unwrap().contains(key) {
+            return Ok(false);
+        }
+        let record = RecordKey::from_str(key)?;
+        let _ = retry("open record", || async {
+            self.rc.open_dht_record(record.clone(), writer.clone(), None).await
+        })
+        .await?;
+        self.opened.lock().unwrap().insert(key.to_owned());
+        Ok(true)
+    }
+
+    async fn close_opened(&self) {
+        let keys: Vec<String> = self.opened.lock().unwrap().drain().collect();
+        for key in keys {
+            if let Ok(record) = RecordKey::from_str(&key) {
+                let _ = self.rc.close_dht_record(record).await;
+            }
+        }
+    }
+
+    /// Forget an extra record nobody needs any more.
+    async fn drop_record(&self, key: &str) {
+        self.opened.lock().unwrap().remove(key);
+        if let Ok(record) = RecordKey::from_str(key) {
+            let _ = self.rc.close_dht_record(record.clone()).await;
+            let _ = self.rc.delete_dht_record(record).await;
+        }
+    }
+
+    /// Decide where message `seq` of an outbox goes, given that its readers have
+    /// confirmed everything up to `acked`. Returns the extra record to write to,
+    /// opened for writing, or None for the main record's ring.
+    async fn place(
+        &self,
+        spill: &mut Spill,
+        seq: u64,
+        slots: u16,
+        acked: u64,
+    ) -> AnyResult<Option<RecordKey>> {
+        let per = per_page(slots);
+        let page = page_of(seq, slots);
+        let done: Vec<u64> =
+            spill.pages.keys().copied().filter(|p| (p + 1) * per <= acked).collect();
+        for p in done {
+            if let Some(rec) = spill.pages.remove(&p) {
+                self.drop_record(&rec.key).await;
+            }
+        }
+        if spill.main.is_none() {
+            spill.main = Some(page);
+        }
+        if spill.main == Some(page) {
+            return Ok(None);
+        }
+        if let Some(rec) = spill.pages.get(&page) {
+            self.ensure_open(&rec.key, Some(KeyPair::from_str(&rec.owner)?)).await?;
+            return Ok(Some(RecordKey::from_str(&rec.key)?));
+        }
+        if acked >= page * per {
+            // Everything before this page has been read: reuse the ring
+            spill.main = Some(page);
+            return Ok(None);
+        }
+        while spill.pages.len() >= MAX_PAGES {
+            if let Some((p, rec)) = spill.pages.pop_first() {
+                status(format!("giving up unread page {p}: too many are waiting"));
+                self.drop_record(&rec.key).await;
+            }
+        }
+        let desc =
+            self.rc.create_dht_record(CRYPTO_KIND_VLD0, DHTSchema::dflt(slots)?, None).await?;
+        let owner = desc.owner_keypair().ok_or("new record has no owner keypair")?;
+        let key = desc.key().to_string();
+        self.opened.lock().unwrap().insert(key.clone());
+        spill.pages.insert(page, PageRec { key, owner: owner.to_string() });
+        status(format!("unread messages fill the ring; page {page} goes to an extra record"));
+        Ok(Some(desc.key()))
+    }
+
+    /// Fetch messages of an outbox whose main record is `main`, with its header
+    /// at subkey `base`. Results come back in the order asked.
+    async fn fetch(
+        &self,
+        main: &RecordKey,
+        base: ValueSubkey,
+        slots: u16,
+        header: &Header,
+        wanted: &[u64],
+    ) -> AnyResult<Vec<Fetched>> {
+        let mut jobs = Vec::new();
+        for &seq in wanted {
+            let (key, subkey) = match source(header, seq, slots) {
+                Source::Lost => {
+                    jobs.push(None);
+                    continue;
+                }
+                Source::Main => (main.clone(), base + page_slot(seq, slots)),
+                Source::Extra(key) => {
+                    self.ensure_open(&key, None).await?;
+                    (RecordKey::from_str(&key)?, page_slot(seq, slots))
+                }
+            };
+            let rc = self.rc.clone();
+            jobs.push(Some(tokio::spawn(async move {
+                retry("read message", || async {
+                    rc.get_dht_value(key.clone(), subkey, true).await
+                })
+                .await
+            })));
+        }
+        let mut out = Vec::new();
+        for job in jobs {
+            out.push(match job {
+                None => Fetched::Lost,
+                Some(job) => Fetched::Value(job.await??),
+            });
+        }
+        Ok(out)
+    }
+
+    async fn write_group_header(&self, key: &RecordKey, group: &Group) -> AnyResult<()> {
+        let header = Header {
+            v: 3,
+            next: group.next_seq,
+            main: group.spill.main,
+            pages: group.spill.pages.iter().map(|(p, r)| (*p, r.key.clone())).collect(),
+            acks: group.members.iter().map(|(h, m)| (h.clone(), m.seen.floor)).collect(),
+            members: if group.admin == group.head {
+                group
+                    .members
+                    .iter()
+                    .map(|(h, m)| MemberEntry { h: h.clone(), n: m.name.clone() })
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            name: Some(group.title.clone()),
+            ..Default::default()
+        };
+        let bytes = serde_json::to_vec(&header)?;
+        if bytes.len() > max_value_single(group.slots) {
+            return Err("the group has too many members for its header".into());
+        }
+        retry("publish group header", || async {
+            self.rc.set_dht_value(key.clone(), 0, bytes.clone(), None).await
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Create a head record for a group and publish its first header.
+    async fn new_head(&self, slots: u16) -> AnyResult<(String, String)> {
+        let desc =
+            self.rc.create_dht_record(CRYPTO_KIND_VLD0, DHTSchema::dflt(slots)?, None).await?;
+        let owner = desc.owner_keypair().ok_or("new record has no owner keypair")?;
+        self.opened.lock().unwrap().insert(desc.key().to_string());
+        Ok((desc.key().to_string(), owner.to_string()))
+    }
+
+    fn free_name(&self, wanted: &str) -> String {
+        let taken = |n: &str| {
+            self.profile.contacts.contains_key(n) || self.profile.groups.contains_key(n)
+        };
+        if !taken(wanted) {
+            return wanted.to_owned();
+        }
+        (2..).map(|i| format!("{wanted}-{i}")).find(|n| !taken(n)).unwrap()
+    }
+
+    async fn create_group(&mut self, name: &str) -> AnyResult<()> {
+        self.check_new_name(name)?;
+        let (head, head_owner) = self.new_head(GROUP_SLOTS).await?;
+        let gid = data_encoding::BASE64URL_NOPAD
+            .encode(&Crypto::generate_keypair(CRYPTO_KIND_VLD0)?.key().value()[..12]);
+        let group = Group {
+            gid,
+            title: name.to_owned(),
+            admin: head.clone(),
+            head: head.clone(),
+            head_owner,
+            slots: GROUP_SLOTS,
+            next_seq: 1,
+            spill: Spill::default(),
+            members: BTreeMap::new(),
+            invited: BTreeMap::new(),
+        };
+        let key = RecordKey::from_str(&head)?;
+        self.write_group_header(&key, &group).await?;
+        self.flush(&key, "group").await;
+        self.profile.groups.insert(name.to_owned(), group);
+        self.save()
     }
 
     /// Wait until queued writes to a record have reached the network.
@@ -423,8 +815,8 @@ impl Node {
     }
 
     fn check_new_name(&self, name: &str) -> AnyResult<()> {
-        if self.profile.contacts.contains_key(name) {
-            return Err(format!("you already have a contact named {name}").into());
+        if self.profile.contacts.contains_key(name) || self.profile.groups.contains_key(name) {
+            return Err(format!("you already have a contact or group named {name}").into());
         }
         Ok(())
     }
@@ -434,9 +826,15 @@ impl Node {
         self.check_new_name(name)?;
         let member = Crypto::generate_keypair(CRYPTO_KIND_VLD0)?;
         let member_id = self.api.generate_member_id(&member.key())?;
+        // Testing aid: a small ring fills, and spills into extra records, quickly
+        let slots: u16 = std::env::var("KAST_SIDE_SUBKEYS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|n| (2..=512).contains(n))
+            .unwrap_or(SIDE_SUBKEYS);
         let schema = DHTSchema::smpl(
-            SIDE_SUBKEYS,
-            vec![DHTSchemaSMPLMember { m_key: member_id.value(), m_cnt: SIDE_SUBKEYS }],
+            slots,
+            vec![DHTSchemaSMPLMember { m_key: member_id.value(), m_cnt: slots }],
         )?;
         let desc = self.rc.create_dht_record(CRYPTO_KIND_VLD0, schema, None).await?;
         let owner = desc.owner_keypair().ok_or("new record has no owner keypair")?;
@@ -451,10 +849,12 @@ impl Node {
             peer_identity: None,
             next_seq: 1,
             seen: Seen::default(),
-            slots: SIDE_SUBKEYS,
+            slots,
+            spill: Spill::default(),
+            acked: Seen::default(),
         };
         let invite =
-            Invite { id, k: contact.record.clone(), w: member.to_string(), n: SIDE_SUBKEYS };
+            Invite { id, k: contact.record.clone(), w: member.to_string(), n: slots };
         self.profile.contacts.insert(name.to_owned(), contact.clone());
         self.save()?;
 
@@ -501,6 +901,8 @@ impl Node {
             next_seq: 1,
             seen: Seen::default(),
             slots: invite.n,
+            spill: Spill::default(),
+            acked: Seen::default(),
         };
         self.profile.contacts.insert(name.to_owned(), contact.clone());
         self.save()?;
@@ -525,6 +927,12 @@ struct Chat {
     own_route: Option<RouteBlob>,
     /// The peer's route as last read from their header
     peer_route: Option<(String, RouteId)>,
+    /// The read confirmation last published in our header
+    ack_sent: u64,
+    /// Sequence numbers the peer acknowledged over its route
+    route_acks: (mpsc::UnboundedSender<u64>, mpsc::UnboundedReceiver<u64>),
+    /// Group invitations and replies received but not handled yet
+    pending_ctl: Vec<GroupCtl>,
 }
 
 impl Chat {
@@ -541,7 +949,18 @@ impl Chat {
             node.rc.open_dht_record(key.clone(), Some(writer.clone()), None).await
         })
         .await?;
-        Ok(Self { node, name: name.to_owned(), contact, key, own_route: None, peer_route: None })
+        let ack_sent = contact.seen.floor;
+        Ok(Self {
+            node,
+            name: name.to_owned(),
+            contact,
+            key,
+            own_route: None,
+            peer_route: None,
+            ack_sent,
+            route_acks: mpsc::unbounded_channel(),
+            pending_ctl: Vec::new(),
+        })
     }
 
     fn print_safety_code(&self) {
@@ -559,9 +978,93 @@ impl Chat {
         self.node.save()
     }
 
-    async fn write_header(&self) -> AnyResult<()> {
+    async fn write_header(&mut self) -> AnyResult<()> {
         let route = self.own_route.as_ref().map(|r| r.blob.as_slice());
-        self.node.write_header(&self.key, &self.contact, route).await
+        self.node.write_header(&self.key, &self.contact, route).await?;
+        self.ack_sent = self.contact.seen.floor;
+        Ok(())
+    }
+
+    /// Tell the peer how far we have read, if that changed.
+    async fn publish_ack(&mut self) -> AnyResult<()> {
+        if self.contact.seen.floor != self.ack_sent {
+            self.write_header().await?;
+        }
+        Ok(())
+    }
+
+    async fn process_ctl(&mut self) -> AnyResult<()> {
+        for ctl in std::mem::take(&mut self.pending_ctl) {
+            let done = match ctl.t.as_str() {
+                "invite" => self.join_group(ctl).await,
+                "join" => self.admit(ctl).await,
+                _ => Ok(()),
+            };
+            if let Err(e) = done {
+                status(format!("group message not handled: {e}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Join a group this contact invited us to, and tell them our head record.
+    async fn join_group(&mut self, ctl: GroupCtl) -> AnyResult<()> {
+        if self.node.profile.groups.values().any(|g| g.gid == ctl.gid) {
+            return Ok(());
+        }
+        let slots = if ctl.slots >= 2 { ctl.slots } else { GROUP_SLOTS };
+        let (head, head_owner) = self.node.new_head(slots).await?;
+        let mut members = BTreeMap::new();
+        members.insert(ctl.admin.clone(), Member { name: self.name.clone(), ..Default::default() });
+        let group = Group {
+            gid: ctl.gid.clone(),
+            title: ctl.name.clone(),
+            admin: ctl.admin.clone(),
+            head: head.clone(),
+            head_owner,
+            slots,
+            next_seq: 1,
+            spill: Spill::default(),
+            members,
+            invited: BTreeMap::new(),
+        };
+        let key = RecordKey::from_str(&head)?;
+        self.node.write_group_header(&key, &group).await?;
+        self.node.flush(&key, "group").await;
+        let name = self.node.free_name(&ctl.name);
+        self.node.profile.groups.insert(name.clone(), group);
+        self.node.save()?;
+        let reply = GroupCtl { t: "join".into(), gid: ctl.gid, head, ..Default::default() };
+        self.send_msg("", Some(reply)).await?;
+        status(format!("joined group {name}, invited by {}", self.name));
+        Ok(())
+    }
+
+    /// Creator: add the contact, who accepted our invitation, to the group.
+    async fn admit(&mut self, ctl: GroupCtl) -> AnyResult<()> {
+        let conversation = self.contact.id.clone();
+        let Some((name, group)) = self
+            .node
+            .profile
+            .groups
+            .iter_mut()
+            .find(|(_, g)| g.gid == ctl.gid && g.admin == g.head)
+        else {
+            return Ok(());
+        };
+        if group.invited.remove(&conversation).is_none() {
+            status("ignored a group reply from a contact who was not invited");
+            return Ok(());
+        }
+        group.members.insert(ctl.head, Member { name: self.name.clone(), ..Default::default() });
+        let (name, group) = (name.clone(), group.clone());
+        self.node.save()?;
+        self.node.ensure_open(&group.head, Some(KeyPair::from_str(&group.head_owner)?)).await?;
+        let key = RecordKey::from_str(&group.head)?;
+        self.node.write_group_header(&key, &group).await?;
+        self.node.flush(&key, "group").await;
+        status(format!("{} joined group {name}", self.name));
+        Ok(())
     }
 
     /// Create a fresh private route and publish it so the peer can reach us directly.
@@ -584,7 +1087,12 @@ impl Chat {
         }
         self.contact.seen.insert(msg.seq);
         let lag = now_ms().saturating_sub(msg.ts);
-        println!("< {}    [#{} via {}, {} ms after sending]", msg.text, msg.seq, path, lag);
+        match &msg.g {
+            Some(ctl) => self.pending_ctl.push(ctl.clone()),
+            None => {
+                println!("< {}    [#{} via {}, {} ms after sending]", msg.text, msg.seq, path, lag)
+            }
+        }
         self.save()
     }
 
@@ -632,32 +1140,31 @@ impl Chat {
             _ => {}
         }
 
-        let oldest = header.next.saturating_sub(slots as u64 - 1).max(1);
-        let wanted: Vec<u64> = (oldest.max(self.contact.seen.floor + 1)..header.next)
+        self.contact.acked.raise(header.ack);
+        let wanted: Vec<u64> = (self.contact.seen.floor + 1..header.next)
             .filter(|seq| !self.contact.seen.contains(*seq))
             .collect();
         // Fetch a batch at a time in parallel, but deliver in order
+        let base = header_slot(peer, slots);
+        let mut lost = 0;
         for batch in wanted.chunks(FETCH_BATCH) {
-            let fetches: Vec<_> = batch
-                .iter()
-                .map(|&seq| {
-                    let (rc, key) = (rc.clone(), key.clone());
-                    tokio::spawn(async move {
-                        retry("read message", || async {
-                            rc.get_dht_value(key.clone(), slot(peer, seq, slots), true).await
-                        })
-                        .await
-                    })
-                })
-                .collect();
-            let mut values = Vec::new();
-            for fetch in fetches {
-                values.push(fetch.await?);
-            }
-            for (&seq, value) in batch.iter().zip(values) {
-                self.take_stored(seq, value?)?;
+            let fetched = self.node.fetch(&key, base, slots, &header, batch).await?;
+            for (&seq, got) in batch.iter().zip(fetched) {
+                match got {
+                    Fetched::Lost => {
+                        self.contact.seen.insert(seq);
+                        lost += 1;
+                    }
+                    Fetched::Value(value) => self.take_stored(seq, value)?,
+                }
             }
         }
+        if lost > 0 {
+            status(format!("{lost} older messages are no longer available"));
+            self.save()?;
+        }
+        self.publish_ack().await?;
+        self.process_ctl().await?;
         Ok(())
     }
 
@@ -677,11 +1184,18 @@ impl Chat {
     }
 
     async fn send(&mut self, text: &str) -> AnyResult<()> {
+        self.send_msg(text, None).await
+    }
+
+    async fn send_msg(&mut self, text: &str, g: Option<GroupCtl>) -> AnyResult<()> {
         if text.len() > MAX_TEXT {
             return Err(format!("message longer than {MAX_TEXT} bytes").into());
         }
+        while let Ok(acked) = self.route_acks.1.try_recv() {
+            self.contact.acked.insert(acked);
+        }
         let seq = self.contact.next_seq;
-        let msg = Message { seq, ts: now_ms(), text: text.to_owned() };
+        let msg = Message { seq, ts: now_ms(), text: text.to_owned(), g };
         let env = seal(&self.node.api, &self.contact, &serde_json::to_vec(&msg)?)?;
         let bytes = serde_json::to_vec(&env)?;
         let slots = self.contact.slots;
@@ -693,6 +1207,8 @@ impl Chat {
             .into());
         }
         let direct = serde_json::to_vec(&Direct { c: self.contact.id.clone(), e: env })?;
+        let acked = self.contact.acked.floor;
+        let extra = self.node.place(&mut self.contact.spill, seq, slots, acked).await?;
         self.contact.next_seq = seq + 1;
         self.save()?;
 
@@ -700,13 +1216,17 @@ impl Chat {
         if let Some((_, route_id)) = self.peer_route.clone() {
             let rc = self.node.rc.clone();
             let payload = direct;
+            let acks = self.route_acks.0.clone();
             tokio::spawn(async move {
                 let started = Instant::now();
                 match rc.app_call(Target::RouteId(route_id), payload).await {
-                    Ok(_) => status(format!(
-                        "#{seq} acknowledged by peer over route in {} ms",
-                        started.elapsed().as_millis()
-                    )),
+                    Ok(_) => {
+                        let _ = acks.send(seq);
+                        status(format!(
+                            "#{seq} acknowledged by peer over route in {} ms",
+                            started.elapsed().as_millis()
+                        ))
+                    }
                     Err(e) => status(format!("#{seq} not delivered over route: {e}")),
                 }
             });
@@ -715,13 +1235,18 @@ impl Chat {
         // Reliable path: store in our outbox for the peer to fetch
         let started = Instant::now();
         let rc = self.node.rc.clone();
-        let key = self.key.clone();
-        let side = self.contact.side;
+        let (key, subkey) = match extra {
+            None => (self.key.clone(), slot(self.contact.side, seq, slots)),
+            Some(key) => (key, page_slot(seq, slots)),
+        };
         retry("store message", || async {
-            rc.set_dht_value(key.clone(), slot(side, seq, slots), bytes.clone(), None).await
+            rc.set_dht_value(key.clone(), subkey, bytes.clone(), None).await
         })
         .await?;
         self.write_header().await?;
+        if key != self.key {
+            self.node.flush(&key, "message").await;
+        }
         self.node.flush(&self.key, "message").await;
         status(format!("#{seq} stored in DHT in {} ms", started.elapsed().as_millis()));
         Ok(())
@@ -735,7 +1260,10 @@ impl Chat {
                 match serde_json::from_slice::<Direct>(call.message()) {
                     Ok(d) if d.c == self.contact.id => {
                         match unseal(&self.node.api, &self.contact, &d.e) {
-                            Ok(msg) => self.deliver(&msg, "route")?,
+                            Ok(msg) => {
+                                self.deliver(&msg, "route")?;
+                                self.process_ctl().await?;
+                            }
                             Err(e) => status(format!("rejected direct message: {e}")),
                         }
                     }
@@ -836,8 +1364,218 @@ impl Chat {
             let _ = self.write_header().await;
             let _ = self.node.api.release_private_route(route.route_id);
         }
+        let _ = self.publish_ack().await;
         self.node.flush(&self.key, "conversation").await;
         let _ = self.node.rc.close_dht_record(self.key.clone()).await;
+        self.node.close_opened().await;
+        self.node
+    }
+}
+
+/// An open group.
+struct GroupChat {
+    node: Node,
+    name: String,
+    group: Group,
+    /// Our head record
+    key: RecordKey,
+    /// The read confirmations last published in our header
+    acks_sent: BTreeMap<String, u64>,
+}
+
+impl GroupChat {
+    async fn open(node: Node, name: &str) -> AnyResult<Self> {
+        let group =
+            node.profile.groups.get(name).cloned().ok_or_else(|| format!("no group named {name}"))?;
+        let key = RecordKey::from_str(&group.head)?;
+        node.ensure_open(&group.head, Some(KeyPair::from_str(&group.head_owner)?)).await?;
+        Ok(Self { node, name: name.to_owned(), group, key, acks_sent: BTreeMap::new() })
+    }
+
+    fn save(&mut self) -> AnyResult<()> {
+        // Invitations may have been answered in another conversation meanwhile
+        self.node.profile.groups.insert(self.name.clone(), self.group.clone());
+        self.node.save()
+    }
+
+    fn acks(&self) -> BTreeMap<String, u64> {
+        self.group.members.iter().map(|(h, m)| (h.clone(), m.seen.floor)).collect()
+    }
+
+    async fn write_header(&mut self) -> AnyResult<()> {
+        self.node.write_group_header(&self.key, &self.group).await?;
+        self.acks_sent = self.acks();
+        Ok(())
+    }
+
+    /// Read every other member's head: the member list from the creator, and
+    /// from each the messages we lack.
+    async fn sync(&mut self) -> AnyResult<()> {
+        let rc = self.node.rc.clone();
+        let slots = self.group.slots;
+        let mut queue: VecDeque<String> = VecDeque::new();
+        // The creator first: their header names members we may not know yet
+        if self.group.admin != self.group.head {
+            queue.push_back(self.group.admin.clone());
+        }
+        queue.extend(self.group.members.keys().filter(|h| **h != self.group.admin).cloned());
+        while let Some(head) = queue.pop_front() {
+            let key = RecordKey::from_str(&head)?;
+            if self.node.ensure_open(&head, None).await? {
+                match rc.watch_dht_values(key.clone(), None, None, None).await {
+                    Ok(true) => {}
+                    _ => status("a member's record could not be watched; relying on polling"),
+                }
+            }
+            let Some(value) = retry("read member header", || async {
+                rc.get_dht_value(key.clone(), 0, true).await
+            })
+            .await?
+            else {
+                continue;
+            };
+            let header: Header = serde_json::from_slice(value.data())?;
+            if head == self.group.admin {
+                for entry in &header.members {
+                    if entry.h != self.group.head && !self.group.members.contains_key(&entry.h) {
+                        status(format!("{} is in the group", entry.n));
+                        self.group.members.insert(
+                            entry.h.clone(),
+                            Member { name: entry.n.clone(), ..Default::default() },
+                        );
+                        queue.push_back(entry.h.clone());
+                    }
+                }
+            }
+            let own = self.group.head.clone();
+            let Some(member) = self.group.members.get_mut(&head) else { continue };
+            member.acked = member.acked.max(header.acks.get(&own).copied().unwrap_or(0));
+            let wanted: Vec<u64> = (member.seen.floor + 1..header.next)
+                .filter(|seq| !member.seen.contains(*seq))
+                .collect();
+            let name = member.name.clone();
+            let mut lost = 0;
+            for batch in wanted.chunks(FETCH_BATCH) {
+                let fetched = self.node.fetch(&key, 0, slots, &header, batch).await?;
+                let member = self.group.members.get_mut(&head).unwrap();
+                for (&seq, got) in batch.iter().zip(fetched) {
+                    match got {
+                        Fetched::Lost => {
+                            member.seen.insert(seq);
+                            lost += 1;
+                        }
+                        Fetched::Value(None) => {}
+                        Fetched::Value(Some(value)) => {
+                            match serde_json::from_slice::<Message>(value.data()) {
+                                Ok(msg) if msg.seq == seq => {
+                                    member.seen.insert(seq);
+                                    let lag = now_ms().saturating_sub(msg.ts);
+                                    println!(
+                                        "< {name}: {}    [#{seq} via dht, {lag} ms after sending]",
+                                        msg.text
+                                    );
+                                }
+                                Ok(_) => {}
+                                Err(e) => status(format!("unreadable message #{seq}: {e}")),
+                            }
+                        }
+                    }
+                }
+            }
+            if lost > 0 {
+                status(format!("{lost} older messages from {name} are no longer available"));
+            }
+        }
+        self.save()?;
+        if self.acks() != self.acks_sent {
+            self.write_header().await?;
+        }
+        Ok(())
+    }
+
+    async fn send(&mut self, text: &str) -> AnyResult<()> {
+        let seq = self.group.next_seq;
+        let slots = self.group.slots;
+        let msg = Message { seq, ts: now_ms(), text: text.to_owned(), g: None };
+        let bytes = serde_json::to_vec(&msg)?;
+        if bytes.len() > max_value_single(slots) {
+            return Err("message too long for a group".into());
+        }
+        // With nobody else in the group yet, nothing needs keeping
+        let acked = self.group.members.values().map(|m| m.acked).min().unwrap_or(u64::MAX);
+        let extra = self.node.place(&mut self.group.spill, seq, slots, acked).await?;
+        self.group.next_seq = seq + 1;
+        self.save()?;
+        let started = Instant::now();
+        let rc = self.node.rc.clone();
+        let (key, subkey) = (extra.unwrap_or_else(|| self.key.clone()), page_slot(seq, slots));
+        retry("store message", || async {
+            rc.set_dht_value(key.clone(), subkey, bytes.clone(), None).await
+        })
+        .await?;
+        self.write_header().await?;
+        if key != self.key {
+            self.node.flush(&key, "message").await;
+        }
+        self.node.flush(&self.key, "message").await;
+        status(format!("#{seq} stored in DHT in {} ms", started.elapsed().as_millis()));
+        Ok(())
+    }
+
+    async fn run(&mut self) -> AnyResult<()> {
+        self.sync().await?;
+        let others: Vec<&str> = self.group.members.values().map(|m| m.name.as_str()).collect();
+        status(format!("group {} with: {}", self.name, others.join(", ")));
+        status("ready; type a message and press enter (ctrl-c to quit)");
+        let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+        let mut stdin_open = true;
+        let mut poll = tokio::time::interval(POLL_INTERVAL);
+        poll.tick().await;
+        let ctrl_c = tokio::signal::ctrl_c();
+        tokio::pin!(ctrl_c);
+        loop {
+            tokio::select! {
+                line = lines.next_line(), if stdin_open => match line? {
+                    Some(text) if !text.trim().is_empty() => {
+                        if let Err(e) = self.send(text.trim()).await {
+                            status(format!("send failed: {e}"));
+                        }
+                    }
+                    Some(_) => {}
+                    None => stdin_open = false,
+                },
+                update = self.node.updates.recv() => match update {
+                    Some(VeilidUpdate::AppCall(call)) => {
+                        let _ = self.node.api.app_call_reply(call.id(), b"ok".to_vec()).await;
+                    }
+                    Some(VeilidUpdate::ValueChange(change))
+                        if self.group.members.keys().any(|h| same_record(h, &change.key.to_string())) =>
+                    {
+                        status("a member's record changed");
+                        if let Err(e) = self.sync().await {
+                            status(format!("sync failed: {e}"));
+                        }
+                    }
+                    Some(_) => {}
+                    None => break,
+                },
+                _ = poll.tick() => {
+                    if let Err(e) = self.sync().await {
+                        status(format!("sync failed: {e}"));
+                    }
+                }
+                _ = &mut ctrl_c => {
+                    status("shutting down");
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn close(self) -> Node {
+        self.node.flush(&self.key, "group").await;
+        self.node.close_opened().await;
         self.node
     }
 }
@@ -868,6 +1606,10 @@ async fn run() -> AnyResult<()> {
         for (name, c) in &profile.contacts {
             println!("{name}\t{}", if c.side == 0 { "invited by you" } else { "invited you" });
         }
+        for (name, g) in &profile.groups {
+            let members: Vec<&str> = g.members.values().map(|m| m.name.as_str()).collect();
+            println!("{name}\tgroup with {}", members.join(", "));
+        }
         return Ok(());
     }
 
@@ -886,6 +1628,27 @@ async fn run() -> AnyResult<()> {
             node.shutdown().await;
             r
         }
+        Command::Chat { name } if node.profile.groups.contains_key(name) => {
+            match GroupChat::open(node, name).await {
+                Ok(mut chat) => {
+                    let r = chat.run().await;
+                    chat.close().await.shutdown().await;
+                    r
+                }
+                Err(e) => Err(e),
+            }
+        }
+        Command::Send { name, text } if node.profile.groups.contains_key(name) => {
+            match GroupChat::open(node, name).await {
+                Ok(mut chat) => {
+                    let r = chat.send(text).await;
+                    chat.close().await.shutdown().await;
+                    r
+                }
+                Err(e) => Err(e),
+            }
+        }
+        Command::GroupCreate { name, contacts } => create_group(node, name, contacts).await,
         Command::Chat { name } => match Chat::open(node, name).await {
             Ok(mut chat) => {
                 let r = chat.run().await;
@@ -905,4 +1668,45 @@ async fn run() -> AnyResult<()> {
         Command::Contacts => unreachable!(),
     };
     result
+}
+
+/// Create a group and send its invitation to each contact over their conversation.
+async fn create_group(mut node: Node, name: &str, contacts: &[String]) -> AnyResult<()> {
+    let missing = contacts.iter().find(|c| !node.profile.contacts.contains_key(*c));
+    let prepared = match missing {
+        Some(c) => Err(format!("no contact named {c}").into()),
+        None => node.create_group(name).await,
+    };
+    if let Err(e) = prepared {
+        node.shutdown().await;
+        return Err(e);
+    }
+    node.close_opened().await;
+    let group = node.profile.groups[name].clone();
+    for contact in contacts {
+        let mut chat = Chat::open(node, contact).await?;
+        let invite = GroupCtl {
+            t: "invite".into(),
+            gid: group.gid.clone(),
+            name: group.title.clone(),
+            admin: group.head.clone(),
+            slots: group.slots,
+            ..Default::default()
+        };
+        let conversation = chat.contact.id.clone();
+        if let Some(g) = chat.node.profile.groups.get_mut(name) {
+            g.invited.insert(conversation, contact.clone());
+        }
+        let sent = match chat.sync().await {
+            Ok(()) => chat.send_msg("", Some(invite)).await,
+            Err(e) => Err(e),
+        };
+        match sent {
+            Ok(()) => status(format!("invited {contact} to {name}")),
+            Err(e) => status(format!("could not invite {contact}: {e}")),
+        }
+        node = chat.close().await;
+    }
+    node.shutdown().await;
+    Ok(())
 }

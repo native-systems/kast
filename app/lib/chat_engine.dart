@@ -51,6 +51,19 @@ const _fetchBatch = 16;
 final _domain = utf8.encode('kast1');
 const _native = MethodChannel('kast/native');
 
+/// Extra records kept per outbox before the oldest unread one is given up
+const _maxPages = 8;
+
+/// Subkeys in a group member's head record
+const _groupSlots = 128;
+
+/// Whether two record key strings name the same record, whether or not each
+/// carries the record's encryption key as its last part.
+bool _sameRecord(String a, String b) {
+  String base(String s) => s.split(':').take(2).join(':');
+  return base(a) == base(b);
+}
+
 int _nowMs() => DateTime.now().millisecondsSinceEpoch;
 
 class ChatMessage {
@@ -60,6 +73,7 @@ class ChatMessage {
     required this.ts,
     required this.text,
     this.info = '',
+    this.from,
   });
 
   factory ChatMessage.fromJson(Map<String, dynamic> j) => ChatMessage(
@@ -68,12 +82,16 @@ class ChatMessage {
     ts: j['ts'] as int,
     text: j['text'] as String,
     info: (j['info'] as String?) ?? '',
+    from: j['from'] as String?,
   );
 
   final bool mine;
   final int seq;
   final int ts;
   final String text;
+
+  /// In a group, the name of the member who sent it
+  final String? from;
 
   /// How the message travelled; shown when delivery details are turned on
   String info;
@@ -90,6 +108,95 @@ class ChatMessage {
     'ts': ts,
     'text': text,
     'info': info,
+    if (from != null) 'from': from,
+  };
+}
+
+/// An extra record holding one page of our messages
+class PageRec {
+  PageRec(this.key, this.owner);
+  final String key;
+  final String owner;
+}
+
+/// Another member of a group, identified by their head record
+class GroupMember {
+  GroupMember({required this.head, required this.name, this.seenFloor = 0, this.acked = 0})
+    : key = RecordKey.fromString(head);
+
+  factory GroupMember.fromJson(Map<String, dynamic> j) => GroupMember(
+    head: j['head'] as String,
+    name: j['name'] as String,
+    seenFloor: (j['seen_floor'] as int?) ?? 0,
+    acked: (j['acked'] as int?) ?? 0,
+  )..seenExtra.addAll(((j['seen_extra'] as List?) ?? []).cast<int>());
+
+  final String head;
+  final RecordKey key;
+  String name;
+
+  /// What we have received from this member
+  int seenFloor;
+  final Set<int> seenExtra = {};
+
+  /// How far this member has confirmed reading our messages
+  int acked;
+
+  bool seen(int seq) => seq <= seenFloor || seenExtra.contains(seq);
+
+  void markSeen(int seq) {
+    seenExtra.add(seq);
+    while (seenExtra.remove(seenFloor + 1)) {
+      seenFloor++;
+    }
+  }
+
+  Map<String, dynamic> toJson() => {
+    'head': head,
+    'name': name,
+    'seen_floor': seenFloor,
+    'seen_extra': seenExtra.toList(),
+    'acked': acked,
+  };
+}
+
+/// What makes a conversation a group
+class GroupState {
+  GroupState({required this.title, required this.admin});
+
+  factory GroupState.fromJson(Map<String, dynamic> j) {
+    final g = GroupState(title: j['title'] as String, admin: j['admin'] as String);
+    for (final m in (j['members'] as List?) ?? []) {
+      final member = GroupMember.fromJson(m as Map<String, dynamic>);
+      g.members[member.head] = member;
+    }
+    g.invited.addAll(((j['invited'] as Map?) ?? {}).cast<String, String>());
+    return g;
+  }
+
+  /// The group's name as its creator set it
+  final String title;
+
+  /// The creator's head record; ours if we created the group
+  final String admin;
+
+  /// The other members, by head record
+  final Map<String, GroupMember> members = {};
+
+  /// Creator only: contacts invited but not joined yet, by conversation id
+  final Map<String, String> invited = {};
+
+  /// Not persisted: the read confirmations last published in our header
+  String acksSent = '';
+
+  String get acksNow =>
+      members.values.map((m) => '${m.head}:${m.seenFloor}').join(',');
+
+  Map<String, dynamic> toJson() => {
+    'title': title,
+    'admin': admin,
+    'members': members.values.map((m) => m.toJson()).toList(),
+    'invited': invited,
   };
 }
 
@@ -106,7 +213,9 @@ class Conversation {
     this.nextSeq = 1,
     this.seenFloor = 0,
     this.slots = _legacySideSubkeys,
-  }) : key = RecordKey.fromString(record);
+    this.group,
+  }) : key = RecordKey.fromString(record),
+       ackSent = seenFloor;
 
   factory Conversation.fromJson(Map<String, dynamic> j) {
     final c = Conversation(
@@ -121,7 +230,18 @@ class Conversation {
       nextSeq: j['next_seq'] as int,
       seenFloor: (j['seen_floor'] as int?) ?? 0,
       slots: (j['slots'] as int?) ?? _legacySideSubkeys,
+      group: j['group'] == null
+          ? null
+          : GroupState.fromJson(j['group'] as Map<String, dynamic>),
     );
+    c.mainPage = j['main_page'] as int?;
+    ((j['pages'] as Map?) ?? {}).forEach((page, rec) {
+      c.pages[int.parse(page as String)] = PageRec(
+        (rec as Map)['key'] as String,
+        rec['owner'] as String,
+      );
+    });
+    c.ackedFloor = (j['acked_floor'] as int?) ?? 0;
     c.seenExtra.addAll(((j['seen_extra'] as List?) ?? []).cast<int>());
     c.unread = (j['unread'] as int?) ?? 0;
     c.messages.addAll(
@@ -163,7 +283,41 @@ class Conversation {
   int get ring => slots - 1;
 
   /// Largest value Veilid accepts in this record
-  int get maxValue => min(32768, 1048576 ~/ (2 * slots)) - _valueOverhead;
+  int get maxValue =>
+      min(32768, 1048576 ~/ ((group == null ? 2 : 1) * slots)) - _valueOverhead;
+
+  /// Set for a group: this record is then our head, read by the other members
+  final GroupState? group;
+
+  bool get isGroup => group != null;
+
+  /// Page of our messages held by the record's ring; unset before paging
+  int? mainPage;
+
+  /// Pages of our messages held in extra records, by page number
+  final Map<int, PageRec> pages = {};
+
+  /// Which of our messages the contact has confirmed receiving
+  int ackedFloor = 0;
+  final Set<int> ackedExtra = {};
+
+  void markAcked(int seq) {
+    ackedExtra.add(seq);
+    while (ackedExtra.remove(ackedFloor + 1)) {
+      ackedFloor++;
+    }
+  }
+
+  /// Not persisted: the read confirmation last published in our header
+  int ackSent;
+  Timer? ackTimer;
+
+  void markSeen(int seq) {
+    seenExtra.add(seq);
+    while (seenExtra.remove(seenFloor + 1)) {
+      seenFloor++;
+    }
+  }
 
   int headerSlot(int side) => side * slots;
   int slot(int side, int seq) => headerSlot(side) + 1 + (seq - 1) % ring;
@@ -186,7 +340,7 @@ class Conversation {
   bool identityChanged = false;
 
   /// Whether the contact has accepted the invite
-  bool get peerJoined => peerIdentity != null;
+  bool get peerJoined => group != null || peerIdentity != null;
   String? peerRouteB64;
   RouteId? peerRoute;
 
@@ -215,6 +369,12 @@ class Conversation {
     'seen_extra': seenExtra.toList(),
     'unread': unread,
     'history': messages.map((m) => m.toJson()).toList(),
+    if (group != null) 'group': group!.toJson(),
+    'main_page': mainPage,
+    'pages': {
+      for (final e in pages.entries) '${e.key}': {'key': e.value.key, 'owner': e.value.owner},
+    },
+    'acked_floor': ackedFloor,
   };
 }
 
@@ -291,6 +451,11 @@ class ChatEngine extends ChangeNotifier {
 
   /// Whether chat bubbles show how each message travelled
   bool showDetails = false;
+
+  /// Whether to keep contacts from seeing when we are connected: no route is
+  /// published, so they cannot deliver directly, and read confirmations wait
+  /// until we send something ourselves
+  bool hidePresence = false;
 
   Link get link => offline
       ? Link.offline
@@ -389,6 +554,7 @@ class ChatEngine extends ChangeNotifier {
         meteredPolicy != MeteredPolicy.manual && ((j['metered_allowed'] as bool?) ?? false);
     _askedMetered = (j['metered_asked'] as bool?) ?? false;
     showDetails = (j['show_details'] as bool?) ?? false;
+    hidePresence = (j['hide_presence'] as bool?) ?? false;
     conversations.addAll(
       ((j['contacts'] as List?) ?? []).map(
         (c) => Conversation.fromJson(c as Map<String, dynamic>),
@@ -396,7 +562,18 @@ class ChatEngine extends ChangeNotifier {
     );
   }
 
-  Future<void> _saveProfile() async {
+  Future<void> _saveQueue = Future.value();
+
+  /// Save the profile. Saves run one after another, because two at once
+  /// would fight over the temporary file; a failed save is logged, not thrown.
+  Future<void> _saveProfile() {
+    _saveQueue = _saveQueue.then((_) => _writeProfile()).catchError((Object e) {
+      _log('could not save the profile: $e');
+    });
+    return _saveQueue;
+  }
+
+  Future<void> _writeProfile() async {
     final tmp = File('${_profileFile.path}.tmp');
     await tmp.writeAsString(
       jsonEncode({
@@ -407,6 +584,7 @@ class ChatEngine extends ChangeNotifier {
         'metered_allowed': allowMetered,
         'metered_asked': _askedMetered,
         'show_details': showDetails,
+        'hide_presence': hidePresence,
         'contacts': conversations.map((c) => c.toJson()).toList(),
       }),
     );
@@ -710,6 +888,23 @@ class ChatEngine extends ChangeNotifier {
     return '$fresh new in ${sw.elapsedMilliseconds} ms';
   }
 
+  Future<void> setHidePresence(bool value) async {
+    hidePresence = value;
+    await _saveProfile();
+    _log(value ? 'presence hidden' : 'presence shown');
+    notifyListeners();
+    await _serial('update presence', () async {
+      if (_suspended) {
+        return;
+      }
+      for (final c in conversations) {
+        if (c.open && !c.isGroup) {
+          await _writeHeader(c);
+        }
+      }
+    });
+  }
+
   Future<void> setShowDetails(bool value) async {
     showDetails = value;
     await _saveProfile();
@@ -899,7 +1094,15 @@ class ChatEngine extends ChangeNotifier {
       try {
         await _writeHeader(c);
         await _sync(c);
-        await _rc.watchDHTValues(c.key);
+        if (c.isGroup) {
+          for (final m in c.group!.members.values) {
+            if (_opened.contains(m.head)) {
+              await _rc.watchDHTValues(m.key);
+            }
+          }
+        } else {
+          await _rc.watchDHTValues(c.key);
+        }
       } on Object catch (e) {
         _log('${c.name}: could not refresh: $e');
       }
@@ -958,14 +1161,154 @@ class ChatEngine extends ChangeNotifier {
     }
   }
 
+  /// Records opened besides each conversation's own
+  final Set<String> _opened = {};
+
+  /// Open a record unless it already is. Returns whether it was opened now.
+  Future<bool> _ensureOpen(String key, {KeyPair? writer}) async {
+    if (_opened.contains(key)) {
+      return false;
+    }
+    await _retry(
+      'open record',
+      () => _rc.openDHTRecord(RecordKey.fromString(key), writer: writer),
+    );
+    _opened.add(key);
+    return true;
+  }
+
+  /// Forget an extra record nobody needs any more.
+  Future<void> _dropRecord(String key) async {
+    _opened.remove(key);
+    try {
+      final record = RecordKey.fromString(key);
+      await _rc.closeDHTRecord(record);
+      await _rc.deleteDHTRecord(record);
+    } on Object catch (_) {}
+  }
+
+  /// Decide where our message [seq] goes, given that its readers have
+  /// confirmed everything up to [acked]: the record's ring, or an extra record
+  /// when the ring still holds messages they have not read.
+  Future<(RecordKey, int)> _place(Conversation c, int seq, int acked) async {
+    final per = c.ring;
+    final page = (seq - 1) ~/ per;
+    final inPage = 1 + (seq - 1) % per;
+    final main = (c.key, c.headerSlot(c.side) + inPage);
+    for (final p in c.pages.keys.where((p) => (p + 1) * per <= acked).toList()) {
+      await _dropRecord(c.pages.remove(p)!.key);
+    }
+    c.mainPage ??= page;
+    if (c.mainPage == page) {
+      return main;
+    }
+    final known = c.pages[page];
+    if (known != null) {
+      await _ensureOpen(known.key, writer: KeyPair.fromString(known.owner));
+      return (RecordKey.fromString(known.key), inPage);
+    }
+    if (acked >= page * per) {
+      // Everything before this page has been read: reuse the ring
+      c.mainPage = page;
+      return main;
+    }
+    while (c.pages.length >= _maxPages) {
+      final oldest = c.pages.keys.reduce(min);
+      _log('${c.name}: giving up unread page $oldest: too many are waiting');
+      await _dropRecord(c.pages.remove(oldest)!.key);
+    }
+    final desc = await _rc.createDHTRecord(cryptoKindVLD0, DHTSchema.dflt(oCnt: c.slots));
+    final key = desc.key.toString();
+    _opened.add(key);
+    c.pages[page] = PageRec(key, desc.ownerKeyPair!.toString());
+    _log('${c.name}: unread messages fill the ring; page $page goes to an extra record');
+    return (desc.key, inPage);
+  }
+
+  /// Fetch messages of an outbox whose main record is [main], with its header
+  /// at subkey [base]. Each result is (lost, value): lost when the writer no
+  /// longer keeps that message.
+  Future<List<(bool, ValueData?)>> _fetch(
+    RecordKey main,
+    int base,
+    int slots,
+    Map<String, dynamic> header,
+    List<int> batch,
+  ) async {
+    final per = slots - 1;
+    final next = header['next'] as int;
+    final mainPage = header['main'] as int?;
+    final pages = (header['pages'] as Map?) ?? const {};
+    final jobs = <Future<(bool, ValueData?)>>[];
+    for (final seq in batch) {
+      final page = (seq - 1) ~/ per;
+      final inPage = 1 + (seq - 1) % per;
+      final extra = pages['$page'] as String?;
+      if (extra != null) {
+        await _ensureOpen(extra);
+        final key = RecordKey.fromString(extra);
+        jobs.add(
+          _retry(
+            'read message',
+            () => _rc.getDHTValue(key, inPage, forceRefresh: true),
+          ).then((v) => (false, v)),
+        );
+      } else if (mainPage == null ? seq + per >= next : mainPage == page) {
+        // Without a page number the record is a plain ring of the latest
+        jobs.add(
+          _retry(
+            'read message',
+            () => _rc.getDHTValue(main, base + inPage, forceRefresh: true),
+          ).then((v) => (false, v)),
+        );
+      } else {
+        jobs.add(Future.value((true, null)));
+      }
+    }
+    return Future.wait(jobs);
+  }
+
   Future<void> _writeHeader(Conversation c) async {
-    final route = _ownRoute?.blob;
+    final pages = {for (final e in c.pages.entries) '${e.key}': e.value.key};
+    final g = c.group;
+    if (g != null) {
+      final acks = g.acksNow;
+      final bytes = utf8.encode(
+        jsonEncode({
+          'v': 3,
+          'next': c.nextSeq,
+          'main': c.mainPage,
+          if (pages.isNotEmpty) 'pages': pages,
+          'acks': {for (final m in g.members.values) m.head: m.seenFloor},
+          if (g.admin == c.record)
+            'members': [
+              for (final m in g.members.values) {'h': m.head, 'n': m.name},
+            ],
+          'name': g.title,
+        }),
+      );
+      if (bytes.length > c.maxValue) {
+        _log('${c.name}: the group has too many members for its header');
+        return;
+      }
+      await _retry(
+        'publish group header',
+        () => _rc.setDHTValue(c.key, 0, Uint8List.fromList(bytes)),
+      );
+      g.acksSent = acks;
+      return;
+    }
+    final route = hidePresence ? null : _ownRoute?.blob;
+    final ack = c.seenFloor;
     List<int> encode(String? route) => utf8.encode(
       jsonEncode({
-        'v': 2,
+        'v': 3,
         'next': c.nextSeq,
         'route': route,
         'id': KeyPair.fromString(c.identity).key.toString(),
+        'ack': ack,
+        'main': c.mainPage,
+        if (pages.isNotEmpty) 'pages': pages,
       }),
     );
     var bytes = encode(route == null ? null : base64.encode(route));
@@ -978,6 +1321,7 @@ class ChatEngine extends ChangeNotifier {
       'publish header',
       () => _rc.setDHTValue(c.key, c.headerSlot(c.side), Uint8List.fromList(bytes)),
     );
+    c.ackSent = ack;
   }
 
   Future<void> _flush(Conversation c, String what) async {
@@ -998,6 +1342,10 @@ class ChatEngine extends ChangeNotifier {
       await _updateSafetyCode(c);
       await _writeHeader(c);
       await _sync(c);
+      if (c.isGroup) {
+        // Members' records are watched as they are opened
+        return;
+      }
       final ok = await _rc.watchDHTValues(c.key);
       if (!ok) {
         _log('${c.name}: watch was not accepted; relying on polling');
@@ -1014,7 +1362,7 @@ class ChatEngine extends ChangeNotifier {
       throw const FormatException('Enter a name for the contact');
     }
     if (conversations.any((c) => c.name == name)) {
-      throw FormatException('You already have a contact named $name');
+      throw FormatException('You already have a contact or group named $name');
     }
   }
 
@@ -1145,11 +1493,21 @@ class ChatEngine extends ChangeNotifier {
     if (identical(viewing, c)) {
       viewing = null;
     }
+    c.ackTimer?.cancel();
     await _saveProfile();
     _log('${c.name}: deleted');
     notifyListeners();
     // Queued, so it runs after any work on the record already under way
-    await _serial('forget ${c.name}', () => _rc.deleteDHTRecord(c.key));
+    await _serial('forget ${c.name}', () async {
+      for (final rec in c.pages.values) {
+        await _dropRecord(rec.key);
+      }
+      for (final head in c.group?.members.keys ?? const <String>[]) {
+        // Another group may share the member, but not their head record
+        await _dropRecord(head);
+      }
+      await _rc.deleteDHTRecord(c.key);
+    });
   }
 
   void markRead(Conversation c) {
@@ -1172,18 +1530,28 @@ class ChatEngine extends ChangeNotifier {
     if (c.seen(seq)) {
       return;
     }
-    c.seenExtra.add(seq);
-    while (c.seenExtra.remove(c.seenFloor + 1)) {
-      c.seenFloor++;
-    }
+    c.markSeen(seq);
+    _scheduleAck(c);
     final ts = msg['ts'] as int;
     final lag = _nowMs() - ts;
+    final ctl = msg['g'] as Map<String, dynamic>?;
+    if (ctl != null) {
+      // Queued, not awaited: this already runs inside the queue
+      unawaited(_serial('group message', () => _handleCtl(c, ctl)));
+      if (ctl['t'] != 'invite') {
+        await _saveProfile();
+        return;
+      }
+    }
+    final text = ctl == null
+        ? msg['text'] as String
+        : 'Added you to the group “${ctl['name']}”';
     c.messages.add(
       ChatMessage(
         mine: false,
         seq: seq,
         ts: ts,
-        text: msg['text'] as String,
+        text: text,
         info: 'via $path, $lag ms',
       ),
     );
@@ -1196,7 +1564,7 @@ class ChatEngine extends ChangeNotifier {
             .invokeMethod<void>('notify', {
               'id': c.notificationId,
               'title': c.name,
-              'body': msg['text'] as String,
+              'body': text,
             })
             .catchError((Object _) {}),
       );
@@ -1206,10 +1574,282 @@ class ChatEngine extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Tell the contact how far we have read, shortly after receiving directly.
+  void _scheduleAck(Conversation c) {
+    if (c.ackTimer != null || c.isGroup || hidePresence) {
+      return;
+    }
+    c.ackTimer = Timer(const Duration(seconds: 3), () {
+      c.ackTimer = null;
+      _serial('confirm ${c.name}', () async {
+        if (c.open && !_suspended && c.seenFloor != c.ackSent) {
+          await _writeHeader(c);
+        }
+      });
+    });
+  }
+
+  String _freeName(String wanted) {
+    bool taken(String n) => conversations.any((c) => c.name == n);
+    if (!taken(wanted)) {
+      return wanted;
+    }
+    for (var i = 2; ; i++) {
+      if (!taken('$wanted-$i')) {
+        return '$wanted-$i';
+      }
+    }
+  }
+
+  /// A group invitation, or the reply to one, arrived from contact [c].
+  Future<void> _handleCtl(Conversation c, Map<String, dynamic> ctl) async {
+    final gid = ctl['gid'] as String;
+    try {
+      if (ctl['t'] == 'invite') {
+        if (conversations.any((o) => o.id == gid)) {
+          return;
+        }
+        final slots = (ctl['slots'] as int?) ?? _groupSlots;
+        final desc = await _rc.createDHTRecord(
+          cryptoKindVLD0,
+          DHTSchema.dflt(oCnt: slots),
+        );
+        final admin = ctl['admin'] as String;
+        final title = ctl['name'] as String;
+        final group = GroupState(title: title, admin: admin);
+        group.members[admin] = GroupMember(head: admin, name: c.name);
+        final g = Conversation(
+          name: _freeName(title),
+          id: gid,
+          record: desc.key.toString(),
+          writer: desc.ownerKeyPair!.toString(),
+          side: 0,
+          identity: '',
+          slots: slots,
+          group: group,
+        )..open = true;
+        conversations.add(g);
+        await _saveProfile();
+        notifyListeners();
+        await _writeHeader(g);
+        await _flush(g, 'group');
+        _log('${g.name}: joined the group, invited by ${c.name}');
+        unawaited(_post(c, '', ctl: {'t': 'join', 'gid': gid, 'head': g.record}));
+        await _sync(g);
+      } else if (ctl['t'] == 'join') {
+        final g = conversations
+            .where((o) => o.id == gid && o.isGroup && o.group!.admin == o.record)
+            .firstOrNull;
+        if (g == null) {
+          return;
+        }
+        if (g.group!.invited.remove(c.id) == null) {
+          _log('${g.name}: ignored a reply from ${c.name}, who was not invited');
+          return;
+        }
+        final head = ctl['head'] as String;
+        g.group!.members[head] = GroupMember(head: head, name: c.name);
+        await _saveProfile();
+        notifyListeners();
+        _log('${g.name}: ${c.name} joined');
+        await _writeHeader(g);
+        await _sync(g);
+      }
+    } on Object catch (e) {
+      _log('${c.name}: group message not handled: $e');
+    }
+  }
+
+  /// Create a group and invite [contacts] to it over their conversations.
+  Future<Conversation> createGroup(String rawName, List<Conversation> contacts) async {
+    final name = rawName.trim();
+    if (name.isEmpty) {
+      throw const FormatException('Enter a name for the group');
+    }
+    _checkNewName(name);
+    if (phase != EnginePhase.ready) {
+      throw const FormatException('Connect before creating a group');
+    }
+    final desc = await _rc.createDHTRecord(
+      cryptoKindVLD0,
+      DHTSchema.dflt(oCnt: _groupSlots),
+    );
+    final rng = Random.secure();
+    final g = Conversation(
+      name: name,
+      id: base64Url.encode(List.generate(12, (_) => rng.nextInt(256))).replaceAll('=', ''),
+      record: desc.key.toString(),
+      writer: desc.ownerKeyPair!.toString(),
+      side: 0,
+      identity: '',
+      slots: _groupSlots,
+      group: GroupState(title: name, admin: desc.key.toString()),
+    )..open = true;
+    conversations.add(g);
+    await _saveProfile();
+    notifyListeners();
+    await _serial('publish ${g.name}', () async {
+      await _writeHeader(g);
+      await _flush(g, 'group');
+    });
+    for (final c in contacts) {
+      await inviteToGroup(g, c);
+    }
+    return g;
+  }
+
+  /// Creator only: invite a contact to a group.
+  Future<void> inviteToGroup(Conversation g, Conversation c) async {
+    final group = g.group!;
+    if (phase != EnginePhase.ready) {
+      throw const FormatException('Connect before inviting someone');
+    }
+    if (!c.open || offline || meteredHold) {
+      throw FormatException('${c.name} cannot be reached right now');
+    }
+    group.invited[c.id] = c.name;
+    await _saveProfile();
+    notifyListeners();
+    await _post(
+      c,
+      '',
+      ctl: {
+        't': 'invite',
+        'gid': g.id,
+        'name': group.title,
+        'admin': g.record,
+        'slots': g.slots,
+      },
+      shown: 'Invited to the group “${group.title}”',
+    );
+  }
+
+  Future<void> _deliverGroup(
+    Conversation c,
+    GroupMember m,
+    Map<String, dynamic> msg,
+  ) async {
+    final seq = msg['seq'] as int;
+    if (m.seen(seq)) {
+      return;
+    }
+    m.markSeen(seq);
+    final ts = msg['ts'] as int;
+    final lag = _nowMs() - ts;
+    final text = msg['text'] as String;
+    c.messages.add(
+      ChatMessage(
+        mine: false,
+        seq: seq,
+        ts: ts,
+        text: text,
+        info: 'via dht, $lag ms',
+        from: m.name,
+      ),
+    );
+    if (!identical(viewing, c) || !inForeground) {
+      c.unread++;
+    }
+    if (!inForeground) {
+      unawaited(
+        _native
+            .invokeMethod<void>('notify', {
+              'id': c.notificationId,
+              'title': c.name,
+              'body': '${m.name}: $text',
+            })
+            .catchError((Object _) {}),
+      );
+    }
+    _log('${c.name}: received #$seq from ${m.name}, $lag ms after sending');
+    await _saveProfile();
+    notifyListeners();
+  }
+
+  /// Read every other member's head: the member list from the creator, and
+  /// from each the messages we lack.
+  Future<void> _syncGroup(Conversation c) async {
+    final g = c.group!;
+    final queue = <String>[
+      if (g.admin != c.record) g.admin,
+      ...g.members.keys.where((h) => h != g.admin),
+    ];
+    for (var i = 0; i < queue.length; i++) {
+      final head = queue[i];
+      final key = RecordKey.fromString(head);
+      if (await _ensureOpen(head)) {
+        if (!await _rc.watchDHTValues(key)) {
+          _log('${c.name}: a member could not be watched; relying on polling');
+        }
+      }
+      final value = await _retry(
+        'read member header',
+        () => _rc.getDHTValue(key, 0, forceRefresh: true),
+      );
+      if (value == null) {
+        continue;
+      }
+      final header = jsonDecode(utf8.decode(value.data)) as Map<String, dynamic>;
+      if (head == g.admin) {
+        for (final e in (header['members'] as List?) ?? const []) {
+          final h = (e as Map)['h'] as String;
+          if (h != c.record && !g.members.containsKey(h)) {
+            g.members[h] = GroupMember(head: h, name: e['n'] as String);
+            queue.add(h);
+            _log('${c.name}: ${e['n']} is in the group');
+            await _saveProfile();
+            notifyListeners();
+          }
+        }
+      }
+      final m = g.members[head];
+      if (m == null) {
+        continue;
+      }
+      m.acked = max(m.acked, ((header['acks'] as Map?)?[c.record] as int?) ?? 0);
+      final next = header['next'] as int;
+      final wanted = [
+        for (var seq = m.seenFloor + 1; seq < next; seq++)
+          if (!m.seen(seq)) seq,
+      ];
+      var lost = 0;
+      for (var b = 0; b < wanted.length; b += _fetchBatch) {
+        final batch = wanted.sublist(b, min(b + _fetchBatch, wanted.length));
+        final got = await _fetch(key, 0, c.slots, header, batch);
+        for (var j = 0; j < batch.length; j++) {
+          final (gone, v) = got[j];
+          if (gone) {
+            m.markSeen(batch[j]);
+            lost++;
+          } else if (v != null) {
+            try {
+              final msg = jsonDecode(utf8.decode(v.data)) as Map<String, dynamic>;
+              if (msg['seq'] == batch[j]) {
+                await _deliverGroup(c, m, msg);
+              }
+            } on Object catch (e) {
+              _log('${c.name}: unreadable message #${batch[j]}: $e');
+            }
+          }
+        }
+      }
+      if (lost > 0) {
+        _log('${c.name}: $lost older messages from ${m.name} are no longer available');
+        await _saveProfile();
+      }
+    }
+    if (!hidePresence && g.acksNow != g.acksSent) {
+      await _writeHeader(c);
+    }
+  }
+
   /// Read the peer's side of the record: their route and any messages we lack.
   Future<void> _sync(Conversation c) async {
     if (!c.open) {
       return;
+    }
+    if (c.isGroup) {
+      return _syncGroup(c);
     }
     final value = await _retry(
       'read peer header',
@@ -1249,28 +1889,40 @@ class ChatEngine extends ChangeNotifier {
       }
     }
 
+    final ack = (header['ack'] as int?) ?? 0;
+    if (ack > c.ackedFloor) {
+      c.ackedFloor = ack;
+      c.ackedExtra.removeWhere((s) => s <= ack);
+      while (c.ackedExtra.remove(c.ackedFloor + 1)) {
+        c.ackedFloor++;
+      }
+    }
     final next = header['next'] as int;
-    var first = next - c.ring;
-    if (first < 1) first = 1;
-    if (first < c.seenFloor + 1) first = c.seenFloor + 1;
     final wanted = [
-      for (var seq = first; seq < next; seq++)
+      for (var seq = c.seenFloor + 1; seq < next; seq++)
         if (!c.seen(seq)) seq,
     ];
     // Fetch a batch at a time in parallel, but deliver in order
+    var lost = 0;
     for (var i = 0; i < wanted.length; i += _fetchBatch) {
       final batch = wanted.sublist(i, min(i + _fetchBatch, wanted.length));
-      final values = await Future.wait(
-        batch.map(
-          (seq) => _retry(
-            'read message',
-            () => _rc.getDHTValue(c.key, c.slot(c.peerSide, seq), forceRefresh: true),
-          ),
-        ),
-      );
+      final got = await _fetch(c.key, c.headerSlot(c.peerSide), c.slots, header, batch);
       for (var j = 0; j < batch.length; j++) {
-        await _takeStored(c, batch[j], values[j]);
+        final (gone, v) = got[j];
+        if (gone) {
+          c.markSeen(batch[j]);
+          lost++;
+        } else {
+          await _takeStored(c, batch[j], v);
+        }
       }
+    }
+    if (lost > 0) {
+      _log('${c.name}: $lost older messages are no longer available');
+      await _saveProfile();
+    }
+    if (!hidePresence && c.seenFloor != c.ackSent) {
+      await _writeHeader(c);
     }
   }
 
@@ -1298,6 +1950,13 @@ class ChatEngine extends ChangeNotifier {
     final plain = utf8
         .encode(jsonEncode({'seq': c.nextSeq, 'ts': _nowMs(), 'text': trimmed}))
         .length;
+    if (c.isGroup) {
+      // Group messages are stored as they are
+      return max(
+        max(0, plain - c.maxValue),
+        max(0, utf8.encode(trimmed).length - maxTextBytes),
+      );
+    }
     // Encryption tag, base64, then the nonce, signature and JSON around them
     final stored = 4 * ((plain + 16 + 2) ~/ 3) + 150;
     return max(
@@ -1308,61 +1967,89 @@ class ChatEngine extends ChangeNotifier {
 
   Future<void> send(Conversation c, String text) async {
     final trimmed = text.trim();
-    if (trimmed.isEmpty || !c.open || !c.peerJoined || offline || meteredHold) {
+    if (trimmed.isEmpty) {
       return;
     }
     if (excessBytes(c, trimmed) > 0) {
       _log('message too long for this conversation; not sent');
       return;
     }
+    await _post(c, trimmed);
+  }
+
+  /// Send a message, or with [ctl] a group invitation or reply, which the
+  /// other side does not show; [shown] is then what our own history says.
+  Future<void> _post(
+    Conversation c,
+    String text, {
+    Map<String, dynamic>? ctl,
+    String? shown,
+  }) async {
+    if (!c.open || !c.peerJoined || offline || meteredHold) {
+      return;
+    }
     final seq = c.nextSeq++;
-    final entry = ChatMessage(
-      mine: true,
-      seq: seq,
-      ts: _nowMs(),
-      text: trimmed,
-      info: 'sending…',
-    );
-    c.messages.add(entry);
+    final ts = _nowMs();
+    ChatMessage? entry;
+    if (ctl == null || shown != null) {
+      entry = ChatMessage(
+        mine: true,
+        seq: seq,
+        ts: ts,
+        text: shown ?? text,
+        info: 'sending…',
+      );
+      c.messages.add(entry);
+    }
     await _saveProfile();
     notifyListeners();
-    final env = await _seal(
-      c,
-      utf8.encode(jsonEncode({'seq': seq, 'ts': entry.ts, 'text': trimmed})),
+    final plain = utf8.encode(
+      jsonEncode({'seq': seq, 'ts': ts, 'text': text, 'g': ?ctl}),
     );
-    final stored = utf8.encode(jsonEncode(env));
-    final direct = utf8.encode(jsonEncode({'c': c.id, 'e': env}));
 
     final notes = <String>[];
     void note(String n) {
       notes.add(n);
-      entry.info = notes.join(' · ');
+      entry?.info = notes.join(' · ');
       _log('${c.name}: #$seq $n');
       unawaited(_saveProfile());
     }
 
-    // Fast path: not queued, so a dead route cannot delay the DHT write
-    final route = c.peerRoute;
-    if (route != null) {
-      final sw = Stopwatch()..start();
-      unawaited(
-        _rc
-            .appCall(TargetRouteId(routeId: route), direct)
-            .then(
-              (_) => note('acknowledged over route in ${sw.elapsedMilliseconds} ms'),
-              onError: (Object e) => note('route failed'),
-            ),
-      );
+    final Uint8List stored;
+    if (c.isGroup) {
+      // Readable by whoever knows the head record's key: the members
+      stored = plain;
+    } else {
+      final env = await _seal(c, plain);
+      stored = utf8.encode(jsonEncode(env));
+      // Fast path: not queued, so a dead route cannot delay the DHT write
+      final route = c.peerRoute;
+      if (route != null) {
+        final direct = utf8.encode(jsonEncode({'c': c.id, 'e': env}));
+        final sw = Stopwatch()..start();
+        unawaited(
+          _rc.appCall(TargetRouteId(routeId: route), direct).then((_) {
+            c.markAcked(seq);
+            note('acknowledged over route in ${sw.elapsedMilliseconds} ms');
+          }, onError: (Object e) => note('route failed')),
+        );
+      }
     }
 
-    // Reliable path: store in the record for the peer to fetch
+    // Reliable path: store in the record for the others to fetch
     await _serial('store message', () async {
       final sw = Stopwatch()..start();
-      await _retry(
-        'store message',
-        () => _rc.setDHTValue(c.key, c.slot(c.side, seq), stored),
-      );
+      final g = c.group;
+      // With nobody else in a group yet, nothing needs keeping
+      final acked = g == null
+          ? c.ackedFloor
+          : g.members.values.fold(1 << 62, (a, m) => min(a, m.acked));
+      final (key, subkey) = await _place(c, seq, acked);
+      await _retry('store message', () => _rc.setDHTValue(key, subkey, stored));
       await _writeHeader(c);
+      if (key != c.key) {
+        await _rc.flushDHTRecord(key, timeout: const Duration(seconds: 60));
+      }
       await _flush(c, 'message');
       note('stored in DHT in ${sw.elapsedMilliseconds} ms');
     });
@@ -1391,7 +2078,14 @@ class ChatEngine extends ChangeNotifier {
           }
         });
       case VeilidUpdateValueChange(:final key):
-        final c = conversations.where((c) => c.key == key).firstOrNull;
+        final c = conversations
+            .where(
+              (c) =>
+                  c.isGroup
+                  ? c.group!.members.keys.any((h) => _sameRecord(h, key.toString()))
+                  : c.key == key,
+            )
+            .firstOrNull;
         if (c != null) {
           _serial('sync ${c.name}', () => _sync(c));
         }

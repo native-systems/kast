@@ -118,6 +118,13 @@ class _Avatar extends StatelessWidget {
     final color =
         _avatarColors[conversation.notificationId % _avatarColors.length];
     final name = conversation.name.trim();
+    if (conversation.isGroup) {
+      return CircleAvatar(
+        radius: radius,
+        backgroundColor: color,
+        child: Icon(Icons.groups, color: Colors.white, size: radius),
+      );
+    }
     return CircleAvatar(
       radius: radius,
       backgroundColor: color,
@@ -415,8 +422,11 @@ Future<bool> _delete(
     builder: (context) => AlertDialog(
       title: Text('Delete ${c.name}?'),
       content: Text(
-        'The conversation and its messages are removed from this phone and '
-        'cannot be recovered. ${c.name} is not told.',
+        c.isGroup
+            ? 'The group and its messages are removed from this phone and '
+                  'cannot be recovered. The other members are not told.'
+            : 'The conversation and its messages are removed from this phone and '
+                  'cannot be recovered. ${c.name} is not told.',
       ),
       actions: [
         TextButton(
@@ -546,6 +556,42 @@ class ContactsPage extends StatelessWidget {
         await _scan(context);
       case 'paste':
         await _paste(context);
+      case 'group':
+        await _newGroup(context);
+    }
+  }
+
+  Future<void> _newGroup(BuildContext context) async {
+    final contacts = engine.conversations
+        .where((c) => !c.isGroup && c.peerJoined)
+        .toList();
+    if (contacts.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Add a contact first; groups are made of contacts')),
+      );
+      return;
+    }
+    final result = await _showFormSheet<(String, List<Conversation>)>(
+      context,
+      _GroupSheet(
+        contacts: contacts,
+        title: 'New group',
+        hint: 'Name the group and choose who to invite. They join '
+            'the next time they are connected.',
+        action: 'Create group',
+        askName: true,
+      ),
+    );
+    if (result == null || !context.mounted) return;
+    try {
+      final g = await _withProgress(
+        context,
+        'Creating the group…',
+        () => engine.createGroup(result.$1, result.$2),
+      );
+      if (context.mounted) _openChat(context, engine, g);
+    } on Object catch (e) {
+      if (context.mounted) _showError(context, e);
     }
   }
 
@@ -600,8 +646,16 @@ class ContactsPage extends StatelessWidget {
     final text = Theme.of(context).textTheme;
     final last = c.messages.isEmpty ? null : c.messages.last;
     final preview = last == null
-        ? (c.peerJoined ? 'Say hello' : 'Invite not accepted yet')
-        : '${last.mine ? 'You: ' : ''}${last.text}';
+        ? (c.isGroup
+              ? 'No messages yet'
+              : c.peerJoined
+              ? 'Say hello'
+              : 'Invite not accepted yet')
+        : '${last.mine
+              ? 'You: '
+              : last.from != null
+              ? '${last.from}: '
+              : ''}${last.text}';
     final unread = c.unread > 0;
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
@@ -696,6 +750,13 @@ class ContactsPage extends StatelessWidget {
                   Icons.content_paste,
                   'Paste an invite code',
                   'If they sent it to you as text',
+                ),
+                const PopupMenuDivider(),
+                _choice(
+                  'group',
+                  Icons.group_add_outlined,
+                  'New group',
+                  'A conversation with several contacts',
                 ),
               ],
             ),
@@ -976,6 +1037,88 @@ class _ChatLinkStrip extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Choose contacts, and optionally a name, for a group
+class _GroupSheet extends StatefulWidget {
+  const _GroupSheet({
+    required this.contacts,
+    required this.title,
+    required this.hint,
+    required this.action,
+    required this.askName,
+  });
+
+  final List<Conversation> contacts;
+  final String title;
+  final String hint;
+  final String action;
+  final bool askName;
+
+  @override
+  State<_GroupSheet> createState() => _GroupSheetState();
+}
+
+class _GroupSheetState extends State<_GroupSheet> {
+  final _name = TextEditingController();
+  final _chosen = <Conversation>{};
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  bool get _ready =>
+      _chosen.isNotEmpty && (!widget.askName || _name.text.trim().isNotEmpty);
+
+  @override
+  Widget build(BuildContext context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      _SheetHeader(
+        icon: Icons.group_add_outlined,
+        title: widget.title,
+        hint: widget.hint,
+      ),
+      if (widget.askName) ...[
+        TextField(
+          controller: _name,
+          textCapitalization: TextCapitalization.sentences,
+          decoration: _fieldDecoration(context, 'Group name'),
+          onChanged: (_) => setState(() {}),
+        ),
+        const SizedBox(height: 8),
+      ],
+      ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 280),
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            for (final c in widget.contacts)
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                secondary: _Avatar(c, radius: 18),
+                title: Text(c.name),
+                value: _chosen.contains(c),
+                onChanged: (on) => setState(
+                  () => on ?? false ? _chosen.add(c) : _chosen.remove(c),
+                ),
+              ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 12),
+      FilledButton(
+        style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+        onPressed: _ready
+            ? () => Navigator.of(context).pop((_name.text.trim(), _chosen.toList()))
+            : null,
+        child: Text(widget.action),
+      ),
+    ],
+  );
 }
 
 /// An icon and a label, for popup menu entries
@@ -1621,6 +1764,18 @@ class SettingsPage extends StatelessWidget {
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => _chooseMetered(context),
               ),
+              SwitchListTile(
+                contentPadding: pad,
+                secondary: const Icon(Icons.visibility_off_outlined),
+                title: const Text('Hide when I’m online'),
+                subtitle: const Text(
+                  'Contacts always see you as away. Messages then do not '
+                  'arrive instantly: they reach you a few seconds later, and '
+                  'the sender sees one tick, not two.',
+                ),
+                value: engine.hidePresence,
+                onChanged: engine.setHidePresence,
+              ),
               _section(context, 'Advanced'),
               SwitchListTile(
                 contentPadding: pad,
@@ -1826,6 +1981,8 @@ class _ChatPageState extends State<ChatPage> {
         _verify();
       case 'invite':
         _showInvite();
+      case 'members':
+        await _members();
       case 'rename':
         await _rename(context, engine, conv);
       case 'delete':
@@ -1836,8 +1993,128 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  /// Who is in the group; its creator can invite more contacts from here.
+  Future<void> _members() async {
+    final group = conv.group!;
+    final isAdmin = group.admin == conv.record;
+    // true to add members, a conversation id to invite that contact again
+    final add = await showDialog<Object>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Members'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.person_outline),
+                title: const Text('You'),
+                subtitle: isAdmin ? const Text('Created the group') : null,
+              ),
+              for (final m in group.members.values)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.person_outline),
+                  title: Text(m.name),
+                  subtitle: m.head == group.admin
+                      ? const Text('Created the group')
+                      : null,
+                ),
+              for (final e in group.invited.entries)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.schedule),
+                  title: Text(e.value),
+                  subtitle: const Text('Invited, not joined yet'),
+                  trailing: TextButton(
+                    onPressed: () => Navigator.of(context).pop(e.key),
+                    child: const Text('Send again'),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          if (isAdmin)
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Add members'),
+            ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Done'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (add is String) {
+      final contact = engine.conversations.where((c) => c.id == add).firstOrNull;
+      try {
+        if (contact == null) {
+          throw const FormatException('That contact was deleted');
+        }
+        await engine.inviteToGroup(conv, contact);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Invitation sent again to ${contact.name}')),
+          );
+        }
+      } on Object catch (e) {
+        if (mounted) _showError(context, e);
+      }
+      return;
+    }
+    if (add != true) return;
+    final names = group.members.values.map((m) => m.name).toSet();
+    final contacts = engine.conversations
+        .where(
+          (c) =>
+              !c.isGroup &&
+              c.peerJoined &&
+              !group.invited.containsKey(c.id) &&
+              !names.contains(c.name),
+        )
+        .toList();
+    if (contacts.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('All your contacts are already in this group')),
+      );
+      return;
+    }
+    final result = await _showFormSheet<(String, List<Conversation>)>(
+      context,
+      _GroupSheet(
+        contacts: contacts,
+        title: 'Add members',
+        hint: 'They join the next time they are connected.',
+        action: 'Invite',
+        askName: false,
+      ),
+    );
+    if (result == null || !mounted) return;
+    try {
+      for (final c in result.$2) {
+        await engine.inviteToGroup(conv, c);
+      }
+    } on Object catch (e) {
+      if (mounted) _showError(context, e);
+    }
+  }
+
   /// One line about the contact, and whether they can be reached right now.
   (String, bool) _presence() {
+    final group = conv.group;
+    if (group != null) {
+      final waiting = group.invited.length;
+      final count = group.members.length + 1;
+      return (
+        '$count ${count == 1 ? 'member' : 'members'}'
+            '${waiting > 0 ? ' · $waiting invited' : ''}',
+        false,
+      );
+    }
     if (conv.identityChanged) {
       return ('Identity changed · new messages are blocked', false);
     }
@@ -1962,6 +2239,11 @@ class _ChatPageState extends State<ChatPage> {
             PopupMenuButton<String>(
               onSelected: _menu,
               itemBuilder: (context) => [
+                if (conv.isGroup)
+                  const PopupMenuItem(
+                    value: 'members',
+                    child: _MenuRow(Icons.group_outlined, 'Members'),
+                  ),
                 if (conv.safetyCode != null)
                   const PopupMenuItem(
                     value: 'verify',
@@ -2124,6 +2406,17 @@ class _Bubble extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (message.from != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 2),
+                    child: Text(
+                      message.from!,
+                      style: text.labelMedium?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
                 Text(
                   message.text,
                   style: text.bodyLarge?.copyWith(color: foreground),

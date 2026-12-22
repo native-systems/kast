@@ -32,6 +32,29 @@ then no longer fits whenever the route in it is large. The count travels in
 the invite; conversations created before it existed keep 32 subkeys per side
 (31 messages, 4,096 bytes of text).
 
+**Longer history.** A writer never overwrites messages its reader has not
+confirmed. Each header carries a read confirmation (`ack`: everything up to this
+sequence number from the other side has been received). When the ring is full
+and the reader is behind, the writer continues in an extra single-writer record
+of its own, one per page of 127 messages, and lists those records in its header
+(`pages`), along with which page the ring itself holds (`main`). Once the reader
+confirms a page, its record is dropped, and when the reader has caught up
+completely the ring is used again. At most eight extra records are kept per
+side, about 1,000 unread messages; beyond that the oldest page is given up and
+the reader is told that older messages are no longer available.
+
+**Groups.** A group has no shared record. Every member owns a *head* record laid
+out like one side of a conversation (header, ring, extra pages), and reads the
+heads of the others. The creator's header carries the member list. An
+invitation is a control message sent over the existing one-to-one conversation
+with a contact; the contact's app creates its head and replies with its key, and
+the creator adds it to the list, where the other members find it. Each header
+confirms how far its writer has read every other member, which is what lets
+pages be released. Group messages are stored as they are: a head record can only
+be written by its owner and only be read by someone who has its key, which
+members receive through their encrypted one-to-one conversations. Group
+messages travel through the DHT only, without the direct route.
+
 **Invites.** The invite code contains the record key (which includes the
 record's encryption key) and the invitee's writer keypair. Whoever holds the
 code can join, so it must be sent over a channel you trust.
@@ -63,7 +86,13 @@ cargo build
 ./target/debug/kast -p alice chat bob          # type lines to send; ctrl-c to quit
 ./target/debug/kast -p bob send alice "hello"  # send one message and exit
 ./target/debug/kast -p alice contacts
+./target/debug/kast -p alice group-create team bob carol   # invite contacts to a new group
+./target/debug/kast -p alice chat team         # groups are opened by name, like contacts
 ```
+
+A profile handles one conversation at a time, so a group invitation is taken up
+when the invited profile next runs `chat` with the inviter, and the creator
+learns of it when it next runs `chat` with that contact.
 
 `-p` selects a profile. Each profile is a separate identity and Veilid node,
 stored under `.kast/<profile>/`.
@@ -164,9 +193,16 @@ up on missed messages 4.5–8.3 s after returning to the screen (four sessions).
 
 - **Invite codes are bearer secrets.** Compare safety codes to rule out
   interception.
-- **Only the latest 127 messages per side are kept in the DHT.** A peer that
-  stays offline while more than 127 messages are sent to it loses the oldest.
-  Missed messages are fetched sixteen at a time.
+- **About 1,000 unread messages per side are kept in the DHT** (eight extra
+  records of 127 beyond the ring). A peer that stays offline for more than that
+  loses the oldest. How long the network keeps records whose writer stays
+  offline has not been measured. Missed messages are fetched sixteen at a time.
+- **Groups are basic.** Only the creator can add members, nobody can be removed,
+  and leaving is just deleting the group locally. Members are named as the
+  creator named them. There is no order between members' messages beyond their
+  own clocks, and delivery takes seconds because it goes through the DHT. The
+  member list and read confirmations must fit one header, which holds roughly
+  20 members.
 - **No push notifications.** In the default on-demand mode nothing is received,
   and nothing is notified, until the app is opened. Staying connected in the
   background keeps the node and the CPU awake, which costs battery and data.
