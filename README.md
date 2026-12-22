@@ -142,6 +142,11 @@ background service is stopped, and nothing can be sent or received. The choice
 is kept across restarts, so the app does not join the network until it is
 switched back on; it then fetches missed messages from the DHT.
 
+Settings → **Hide when I'm online** stops publishing the private route, so
+contacts always see "Away" and cannot deliver directly: messages then arrive
+through the DHT a few seconds later, and senders get one tick, not two. Read
+confirmations are also held back until the next message is sent.
+
 Settings → **Metered networks** decides what happens on mobile data, or on
 Wi-Fi that Android treats as metered, such as a phone hotspot:
 
@@ -188,6 +193,22 @@ Data use, from Android's per-app counters:
 
 In on-demand mode, rejoining the network took 1.1–2.5 s and the app had caught
 up on missed messages 4.5–8.3 s after returning to the screen (four sessions).
+
+### Longer history and groups
+
+Single runs, Linux profiles on one machine and a Pixel on Wi-Fi.
+
+| Scenario | Result |
+|---|---|
+| 40 messages into a 7-message ring, reader offline (Linux to Linux) | 5 extra records created; all 40 read in order; records released after the confirmation |
+| More than 8 unread pages | Oldest pages given up; reader told "27 older messages are no longer available" and got the remaining 53 in order |
+| 70 messages into a 31-message ring, phone offline | 2 extra records; phone read all 70 in order after reconnecting |
+| 40 messages from the phone, Linux offline | 2 extra records; Linux read all 40 in order |
+| Group of three Linux profiles | Every member received the others' messages; members found each other through the creator's list |
+| Group created on Linux, phone invited | Phone joined by itself; messages exchanged both ways |
+| Group created on the phone with two Linux contacts | Both joined; all three exchanged messages |
+| Group delivery delay | 5 to 30 seconds: change notifications are not always delivered, and polling runs every 20 seconds |
+| Hide when I'm online | Linux contact saw no route; its message reached the phone through the DHT in about 5 seconds |
 
 ## Limits
 

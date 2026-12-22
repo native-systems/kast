@@ -929,8 +929,6 @@ struct Chat {
     peer_route: Option<(String, RouteId)>,
     /// The read confirmation last published in our header
     ack_sent: u64,
-    /// Sequence numbers the peer acknowledged over its route
-    route_acks: (mpsc::UnboundedSender<u64>, mpsc::UnboundedReceiver<u64>),
     /// Group invitations and replies received but not handled yet
     pending_ctl: Vec<GroupCtl>,
 }
@@ -958,7 +956,6 @@ impl Chat {
             own_route: None,
             peer_route: None,
             ack_sent,
-            route_acks: mpsc::unbounded_channel(),
             pending_ctl: Vec::new(),
         })
     }
@@ -1191,9 +1188,6 @@ impl Chat {
         if text.len() > MAX_TEXT {
             return Err(format!("message longer than {MAX_TEXT} bytes").into());
         }
-        while let Ok(acked) = self.route_acks.1.try_recv() {
-            self.contact.acked.insert(acked);
-        }
         let seq = self.contact.next_seq;
         let msg = Message { seq, ts: now_ms(), text: text.to_owned(), g };
         let env = seal(&self.node.api, &self.contact, &serde_json::to_vec(&msg)?)?;
@@ -1216,17 +1210,15 @@ impl Chat {
         if let Some((_, route_id)) = self.peer_route.clone() {
             let rc = self.node.rc.clone();
             let payload = direct;
-            let acks = self.route_acks.0.clone();
             tokio::spawn(async move {
                 let started = Instant::now();
                 match rc.app_call(Target::RouteId(route_id), payload).await {
-                    Ok(_) => {
-                        let _ = acks.send(seq);
-                        status(format!(
-                            "#{seq} acknowledged by peer over route in {} ms",
-                            started.elapsed().as_millis()
-                        ))
-                    }
+                    // Not counted as read: the peer replies before it has saved
+                    // the message, so only its header confirms that
+                    Ok(_) => status(format!(
+                        "#{seq} acknowledged by peer over route in {} ms",
+                        started.elapsed().as_millis()
+                    )),
                     Err(e) => status(format!("#{seq} not delivered over route: {e}")),
                 }
             });

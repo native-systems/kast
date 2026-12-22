@@ -299,14 +299,6 @@ class Conversation {
 
   /// Which of our messages the contact has confirmed receiving
   int ackedFloor = 0;
-  final Set<int> ackedExtra = {};
-
-  void markAcked(int seq) {
-    ackedExtra.add(seq);
-    while (ackedExtra.remove(ackedFloor + 1)) {
-      ackedFloor++;
-    }
-  }
 
   /// Not persisted: the read confirmation last published in our header
   int ackSent;
@@ -1892,10 +1884,6 @@ class ChatEngine extends ChangeNotifier {
     final ack = (header['ack'] as int?) ?? 0;
     if (ack > c.ackedFloor) {
       c.ackedFloor = ack;
-      c.ackedExtra.removeWhere((s) => s <= ack);
-      while (c.ackedExtra.remove(c.ackedFloor + 1)) {
-        c.ackedFloor++;
-      }
     }
     final next = header['next'] as int;
     final wanted = [
@@ -2028,10 +2016,14 @@ class ChatEngine extends ChangeNotifier {
         final direct = utf8.encode(jsonEncode({'c': c.id, 'e': env}));
         final sw = Stopwatch()..start();
         unawaited(
-          _rc.appCall(TargetRouteId(routeId: route), direct).then((_) {
-            c.markAcked(seq);
-            note('acknowledged over route in ${sw.elapsedMilliseconds} ms');
-          }, onError: (Object e) => note('route failed')),
+          // Not counted as read: the peer replies before it has saved the
+          // message, so only its header confirms that
+          _rc
+              .appCall(TargetRouteId(routeId: route), direct)
+              .then(
+                (_) => note('acknowledged over route in ${sw.elapsedMilliseconds} ms'),
+                onError: (Object e) => note('route failed'),
+              ),
         );
       }
     }
