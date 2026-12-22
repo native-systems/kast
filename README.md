@@ -9,7 +9,9 @@ The repository holds two clients that speak the same protocol:
 - a Linux command-line client (Rust, `src/main.rs`)
 - an Android app (Flutter, `app/`)
 
-This is an experiment, not a product. See [Limits](#limits) before relying on it.
+This is an experiment, not a product. See [Limits](#limits) before relying on it,
+and [SECURITY.md](SECURITY.md) for what is protected, with which algorithms, and
+what is not.
 
 ## How it works
 
@@ -101,6 +103,28 @@ learns of it when it next runs `chat` with that contact.
 
 `-p` selects a profile. Each profile is a separate identity and Veilid node,
 stored under `.kast/<profile>/`.
+
+### Extra encryption
+
+A second layer of encryption can be added per contact, on top of the standard
+one. Both sides must set the same kind. [SECURITY.md](SECURITY.md#extra-encryption)
+describes what each kind adds.
+
+```
+kast -p alice extra bob                          # show the current setting
+kast -p alice extra bob psk "a long passphrase"  # a secret both sides type in
+kast -p alice extra bob mlkem                    # post-quantum: prints your ML-KEM-768 public key
+kast -p alice extra bob mlkem <bob's public key> # ...then add the contact's key
+kast -p alice extra bob mlkem --seed <base64>    # use your own key pair, given as its 64-byte seed
+kast -p alice extra bob pgp <fingerprint>        # OpenPGP, to a key in your gpg keyring
+kast -p alice extra bob off
+```
+
+With `pgp`, the client calls your own `gpg` to sign and encrypt each message, so
+your keys stay in your keyring (`--signer` picks the signing key). The contact's
+public key must be in the keyring, and is named by its full fingerprint.
+
+`cargo test` runs the client's unit tests.
 
 ## Store server and pictures
 
@@ -196,6 +220,21 @@ Settings → **Hide when I'm online** stops publishing the private route, so
 contacts always see "Away" and cannot deliver directly: messages then arrive
 through the DHT a few seconds later, and senders get one tick, not two. Read
 confirmations are also held back until the next message is sent.
+
+A conversation's menu → **Extra encryption** adds a second layer for that
+contact: a shared secret, post-quantum keys (ML-KEM-768) or OpenPGP keys. The
+page shows your public key and its fingerprint, sends or copies it, and takes
+the contact's key from a message they sent or from the clipboard. Messages
+protected by the layer carry a small lock beside their time; one that arrives
+without it is marked "Not protected by the extra encryption", and the message
+field stays disabled until the layer is fully set up. Your OpenPGP key is
+created or imported under Settings → **OpenPGP key**.
+
+Settings → **Privacy and security** also offers **Hide message text in
+notifications** and **Block screenshots**. Conversations and keys are stored
+encrypted with a key held by the Android Keystore, and the app is left out of
+Android backups and device transfers. Settings → **Write a debug log** (off by
+default) copies the activity log to the system log.
 
 Settings → **Metered networks** decides what happens on mobile data, or on
 Wi-Fi that Android treats as metered, such as a phone hotspot:
@@ -315,7 +354,15 @@ it through a tunnel over adb.
 - **Private routes are sometimes unavailable.** Veilid occasionally fails to
   build one for a minute or more; the app keeps retrying and uses the DHT path
   meanwhile.
-- **One device per identity.** There is no multi-device sync, no groups, no
-  attachments, and no message deletion.
-- **Linux client stores keys in plain files** under `.kast/`.
+- **One device per identity.** There is no multi-device sync, no backup, and no
+  message deletion.
+- **No forward secrecy.** A conversation's keys never change, with or without
+  extra encryption.
+- **Extra encryption is per contact and not for groups.** Messages in transit
+  when its setting changes cannot be read afterwards. With post-quantum keys a
+  message holds about 900 characters.
+- **The Android build is signed with the debug key**, so it is not fit for
+  distribution.
+- **Linux client stores keys in plain files** under `.kast/`, readable only by
+  their owner.
 - **No iOS build.**

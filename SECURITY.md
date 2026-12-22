@@ -1,0 +1,326 @@
+# Security of Kast
+
+This document says what Kast protects, with which algorithms, and where the
+protection stops. It describes the code in this repository: the Linux client
+(`src/main.rs`), the Android app (`app/`) and the optional store server
+(`server/`).
+
+Kast is a proof of concept. Its protocol has not been reviewed by anyone
+outside the project, and neither has Veilid 0.6 as used here. The section
+[Known gaps](#known-gaps) lists what separates it from an app that people
+could rely on for their safety. Read it before trusting Kast with anything
+that matters.
+
+## Summary
+
+| Question | Answer |
+| --- | --- |
+| Who can read a one-to-one message? | The two people in the conversation. |
+| Who can read a group message? | Anyone who holds the group's record keys: its members. See [Groups](#groups). |
+| Is there a server? | No. Messages are stored in Veilid's distributed hash table (DHT) and sent over Veilid routes. A store server for pictures is optional and off unless you add one. |
+| What does the network see? | Encrypted values, their sizes and the times they change. Not names, not text. See [What others can observe](#what-others-can-observe). |
+| Does it resist a future quantum computer? | Not by default. A per-contact second layer adds that: see [Extra encryption](#extra-encryption). |
+| Is past traffic safe if a phone is seized later? | No. There is no forward secrecy: see [Known gaps](#known-gaps). |
+
+## What Kast defends against
+
+- **Other users of the network and the nodes that store or relay data.** They
+  hold only encrypted values and cannot read or alter messages without being
+  noticed.
+- **Someone who learns a conversation's record key** but not the
+  participants' secret keys, for example from an old invite. They can fetch
+  the stored values but not decrypt the messages, and cannot write to the
+  record.
+- **Someone who swaps keys during the invitation**, if the two people compare
+  the safety code.
+- **A lost phone that is locked**, to the extent that Android's file
+  encryption and Keystore hold: see [On the device](#on-the-device).
+
+It does not defend against malware on a participant's device, against a
+participant who shares what they received, or against someone watching the
+network closely enough to correlate traffic: see
+[What others can observe](#what-others-can-observe).
+
+## Algorithms
+
+Everything in the base protocol uses the primitives of Veilid's `VLD0`
+crypto system, called through Veilid's API. Kast contains no implementation
+of these itself.
+
+| Purpose | Algorithm |
+| --- | --- |
+| Signatures | Ed25519 (pre-hashed, with Veilid's signing domain) |
+| Key agreement | X25519, on keys converted from the Ed25519 keys; the result is hashed with BLAKE3 and a domain string |
+| Message encryption | XChaCha20-Poly1305, 192-bit random nonce |
+| Hashing | BLAKE3 |
+| Key from a passphrase | Argon2id, Veilid's default parameters |
+| Random numbers | The operating system's generator, through Veilid |
+
+The second layer adds, when turned on:
+
+| Purpose | Algorithm | Implementation |
+| --- | --- | --- |
+| Post-quantum key transport | ML-KEM-768 (FIPS 203) | Linux: RustCrypto `ml-kem`. App: `pqcrypto`, pure Dart |
+| OpenPGP | Whatever the keys use; keys made in the app are Ed25519 with Curve25519 | Linux: the user's `gpg`. App: `dart_pg`, pure Dart |
+
+## One-to-one conversations
+
+### Identities and the invitation
+
+There are no accounts. For every conversation, each side makes a fresh
+Ed25519 key pair, so two conversations of the same person cannot be linked by
+their keys.
+
+The inviter creates a DHT record with two writers, one per side, and gives
+the invitee an invite code: the conversation's id, the record's key with its
+encryption key, and the secret key of the invitee's writer. The invite code
+is a secret until it is used. Anyone who obtains it first can join in the
+invitee's place, and anyone who obtains it later can read the stored values,
+though not the messages inside them.
+
+Each side publishes its public key in a header in the record. This is the
+weak moment of the design: whoever can write to the record during the
+invitation could publish their own key. The **safety code** exists to detect
+that.
+
+### Safety code
+
+The safety code is the first 128 bits of the BLAKE3 hash of the two public
+keys, in sorted order, shown as eight groups of four hex digits. Both sides
+see the same code if and only if they hold each other's real keys. Comparing
+it in person or on a call is the only protection against a key swapped during
+the invitation, and Kast cannot do it for you.
+
+### A message
+
+1. The message is a small JSON object: a sequence number, a timestamp, the
+   text, and optionally the description of a picture.
+2. The sender signs `kast1|<conversation id>|<message>` with their Ed25519
+   key. The conversation id in the signed data stops a message from being
+   replayed into another conversation.
+3. The message is encrypted with XChaCha20-Poly1305 under the shared secret
+   that X25519 gives for the two conversation keys, with a random nonce.
+4. Nonce, signature and ciphertext are stored in the sender's part of the
+   record, and also sent directly over a Veilid private route when the
+   contact has one.
+
+The receiver decrypts, checks the signature against the contact's key, and
+accepts each sequence number once, so a stored message cannot be replayed.
+
+The shared secret is the same for the whole life of the conversation. There
+is no ratchet: see [Known gaps](#known-gaps).
+
+### Storage in the DHT
+
+Veilid encrypts the values of a record with the record's own encryption key,
+which is part of the record key in the invite, and signs them with the
+writer's key. The nodes that store a record do not have its encryption key.
+Kast's own encryption sits inside that.
+
+Messages wait in the record until the contact has read them. The reader
+confirms up to which message it has read, in its own header, and the sender
+then reuses the space. A message that could never be read (damaged, or
+protected by a layer the reader does not have) is counted as read, so that it
+does not block the ones after it; the reader sees a placeholder.
+
+## Groups
+
+A group has no shared record. Each member owns a record that the others read,
+and the list of members' records travels to each member through their
+encrypted one-to-one conversations.
+
+Group messages are **not** signed or encrypted by Kast. They are protected
+only by Veilid's record encryption, whose key every member holds, and each
+record can be written only by its owner. This means:
+
+- Anyone who obtains a member's record key can read what that member writes
+  to the group, including a former member: nobody can be removed.
+- A member cannot write as another member, since the records have different
+  owners.
+- The extra encryption layer does not apply to groups.
+
+The statement "end-to-end encrypted" holds for groups only in this weaker
+sense.
+
+## Pictures
+
+A picture is encrypted with XChaCha20-Poly1305 under a fresh random key before
+it leaves the device. The key and nonce travel inside the message, so
+whatever protects the message protects the picture. The encrypted picture is
+stored either:
+
+- **in the DHT**, cut into parts of 32 kB across one or more records made for
+  it, or
+- **on a store server**, if the sender has added one in Settings. The server
+  sees the encrypted bytes, their size, the time and the network address of
+  whoever uploads and fetches. The connection to it is plain HTTP in this
+  version. A receiver fetches automatically only from servers on its own
+  list, and otherwise asks first, because fetching reveals its address to a
+  server chosen by the sender.
+
+The app re-encodes pictures before sending, which removes most metadata.
+Whether location data is always removed has not been verified.
+
+## Extra encryption
+
+A conversation can carry a second layer, chosen per contact and turned on by
+both sides (app: conversation menu, "Extra encryption"; Linux:
+`kast extra <contact> <kind> …`). The text and the picture description are
+encrypted first by the layer, and the result is then signed and encrypted as
+any other message. The layer adds protection and never replaces the base
+protocol: if the layer were broken, messages would be as safe as without it.
+
+Inside the layer, the payload names its conversation and its sequence number,
+and the receiver checks both, so a payload cannot be moved to another message.
+
+| Kind | How the key is obtained | What it adds |
+| --- | --- | --- |
+| **Shared secret** | Argon2id of a passphrase both sides typed, salted with the conversation id | A key that never crossed the network. Also resists a quantum computer, as far as the passphrase is strong. |
+| **Post-quantum keys** | Each message carries an ML-KEM-768 ciphertext for the contact's public key; the message key is the BLAKE3 hash of the secret it carries | Messages recorded today stay confidential even if X25519 is broken later. |
+| **OpenPGP keys** | An OpenPGP message, signed by the sender and encrypted to the contact | Keys the user already controls and can keep on other devices; a second, independent signature. |
+
+For the first two, the payload is encrypted with XChaCha20-Poly1305 under a
+random nonce, with the kind, the conversation id and the sequence number as
+associated data.
+
+### What the post-quantum layer does and does not do
+
+It protects **confidentiality** against an adversary who records traffic now
+and gains a quantum computer later. Authenticity still rests on Veilid's
+Ed25519 signatures: an adversary with a quantum computer at the time of the
+conversation could forge messages. The exchange of ML-KEM public keys is not
+itself post-quantum authenticated, so compare the key fingerprints (the first
+128 bits of the key's SHA-256) in person or on a call. The network layer
+beneath, Veilid's own node-to-node encryption, is not post-quantum.
+
+You can let the app or the client make a key pair, or supply your own as its
+64-byte seed. Each ML-KEM message carries about 2 kB of key material, which
+leaves room for roughly 900 characters of text.
+
+### Rules the layer enforces
+
+- With a layer set, a message is never sent without it. If sealing fails, an
+  empty placeholder is sent in its place and the message is shown as not
+  sent.
+- A message that arrives without the layer while one is set is shown with a
+  warning that it was not protected. The one exception is a public key for
+  the layer, which is public by nature and must be able to arrive before the
+  layer works.
+- A message that cannot be opened is never shown as text.
+- Messages in transit when the setting changes cannot be read afterwards.
+
+### Limits of the layer
+
+- It does not hide that a message was sent, when, or roughly how large it is.
+- The shared secret is only as strong as the passphrase. Twelve characters is
+  the minimum the clients accept, not a recommendation.
+- No layer gives forward secrecy. All three use long-lived keys.
+- The Dart libraries `pqcrypto` and `dart_pg` have, to our knowledge, not been
+  independently audited, and being pure Dart they are unlikely to run in
+  constant time. This is a further reason why the layer is only ever added on
+  top of the base encryption.
+- An imported OpenPGP private key is stored on the phone with its passphrase,
+  protected like the rest of the profile. Hardware tokens are not supported
+  in the app. On Linux, `gpg` keeps the keys and can use a token.
+
+## On the device
+
+### Android
+
+- **Profile.** Conversations, their secret keys, message history and settings
+  are stored in one file, encrypted with AES-256-GCM. Its key is itself
+  encrypted by a key that the Android Keystore generates and does not release,
+  so a copy of the file is of no use on another device. The key is not bound
+  to the screen lock: while the phone runs, the app can open the profile
+  without the user being present.
+- **Pictures** received or sent are stored unencrypted in the app's private
+  directory, relying on Android's file encryption. So is Veilid's own state.
+- **Backups.** The app is excluded from Android cloud backups and
+  device-to-device transfers. Moving to a new phone means new conversations.
+- **Screenshots** can be blocked in Settings, which also blanks the preview in
+  the list of recent apps.
+- **Notifications** show the message text unless "Hide message text in
+  notifications" is on.
+- **Logs.** The app writes to the system log only when "Write a debug log" is
+  on. The app's own lines contain the names of contacts and timings, not
+  message text or keys; Veilid's warnings are copied as Veilid writes them.
+- **There is no app lock**: whoever holds the unlocked phone can read the
+  conversations.
+
+### Linux
+
+The profile, with its secret keys, is a plain JSON file readable only by its
+owner (mode 0600, in a directory of mode 0700). Veilid's keys are stored
+without the system keyring. Treat the data directory as you would an SSH
+private key, and use disk encryption.
+
+## What others can observe
+
+Kast hides content, not all traffic patterns.
+
+- **Nodes that store a record** see its key, the size of each value and when
+  each changes. Someone who knows a record key can therefore watch how active
+  a conversation is.
+- **Your contacts** learn that you are online when you publish a route for
+  direct delivery. "Hide when I'm online" stops that, at the price of slower
+  delivery.
+- **Network addresses.** Veilid routes messages and DHT operations through
+  other nodes with its default safety settings, so the nodes storing your
+  data should not learn your address. Kast has not verified this
+  independently, and Veilid does not claim to resist an adversary who can
+  observe much of the network. Your internet provider can see that you use
+  Veilid.
+- **A store server**, if you use one, sees addresses and timings as described
+  under [Pictures](#pictures).
+- **The QR scanner** in the app is Google's ML Kit, which reports usage
+  statistics to Google. It does not send the scanned content, but it does
+  reveal that the scanner was used.
+
+## Known gaps
+
+These are the reasons not to rely on Kast for anything that matters yet,
+roughly in order of weight.
+
+1. **No forward secrecy and no recovery after a compromise.** A
+   conversation's keys never change. Someone who obtains a device's keys can
+   read every past message they recorded and every future one. Fixing this
+   means a ratchet such as Signal's Double Ratchet, which is a change of
+   protocol.
+2. **No independent review** of the protocol, of this code, or of the pure
+   Dart cryptographic libraries.
+3. **Groups are weaker** than one-to-one conversations, as described above,
+   and members cannot be removed.
+4. **The release build is signed with Android's debug key.** Anyone can make
+   an update that Android accepts in place of the app. A real release needs a
+   private signing key kept by the publisher.
+5. **Keys are verified by hand.** Nothing tells you if a contact's key
+   changes, because it never does; but nothing protects an invitation whose
+   safety code was not compared.
+6. **Traffic analysis** is possible for whoever knows a record key or watches
+   enough of the network.
+7. **One device per person.** There is no way to move or link devices, and no
+   backup.
+8. **Stored data expires.** A message or picture waits in the DHT only as
+   long as the network keeps the record; how long that is while the sender
+   stays offline has not been measured.
+9. **No app lock**, and pictures are stored unencrypted on the device.
+10. **The store server speaks plain HTTP** and has no access control.
+11. **The Android app depends on Google's ML Kit** for scanning QR codes.
+12. **Only Android and Linux** exist. Nothing here has been built for iOS.
+
+## What has been tested
+
+The repository's tests cover the pieces that can be checked without a
+network: sequence tracking, paging, value size limits, the binding of the
+second layer to its message, ML-KEM round trips, the agreement of both
+clients on an ML-KEM key's fingerprint, and OpenPGP sealing, signing and
+rejection of a wrong signer or recipient (`cargo test`, and `flutter test` in
+`app/`).
+
+The README lists what was tried by hand between real devices. None of this is
+a substitute for a review.
+
+## Reporting a problem
+
+There is no security contact yet. Until the project has one, report problems
+to its maintainers directly and not in a public issue.

@@ -32,6 +32,8 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:veilid/veilid.dart';
 
+import 'extra_layer.dart';
+
 /// Subkeys per side in new conversations. Veilid limits each value to 1 MiB
 /// divided by the record's subkey count, so more subkeys keep more messages
 /// but make the longest possible one shorter: 128 per side keeps 127 messages
@@ -80,6 +82,7 @@ class ChatMessage {
     this.from,
     this.media,
     this.file,
+    this.extra,
   });
 
   factory ChatMessage.fromJson(Map<String, dynamic> j) => ChatMessage(
@@ -91,6 +94,7 @@ class ChatMessage {
     from: j['from'] as String?,
     media: j['m'] as Map<String, dynamic>?,
     file: j['file'] as String?,
+    extra: j['x'] as String?,
   );
 
   final bool mine;
@@ -112,7 +116,17 @@ class ChatMessage {
   bool fetchFailed = false;
 
   /// What stands for the message in a list or a notification
-  String get summary => text.isNotEmpty || media == null ? text : 'Picture';
+  String get summary => broken
+      ? 'Message that could not be read'
+      : keyLabel ?? (text.isNotEmpty || media == null ? text : 'Picture');
+
+  /// What to show in place of the text when the message is a public key for
+  /// the extra layer
+  String? get keyLabel => text.startsWith(kemPrefix) && kemParse(text) != null
+      ? 'Post-quantum public key'
+      : looksLikePgpPublic(text)
+      ? 'OpenPGP public key'
+      : null;
 
   /// Whether the picture is kept in a DHT record instead of on a server
   bool get overVeilid => ((media?['u'] as String?) ?? '').startsWith(inDht);
@@ -123,6 +137,18 @@ class ChatMessage {
 
   /// How the message travelled; shown when delivery details are turned on
   String info;
+
+  /// What the conversation's extra encryption did for this message: its kind
+  /// ('psk', 'mlkem' or 'pgp') when it protected it, 'missing' when it was
+  /// set but the message came without it, 'failed' when it could not be
+  /// opened or applied, 'unreadable' when the message itself could not be
+  String? extra;
+
+  /// Whether the extra layer protected this message
+  bool get extraOk => extra == 'psk' || extra == 'mlkem' || extra == 'pgp';
+
+  /// Whether there is nothing to show but that something went wrong
+  bool get broken => extra == 'failed' || extra == 'unreadable';
 
   /// Whether our message is safely stored on the network for the contact
   bool get stored => info.contains('stored in DHT');
@@ -139,6 +165,7 @@ class ChatMessage {
     if (from != null) 'from': from,
     if (media != null) 'm': media,
     if (file != null) 'file': file,
+    if (extra != null) 'x': extra,
   };
 }
 
@@ -282,6 +309,13 @@ class Conversation {
     c.seenExtra.addAll(((j['seen_extra'] as List?) ?? []).cast<int>());
     c.unread = (j['unread'] as int?) ?? 0;
     c.archived = (j['archived'] as bool?) ?? false;
+    final x = j['extra'] as Map<String, dynamic>?;
+    if (x != null) {
+      c.extraKind = x['kind'] as String?;
+      c.extraSecret = x['secret'] as String?;
+      c.kemSeed = x['kem_seed'] as String?;
+      c.extraPeerKey = x['peer_key'] as String?;
+    }
     c.messages.addAll(
       ((j['history'] as List?) ?? []).map(
         (m) => ChatMessage.fromJson(m as Map<String, dynamic>),
@@ -363,6 +397,22 @@ class Conversation {
   /// Kept out of the main list until a new message arrives
   bool archived = false;
 
+  /// The second layer of encryption agreed with the contact: 'psk' (a shared
+  /// secret), 'mlkem' (ML-KEM-768 keys), 'pgp' (OpenPGP keys) or none
+  String? extraKind;
+
+  /// psk: the secret both sides typed in
+  String? extraSecret;
+
+  /// mlkem: the seed of our key pair, base64; kept when the layer is off
+  String? kemSeed;
+
+  /// mlkem: the contact's public key, base64. pgp: their armored public key
+  String? extraPeerKey;
+
+  /// psk: the key the secret stands for, worked out once
+  SharedSecret? pskKey;
+
   // Not persisted
   bool open = false;
 
@@ -410,6 +460,13 @@ class Conversation {
         '${e.key}': {'key': e.value.key, 'owner': e.value.owner},
     },
     'acked_floor': ackedFloor,
+    if (extraKind != null || kemSeed != null)
+      'extra': {
+        'kind': extraKind,
+        'secret': extraSecret,
+        'kem_seed': kemSeed,
+        'peer_key': extraPeerKey,
+      },
   };
 }
 
@@ -490,6 +547,29 @@ class ChatEngine extends ChangeNotifier {
   /// Whether a new message brings an archived conversation back to the main list
   bool unarchiveOnMessage = true;
 
+  /// Notifications say only that a message came, not what it says
+  bool hideNotificationText = false;
+
+  /// The system may not take screenshots of the app or show it in the list
+  /// of recent apps
+  bool blockScreenshots = false;
+
+  /// Write what the app does to the system log, with contact names in it
+  bool debugLog = false;
+
+  /// Our OpenPGP key for the extra layer, armored, and what unlocks it
+  String? pgpKey;
+  String? pgpPassphrase;
+  PgpInfo? pgpInfo;
+
+  /// The saved profile, encrypted with a key held by the Android Keystore
+  late File _sealedFile;
+
+  /// Set when a saved profile exists but cannot be opened: nothing may then
+  /// be written over it
+  bool _profileLocked = false;
+  bool _sealedNoted = false;
+
   /// Whether to keep contacts from seeing when we are connected: no route is
   /// published, so they cannot deliver directly, and read confirmations wait
   /// until we send something ourselves
@@ -554,7 +634,10 @@ class ChatEngine extends ChangeNotifier {
   }
 
   void _log(String line) {
-    debugPrint('[kast] $line');
+    // Lines name contacts, so they reach the system log only when asked for
+    if (debugLog || kDebugMode) {
+      debugPrint('[kast] $line');
+    }
     log.add(line);
     if (log.length > 200) {
       log.removeAt(0);
@@ -593,12 +676,33 @@ class ChatEngine extends ChangeNotifier {
   Future<void> _loadProfile() async {
     final dir = await getApplicationSupportDirectory();
     _profileFile = File('${dir.path}/kast_profile_v3.json');
+    _sealedFile = File('${dir.path}/kast_profile_v4.bin');
     _mediaDir = Directory('${dir.path}/media');
-    if (!_profileFile.existsSync()) {
+    final String text;
+    if (_sealedFile.existsSync()) {
+      try {
+        final opened = await _native.invokeMethod<Uint8List>('openProfile', {
+          'data': await _sealedFile.readAsBytes(),
+        });
+        text = utf8.decode(opened!);
+      } on Object catch (e) {
+        // Never start afresh over conversations that exist but cannot be
+        // opened: the next save would destroy them
+        _profileLocked = true;
+        throw StateError('The saved conversations could not be unlocked: $e');
+      }
+    } else if (_profileFile.existsSync()) {
+      // From before profiles were encrypted; the next save converts it
+      text = await _profileFile.readAsString();
+    } else {
       return;
     }
-    final j =
-        jsonDecode(await _profileFile.readAsString()) as Map<String, dynamic>;
+    final j = jsonDecode(text) as Map<String, dynamic>;
+    hideNotificationText = (j['hide_notification_text'] as bool?) ?? false;
+    blockScreenshots = (j['block_screenshots'] as bool?) ?? false;
+    debugLog = (j['debug_log'] as bool?) ?? false;
+    pgpKey = j['pgp_key'] as String?;
+    pgpPassphrase = j['pgp_passphrase'] as String?;
     backgroundReceive = (j['background_receive'] as bool?) ?? false;
     offline = (j['offline'] as bool?) ?? false;
     checkMinutes = (j['check_minutes'] as int?) ?? 0;
@@ -632,9 +736,16 @@ class ChatEngine extends ChangeNotifier {
   }
 
   Future<void> _writeProfile() async {
-    final tmp = File('${_profileFile.path}.tmp');
-    await tmp.writeAsString(
+    if (_profileLocked) {
+      return;
+    }
+    final bytes = utf8.encode(
       jsonEncode({
+        'hide_notification_text': hideNotificationText,
+        'block_screenshots': blockScreenshots,
+        'debug_log': debugLog,
+        'pgp_key': pgpKey,
+        'pgp_passphrase': pgpPassphrase,
         'background_receive': backgroundReceive,
         'offline': offline,
         'check_minutes': checkMinutes,
@@ -648,7 +759,43 @@ class ChatEngine extends ChangeNotifier {
         'contacts': conversations.map((c) => c.toJson()).toList(),
       }),
     );
-    await tmp.rename(_profileFile.path);
+    Uint8List? sealed;
+    try {
+      sealed = await _native.invokeMethod<Uint8List>('sealProfile', {
+        'data': bytes,
+      });
+    } on Object catch (e) {
+      debugPrint('[kast] profile not encrypted: $e');
+    }
+    if (sealed == null) {
+      if (_sealedFile.existsSync()) {
+        // An unencrypted copy beside the encrypted one would be ignored at
+        // the next start: better to keep the last good state
+        return;
+      }
+      final tmp = File('${_profileFile.path}.tmp');
+      await tmp.writeAsBytes(bytes, flush: true);
+      await tmp.rename(_profileFile.path);
+      return;
+    }
+    final tmp = File('${_sealedFile.path}.tmp');
+    await tmp.writeAsBytes(sealed, flush: true);
+    await tmp.rename(_sealedFile.path);
+    if (!_sealedNoted) {
+      _sealedNoted = true;
+      _log('profile stored encrypted (${sealed.length} bytes)');
+    }
+    if (_profileFile.existsSync()) {
+      // The unencrypted profile goes only once the new one is known to open
+      try {
+        final back = await _native.invokeMethod<Uint8List>('openProfile', {
+          'data': sealed,
+        });
+        if (back != null && listEquals(back, bytes)) {
+          await _profileFile.delete();
+        }
+      } on Object catch (_) {}
+    }
   }
 
   // ---------------------------------------------------------------- startup
@@ -669,6 +816,19 @@ class ChatEngine extends ChangeNotifier {
         return null;
       });
       await _loadProfile();
+      if (blockScreenshots) {
+        try {
+          await _native.invokeMethod<void>('setSecure', {'on': true});
+        } on Object catch (_) {}
+      }
+      if (pgpKey case final key?) {
+        final pass = pgpPassphrase ?? '';
+        try {
+          pgpInfo = await compute(pgpPrivateInfo, (key, pass));
+        } on Object catch (e) {
+          _log('OpenPGP key not usable: $e');
+        }
+      }
       try {
         await _native.invokeMethod<void>('ready');
         // False when Android started the app for a background check
@@ -838,10 +998,11 @@ class ChatEngine extends ChangeNotifier {
     final digest = await _cs.generateHash(utf8.encode(pair));
     final hex = digest.value
         .toBytes()
-        .sublist(0, 8)
+        // 128 bits: too many for anyone to search for a look-alike pair of keys
+        .sublist(0, 16)
         .map((b) => b.toRadixString(16).padLeft(2, '0'))
         .join();
-    c.safetyCode = [for (var i = 0; i < 16; i += 4) hex.substring(i, i + 4)]
+    c.safetyCode = [for (var i = 0; i < 32; i += 4) hex.substring(i, i + 4)]
         .join(' ');
   }
 
@@ -993,6 +1154,312 @@ class ChatEngine extends ChangeNotifier {
         }
       }
     });
+  }
+
+  Future<void> setHideNotificationText(bool value) async {
+    hideNotificationText = value;
+    await _saveProfile();
+    notifyListeners();
+  }
+
+  Future<void> setBlockScreenshots(bool value) async {
+    blockScreenshots = value;
+    await _saveProfile();
+    try {
+      await _native.invokeMethod<void>('setSecure', {'on': value});
+    } on Object catch (_) {}
+    notifyListeners();
+  }
+
+  Future<void> setDebugLog(bool value) async {
+    debugLog = value;
+    await _saveProfile();
+    notifyListeners();
+  }
+
+  /// What a notification may say about a message
+  String _notice(String text) => hideNotificationText ? 'New message' : text;
+
+  // ------------------------------------------------------- extra encryption
+  /// Whether messages can be sent under the conversation's extra layer; true
+  /// when it has none
+  bool extraReady(Conversation c) => switch (c.extraKind) {
+    null => true,
+    'psk' => c.extraSecret != null,
+    'mlkem' => c.kemSeed != null && c.extraPeerKey != null,
+    'pgp' => c.extraPeerKey != null && pgpKey != null,
+    _ => false,
+  };
+
+  /// Our ML-KEM public key for a conversation, made on first use
+  Future<Uint8List> kemOwnPublic(Conversation c) async {
+    if (c.kemSeed == null) {
+      c.kemSeed = base64.encode(await _cs.randomBytes(64));
+      await _saveProfile();
+    }
+    return kemPublic(base64.decode(c.kemSeed!));
+  }
+
+  /// Use our own ML-KEM key pair, given as its 64-byte seed in base64.
+  /// Returns what is wrong with it, or null.
+  Future<String?> setKemSeed(Conversation c, String seed) async {
+    try {
+      final raw = base64.decode(seed.trim());
+      if (raw.length != 64) {
+        return 'A seed is 64 bytes in base64';
+      }
+      kemPublic(raw);
+      c.kemSeed = base64.encode(raw);
+    } on Object {
+      return 'That is not a valid seed';
+    }
+    await _saveProfile();
+    notifyListeners();
+    return null;
+  }
+
+  /// Set or clear a conversation's extra layer. Returns what is wrong, or
+  /// null.
+  Future<String?> setExtra(
+    Conversation c,
+    String? kind, {
+    String? secret,
+    String? peerKey,
+  }) async {
+    switch (kind) {
+      case null:
+        break;
+      case 'psk':
+        if (secret == null || secret.runes.length < 12) {
+          return 'The secret needs at least 12 characters';
+        }
+        c.extraSecret = secret;
+      case 'mlkem':
+        await kemOwnPublic(c);
+        if (peerKey != null && peerKey.trim().isNotEmpty) {
+          final raw = kemParse(peerKey);
+          if (raw == null) {
+            return 'That is not an ML-KEM-768 public key';
+          }
+          c.extraPeerKey = base64.encode(raw);
+        } else if (c.extraKind != 'mlkem') {
+          c.extraPeerKey = null;
+        }
+      case 'pgp':
+        if (pgpKey == null) {
+          return 'Create or import your own OpenPGP key first';
+        }
+        if (peerKey != null && peerKey.trim().isNotEmpty) {
+          try {
+            c.extraPeerKey = (await compute(
+              pgpPublicInfo,
+              peerKey,
+            )).publicArmored;
+          } on Object {
+            return 'That is not an OpenPGP public key';
+          }
+        } else if (c.extraKind != 'pgp') {
+          c.extraPeerKey = null;
+        }
+      default:
+        return 'Unknown kind';
+    }
+    if (kind != c.extraKind && kind != 'mlkem' && kind != 'pgp') {
+      c.extraPeerKey = null;
+    }
+    if (kind != 'psk') {
+      c.extraSecret = null;
+    }
+    c.pskKey = null;
+    c.extraKind = kind;
+    await _saveProfile();
+    _log('${c.name}: extra encryption ${kind ?? 'off'}');
+    notifyListeners();
+    return null;
+  }
+
+  /// Make our OpenPGP key. Returns what went wrong, or null.
+  Future<String?> createPgpKey(String name) async {
+    final user = name.trim().isEmpty ? 'Kast user' : name.trim();
+    // The key is as safe as the rest of the profile it is stored in; the
+    // passphrase only satisfies the format
+    final pass = base64.encode(await _cs.randomBytes(24));
+    try {
+      final armored = await compute(pgpGenerate, (user, pass));
+      return await _usePgpKey(armored, pass);
+    } on Object catch (e) {
+      _log('OpenPGP key not created: $e');
+      return 'The key could not be created';
+    }
+  }
+
+  /// Use an OpenPGP private key made elsewhere.
+  Future<String?> importPgpKey(String armored, String passphrase) =>
+      _usePgpKey(armored.trim(), passphrase);
+
+  Future<String?> _usePgpKey(String armored, String passphrase) async {
+    try {
+      pgpInfo = await compute(pgpPrivateInfo, (armored, passphrase));
+    } on Object catch (e) {
+      _log('OpenPGP key not usable: $e');
+      return 'That key could not be opened: check the key and its passphrase';
+    }
+    pgpKey = armored;
+    pgpPassphrase = passphrase;
+    await _saveProfile();
+    notifyListeners();
+    return null;
+  }
+
+  Future<void> removePgpKey() async {
+    pgpKey = null;
+    pgpPassphrase = null;
+    pgpInfo = null;
+    await _saveProfile();
+    notifyListeners();
+  }
+
+  /// The fingerprint of the contact's key as set for the extra layer
+  Future<String?> extraPeerFingerprint(Conversation c) async {
+    final key = c.extraPeerKey;
+    if (key == null) return null;
+    try {
+      return switch (c.extraKind) {
+        'mlkem' => kemFingerprint(base64.decode(key)),
+        'pgp' => (await compute(pgpPublicInfo, key)).fingerprint,
+        _ => null,
+      };
+    } on Object {
+      return null;
+    }
+  }
+
+  /// The newest key of a kind that the contact sent as a message
+  String? keyTheySent(Conversation c, String kind) {
+    for (final m in c.messages.reversed) {
+      if (m.mine) continue;
+      if (kind == 'pgp' && looksLikePgpPublic(m.text)) return m.text;
+      if (kind == 'mlkem' && kemParse(m.text) != null) return m.text;
+    }
+    return null;
+  }
+
+  Future<SharedSecret> _pskKey(Conversation c) async =>
+      c.pskKey ??= await _cs.deriveSharedSecret(
+        utf8.encode(c.extraSecret!),
+        (await _cs.generateHash(utf8.encode('$xDomain-psk|${c.id}'))).value
+            .toBytes(),
+      );
+
+  Future<SharedSecret> _kemKey(Uint8List shared) async => SharedSecret(
+    kind: cryptoKindVLD0,
+    value: BareSharedSecret.fromBytes(
+      (await _cs.generateHash(
+        Uint8List.fromList([...utf8.encode('$xDomain-mlkem|'), ...shared]),
+      )).value.toBytes(),
+    ),
+  );
+
+  /// Put a message's text and picture under the conversation's extra layer.
+  Future<Map<String, dynamic>> _sealExtra(
+    Conversation c,
+    int seq,
+    String text,
+    Map<String, dynamic>? media,
+  ) async {
+    final kind = c.extraKind!;
+    if (!extraReady(c)) {
+      throw StateError('extra encryption is not fully set up');
+    }
+    final inner = jsonEncode({
+      'c': c.id,
+      'seq': seq,
+      'text': text,
+      'm': ?media,
+    });
+    if (kind == 'pgp') {
+      final (peer, own, pass) = (c.extraPeerKey!, pgpKey!, pgpPassphrase!);
+      return {'t': kind, 'd': await compute(pgpSeal, (inner, peer, own, pass))};
+    }
+    final SharedSecret key;
+    String? carried;
+    if (kind == 'psk') {
+      key = await _pskKey(c);
+    } else {
+      final (ciphertext, shared) = kemEncapsulate(
+        base64.decode(c.extraPeerKey!),
+      );
+      key = await _kemKey(shared);
+      carried = base64.encode(ciphertext);
+    }
+    final nonce = await _cs.randomNonce();
+    final body = await _cs.encryptAead(
+      utf8.encode(inner),
+      nonce,
+      key,
+      extraAd(kind, c.id, seq),
+    );
+    return {
+      't': kind,
+      'n': base64.encode(nonce.toBytes()),
+      'e': ?carried,
+      'd': base64.encode(body),
+    };
+  }
+
+  /// Open a message's extra layer: its text and its picture.
+  Future<(String, Map<String, dynamic>?)> _openExtra(
+    Conversation c,
+    int seq,
+    Map<String, dynamic> x,
+  ) async {
+    final kind = x['t'] as String;
+    if (kind != c.extraKind || !extraReady(c)) {
+      throw StateError(
+        'extra encryption ($kind) is not set up for this contact',
+      );
+    }
+    final String plain;
+    if (kind == 'pgp') {
+      final (armored, peer, own, pass) = (
+        x['d'] as String,
+        c.extraPeerKey!,
+        pgpKey!,
+        pgpPassphrase!,
+      );
+      final (payload, signed) = await compute(pgpOpen, (
+        armored,
+        peer,
+        own,
+        pass,
+      ));
+      if (!signed) {
+        throw StateError('not signed with the contact\'s OpenPGP key');
+      }
+      plain = payload;
+    } else {
+      final key = kind == 'psk'
+          ? await _pskKey(c)
+          : await _kemKey(
+              kemDecapsulate(
+                base64.decode(c.kemSeed!),
+                base64.decode(x['e'] as String),
+              ),
+            );
+      plain = utf8.decode(
+        await _cs.decryptAead(
+          base64.decode(x['d'] as String),
+          Nonce.fromBytes(base64.decode(x['n'] as String)),
+          key,
+          extraAd(kind, c.id, seq),
+        ),
+      );
+    }
+    final inner = jsonDecode(plain) as Map<String, dynamic>;
+    if (inner['c'] != c.id || inner['seq'] != seq) {
+      throw StateError('made for another message');
+    }
+    return (inner['text'] as String, inner['m'] as Map<String, dynamic>?);
   }
 
   Future<void> setShowDetails(bool value) async {
@@ -1679,9 +2146,35 @@ class ChatEngine extends ChangeNotifier {
         return;
       }
     }
-    final text = ctl == null
+    var text = ctl == null
         ? msg['text'] as String
         : 'Added you to the group “${ctl['name']}”';
+    var media = ctl == null ? msg['m'] as Map<String, dynamic>? : null;
+    String? extra;
+    if (ctl == null) {
+      final x = msg['x'] as Map<String, dynamic>?;
+      if (x != null) {
+        try {
+          (text, media) = await _openExtra(c, seq, x);
+          extra = x['t'] as String;
+        } on Object catch (e) {
+          _log('${c.name}: #$seq extra encryption not opened: $e');
+          text = '';
+          media = null;
+          extra = 'failed';
+        }
+      } else if (text.isEmpty && media == null) {
+        // Sent in place of a message whose extra encryption failed, so that
+        // nothing left the sender unprotected: nothing to show
+        await _saveProfile();
+        return;
+      } else if (c.extraKind != null &&
+          kemParse(text) == null &&
+          !looksLikePgpPublic(text)) {
+        // Public keys for the layer are the one thing that travels outside it
+        extra = 'missing';
+      }
+    }
     c.messages.add(
       ChatMessage(
         mine: false,
@@ -1689,7 +2182,8 @@ class ChatEngine extends ChangeNotifier {
         ts: ts,
         text: text,
         info: 'via $path, $lag ms',
-        media: ctl == null ? msg['m'] as Map<String, dynamic>? : null,
+        media: media,
+        extra: extra,
       ),
     );
     _autoFetch(c.messages.last);
@@ -1705,7 +2199,7 @@ class ChatEngine extends ChangeNotifier {
             .invokeMethod<void>('notify', {
               'id': c.notificationId,
               'title': c.name,
-              'body': c.messages.last.summary,
+              'body': _notice(c.messages.last.summary),
             })
             .catchError((Object _) {}),
       );
@@ -1913,7 +2407,7 @@ class ChatEngine extends ChangeNotifier {
             .invokeMethod<void>('notify', {
               'id': c.notificationId,
               'title': c.name,
-              'body': '${m.name}: ${c.messages.last.summary}',
+              'body': _notice('${m.name}: ${c.messages.last.summary}'),
             })
             .catchError((Object _) {}),
       );
@@ -2109,6 +2603,23 @@ class ChatEngine extends ChangeNotifier {
       }
     } on Object catch (e) {
       _log('${c.name}: unreadable message #$seq: $e');
+      if (!c.seen(seq)) {
+        // Counted as received: a message that can never be read must not be
+        // fetched again for ever, nor hold back the ones after it
+        c.markSeen(seq);
+        _scheduleAck(c);
+        c.messages.add(
+          ChatMessage(
+            mine: false,
+            seq: seq,
+            ts: _nowMs(),
+            text: '',
+            extra: 'unreadable',
+          ),
+        );
+        await _saveProfile();
+        notifyListeners();
+      }
     }
   }
 
@@ -2126,8 +2637,17 @@ class ChatEngine extends ChangeNotifier {
         max(0, utf8.encode(trimmed).length - maxTextBytes),
       );
     }
+    // What the extra layer adds: its own tag and base64, a key carried by
+    // ML-KEM, or an OpenPGP message with its signature
+    final inner = plain + c.id.length + 12;
+    final wrapped = switch (c.extraKind) {
+      null => plain,
+      'psk' => 4 * ((inner + 18) ~/ 3) + 110,
+      'mlkem' => 4 * ((inner + 18) ~/ 3) + 110 + 1460,
+      _ => 4 * ((inner + 420) ~/ 3) + 160,
+    };
     // Encryption tag, base64, then the nonce, signature and JSON around them
-    final stored = 4 * ((plain + 16 + 2) ~/ 3) + 150;
+    final stored = 4 * ((wrapped + 16 + 2) ~/ 3) + 150;
     return max(
       max(0, stored - c.maxValue),
       max(0, utf8.encode(trimmed).length - maxTextBytes),
@@ -2391,6 +2911,9 @@ class ChatEngine extends ChangeNotifier {
     if (!c.open || !c.peerJoined || offline || meteredHold) {
       return 'Not connected';
     }
+    if (!extraReady(c)) {
+      return 'Extra encryption is not fully set up';
+    }
     final Uint8List plain;
     try {
       plain = await File(path).readAsBytes();
@@ -2486,8 +3009,17 @@ class ChatEngine extends ChangeNotifier {
       _log('message too long for this conversation; not sent');
       return;
     }
+    if (!extraReady(c)) {
+      _log('${c.name}: extra encryption is not set up; not sent');
+      return;
+    }
     await _post(c, trimmed);
   }
+
+  /// Send one of our public keys for the extra layer. It is public, and the
+  /// contact needs it before the layer can work, so it travels outside it.
+  Future<void> sendKey(Conversation c, String key) =>
+      _post(c, key, outsideExtra: true);
 
   /// Send a message, or with [ctl] a group invitation or reply, which the
   /// other side does not show; [shown] is then what our own history says.
@@ -2498,6 +3030,7 @@ class ChatEngine extends ChangeNotifier {
     String? shown,
     Map<String, dynamic>? media,
     String? file,
+    bool outsideExtra = false,
   }) async {
     if (!c.open || !c.peerJoined || offline || meteredHold) {
       return;
@@ -2519,14 +3052,41 @@ class ChatEngine extends ChangeNotifier {
     }
     await _saveProfile();
     notifyListeners();
-    final plain = utf8.encode(
-      jsonEncode({'seq': seq, 'ts': ts, 'text': text, 'g': ?ctl, 'm': ?media}),
-    );
+    var body = <String, dynamic>{
+      'seq': seq,
+      'ts': ts,
+      'text': text,
+      'g': ?ctl,
+      'm': ?media,
+    };
+    // Group invitations stay outside the extra layer: they carry no text,
+    // and the other side must be able to act on them
+    if (ctl == null && c.extraKind != null && !c.isGroup && !outsideExtra) {
+      // If the layer fails, an empty message takes this one's place in the
+      // sequence: it must never go out without the layer
+      final empty = <String, dynamic>{'seq': seq, 'ts': ts, 'text': ''};
+      try {
+        body = {...empty, 'x': await _sealExtra(c, seq, text, media)};
+        // The stored form: encryption tag, base64 and the envelope around it
+        if (4 * ((utf8.encode(jsonEncode(body)).length + 18) ~/ 3) + 150 >
+            c.maxValue) {
+          throw StateError('too long once encrypted');
+        }
+        entry?.extra = c.extraKind;
+      } on Object catch (e) {
+        _log('${c.name}: #$seq not sent, extra encryption failed: $e');
+        entry?.extra = 'failed';
+        body = empty;
+      }
+    }
+    final plain = utf8.encode(jsonEncode(body));
 
     final notes = <String>[];
     void note(String n) {
       notes.add(n);
-      entry?.info = notes.join(' · ');
+      if (entry?.extra != 'failed') {
+        entry?.info = notes.join(' · ');
+      }
       _log('${c.name}: #$seq $n');
       unawaited(_saveProfile());
     }
@@ -2580,7 +3140,9 @@ class ChatEngine extends ChangeNotifier {
   void _onUpdate(VeilidUpdate update) {
     switch (update) {
       case VeilidLog(:final logLevel, :final message):
-        debugPrint('[veilid ${logLevel.name}] $message');
+        if (debugLog || kDebugMode) {
+          debugPrint('[veilid ${logLevel.name}] $message');
+        }
       case VeilidAppCall(:final callId, :final message):
         // Acknowledge first so the sender is not kept waiting
         unawaited(

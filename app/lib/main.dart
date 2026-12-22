@@ -8,6 +8,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'chat_engine.dart';
+import 'extra_pages.dart';
 
 const _brand = Color(0xFF3F51B5);
 const _green = Color(0xFF2E9E5B);
@@ -2039,6 +2040,55 @@ class SettingsPage extends StatelessWidget {
                 value: engine.hidePresence,
                 onChanged: engine.setHidePresence,
               ),
+              _section(context, 'Privacy and security'),
+              SwitchListTile(
+                contentPadding: pad,
+                secondary: const Icon(Icons.notifications_off_outlined),
+                title: const Text('Hide message text in notifications'),
+                subtitle: const Text(
+                  'Notifications say who wrote, not what. Useful when the '
+                  'lock screen shows notifications.',
+                ),
+                value: engine.hideNotificationText,
+                onChanged: engine.setHideNotificationText,
+              ),
+              SwitchListTile(
+                contentPadding: pad,
+                secondary: const Icon(Icons.screenshot_monitor_outlined),
+                title: const Text('Block screenshots'),
+                subtitle: const Text(
+                  'Kast cannot be captured or recorded, and its preview in '
+                  'the list of recent apps is blank.',
+                ),
+                value: engine.blockScreenshots,
+                onChanged: engine.setBlockScreenshots,
+              ),
+              ListTile(
+                contentPadding: pad,
+                leading: const Icon(Icons.key_outlined),
+                title: const Text('OpenPGP key'),
+                subtitle: Text(
+                  engine.pgpInfo == null
+                      ? 'None. Needed only for extra encryption with OpenPGP.'
+                      : engine.pgpInfo!.user,
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => PgpKeyPage(engine: engine),
+                  ),
+                ),
+              ),
+              const ListTile(
+                contentPadding: pad,
+                leading: Icon(Icons.enhanced_encryption_outlined),
+                title: Text('Extra encryption'),
+                subtitle: Text(
+                  'A second layer with a shared secret, post-quantum keys or '
+                  'OpenPGP keys is set per contact, from the menu of a '
+                  'conversation.',
+                ),
+              ),
               _section(context, 'Conversations'),
               SwitchListTile(
                 contentPadding: pad,
@@ -2103,6 +2153,18 @@ class SettingsPage extends StatelessWidget {
                   }
                 },
               ),
+              SwitchListTile(
+                contentPadding: pad,
+                secondary: const Icon(Icons.bug_report_outlined),
+                title: const Text('Write a debug log'),
+                subtitle: const Text(
+                  'Copies the activity log to the phone’s system log, with '
+                  'the names of your contacts in it. For troubleshooting '
+                  'with a computer; leave off otherwise.',
+                ),
+                value: engine.debugLog,
+                onChanged: engine.setDebugLog,
+              ),
               ListTile(
                 contentPadding: pad,
                 leading: const Icon(Icons.receipt_long_outlined),
@@ -2123,7 +2185,8 @@ class SettingsPage extends StatelessWidget {
                 subtitle: Text(
                   'Messages are end-to-end encrypted and travel peer to peer '
                   'over the Veilid network. There are no accounts and no '
-                  'servers.',
+                  'servers. Your conversations are stored encrypted on this '
+                  'phone and are left out of backups.',
                 ),
               ),
               const ListTile(
@@ -2336,6 +2399,12 @@ class _ChatPageState extends State<ChatPage> {
         _showInvite();
       case 'members':
         await _members();
+      case 'extra':
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => ExtraPage(engine: engine, conv: conv),
+          ),
+        );
       case 'rename':
         await _rename(context, engine, conv);
       case 'delete':
@@ -2545,8 +2614,12 @@ class _ChatPageState extends State<ChatPage> {
       final scheme = Theme.of(context).colorScheme;
       final text = Theme.of(context).textTheme;
       final (presence, online) = _presence();
+      final extraReady = engine.extraReady(conv);
       final canSend =
-          conv.open && conv.peerJoined && engine.link == Link.online;
+          conv.open &&
+          conv.peerJoined &&
+          engine.link == Link.online &&
+          extraReady;
 
       // Messages oldest first, with a separator before each new day
       final items = <Widget>[];
@@ -2609,6 +2682,15 @@ class _ChatPageState extends State<ChatPage> {
             ],
           ),
           actions: [
+            if (conv.extraKind != null)
+              IconButton(
+                tooltip: 'Extra encryption is on',
+                icon: Icon(
+                  Icons.enhanced_encryption,
+                  color: engine.extraReady(conv) ? _green : scheme.error,
+                ),
+                onPressed: () => _menu('extra'),
+              ),
             PopupMenuButton<String>(
               onSelected: _menu,
               itemBuilder: (context) => [
@@ -2629,6 +2711,14 @@ class _ChatPageState extends State<ChatPage> {
                   const PopupMenuItem(
                     value: 'invite',
                     child: _MenuRow(Icons.qr_code_2, 'Show invite'),
+                  ),
+                if (!conv.isGroup && conv.peerJoined)
+                  const PopupMenuItem(
+                    value: 'extra',
+                    child: _MenuRow(
+                      Icons.enhanced_encryption_outlined,
+                      'Extra encryption',
+                    ),
                   ),
                 const PopupMenuItem(
                   value: 'rename',
@@ -2681,7 +2771,10 @@ class _ChatPageState extends State<ChatPage> {
                       icon: const Icon(Icons.image_outlined),
                       // Stays enabled while reconnecting after the picker
                       onPressed:
-                          conv.open && conv.peerJoined && !_sendingPicture
+                          conv.open &&
+                              conv.peerJoined &&
+                              extraReady &&
+                              !_sendingPicture
                           ? _pickPicture
                           : null,
                     ),
@@ -2696,6 +2789,8 @@ class _ChatPageState extends State<ChatPage> {
                         decoration: InputDecoration(
                           hintText: canSend
                               ? 'Message'
+                              : !extraReady
+                              ? 'Finish setting up extra encryption'
                               : conv.peerJoined
                               ? 'Waiting for network'
                               : 'Waiting for ${conv.name}',
@@ -2773,6 +2868,15 @@ class _Bubble extends StatelessWidget {
   final bool first;
   final bool last;
 
+  /// The words in the bubble: the text, or what stands in for it
+  String get _shown => switch (message.extra) {
+    'failed' when message.mine =>
+      'Not sent: the extra encryption could not be applied',
+    'failed' => 'This message could not be opened with the extra encryption',
+    'unreadable' => 'This message could not be read',
+    _ => message.keyLabel ?? message.text,
+  };
+
   /// Corners are large on the outside of a run and small where two of its
   /// pieces meet, on the sender's side.
   BorderRadius _shape({required bool top, required bool bottom}) {
@@ -2793,7 +2897,7 @@ class _Bubble extends StatelessWidget {
     final text = Theme.of(context).textTheme;
     final mine = message.mine;
     final faint = scheme.onSurfaceVariant;
-    final picture = message.media != null;
+    final picture = message.media != null && !message.broken;
     final words = message.text.isNotEmpty;
     final from = message.from;
     final column = _column(context, scheme, text, mine, faint, picture, words);
@@ -2867,11 +2971,33 @@ class _Bubble extends StatelessWidget {
                 borderRadius: _shape(top: first && !picture, bottom: last),
               ),
               child: Text(
-                message.text,
+                _shown,
                 style: text.bodyLarge?.copyWith(
                   color: mine ? scheme.onPrimary : scheme.onSurface,
+                  fontStyle: message.broken || message.keyLabel != null
+                      ? FontStyle.italic
+                      : null,
                 ),
               ),
+            ),
+          ),
+        if (message.extra == 'missing')
+          Padding(
+            padding: const EdgeInsets.fromLTRB(6, 3, 6, 0),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.warning_amber_rounded,
+                  size: 15,
+                  color: scheme.error,
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  'Not protected by the extra encryption',
+                  style: text.labelSmall?.copyWith(color: scheme.error),
+                ),
+              ],
             ),
           ),
         // Under the run, not inside it; with delivery details on, under
@@ -2882,11 +3008,15 @@ class _Bubble extends StatelessWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (message.extraOk) ...[
+                  Icon(Icons.enhanced_encryption, size: 13, color: faint),
+                  const SizedBox(width: 3),
+                ],
                 Text(
                   _time(context, message.ts),
                   style: text.labelSmall?.copyWith(color: faint),
                 ),
-                if (mine) ...[
+                if (mine && message.extra != 'failed') ...[
                   const SizedBox(width: 4),
                   Icon(
                     message.delivered

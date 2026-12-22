@@ -15,6 +15,7 @@ import android.os.Looper
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
+import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -45,6 +46,10 @@ class MainActivity : FlutterActivity() {
         private const val NETWORK_CHANNEL = "kast_network"
         const val ASK_ID = 999
         private var current = WeakReference<MainActivity>(null)
+
+        // Whether screenshots and the preview in recent apps are blocked;
+        // remembered here because the activity can be created again
+        private var secure = false
 
         // The Dart side says when it can take calls; until then they wait here
         private var channel: MethodChannel? = null
@@ -117,6 +122,23 @@ class MainActivity : FlutterActivity() {
                             val rx = android.net.TrafficStats.getUidRxBytes(uid)
                             val tx = android.net.TrafficStats.getUidTxBytes(uid)
                             result.success(if (rx < 0 || tx < 0) null else rx + tx)
+                        }
+                        // Encrypt or decrypt the saved profile with a key
+                        // that never leaves this device
+                        "sealProfile" -> try {
+                            result.success(ProfileVault.seal(call.argument<ByteArray>("data")!!))
+                        } catch (e: Exception) {
+                            result.error("seal", e.toString(), null)
+                        }
+                        "openProfile" -> try {
+                            result.success(ProfileVault.open(call.argument<ByteArray>("data")!!))
+                        } catch (e: Exception) {
+                            result.error("open", e.toString(), null)
+                        }
+                        "setSecure" -> {
+                            secure = call.argument<Boolean>("on") ?: false
+                            current.get()?.applySecure()
+                            result.success(null)
                         }
                         // Copy a picture into the phone's gallery, under Pictures/Kast
                         "saveImage" -> {
@@ -266,8 +288,17 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun applySecure() {
+        if (secure) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         current = WeakReference(this)
+        applySecure()
         super.onCreate(savedInstanceState)
     }
 

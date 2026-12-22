@@ -121,6 +121,25 @@ enum Command {
         #[arg(long, env = "KAST_STORE")]
         store: Option<String>,
     },
+    /// Show or set a second layer of encryption for a contact. Both sides
+    /// must set the same kind.
+    Extra {
+        /// The contact
+        name: String,
+        /// psk (a shared secret), mlkem (post-quantum ML-KEM-768 keys),
+        /// pgp (OpenPGP, through your gpg) or off; leave out to show
+        kind: Option<String>,
+        /// psk: the secret. mlkem: the contact's public key.
+        /// pgp: the fingerprint of the contact's key in your gpg keyring
+        value: Option<String>,
+        /// pgp: which of your keys signs, if not gpg's default
+        #[arg(long)]
+        signer: Option<String>,
+        /// mlkem: use this 64-byte seed, base64, for your own key pair
+        /// instead of making a new one
+        #[arg(long)]
+        seed: Option<String>,
+    },
     /// Create a group and invite contacts to it
     GroupCreate {
         /// Name of the group
@@ -218,6 +237,9 @@ struct Contact {
     /// Which of our messages the contact has confirmed receiving
     #[serde(default)]
     acked: Seen,
+    /// A second layer of encryption agreed with the contact, if any
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    extra: Option<ExtraConf>,
 }
 
 /// What an invite code decodes to.
@@ -397,11 +419,13 @@ fn safety_code(api: &VeilidAPI, contact: &Contact) -> AnyResult<Option<String>> 
     let crypto = api.crypto()?;
     let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
     let digest = cs.generate_hash(format!("{a}|{b}").as_bytes()).value();
-    let hex = data_encoding::HEXLOWER.encode(&digest.as_ref()[..8]);
-    Ok(Some(format!("{} {} {} {}", &hex[0..4], &hex[4..8], &hex[8..12], &hex[12..16])))
+    // 128 bits: too many for anyone to search for a look-alike pair of keys
+    let hex = data_encoding::HEXLOWER.encode(&digest.as_ref()[..16]);
+    let groups: Vec<&str> = (0..8).map(|i| &hex[4 * i..4 * i + 4]).collect();
+    Ok(Some(groups.join(" ")))
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 struct Message {
     seq: u64,
     /// Sender's clock, milliseconds since the Unix epoch
@@ -411,6 +435,236 @@ struct Message {
     g: Option<GroupCtl>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     m: Option<Media>,
+    /// With extra encryption: the text and picture, encrypted once more
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    x: Option<Extra>,
+}
+
+/// The text and picture of a message under a second layer of encryption that
+/// the user set up with the contact, independent of Veilid's own.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct Extra {
+    /// "psk" (shared secret), "mlkem" (ML-KEM-768 keys) or "pgp" (OpenPGP)
+    t: String,
+    /// Nonce, base64; not for pgp
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    n: String,
+    /// ML-KEM ciphertext that carries this message's key, base64
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    e: String,
+    /// The encrypted payload: base64, or for pgp an armored OpenPGP message
+    d: String,
+}
+
+/// What the extra layer protects. It repeats the conversation and sequence
+/// number so that a payload cannot be moved to another message.
+#[derive(Serialize, Deserialize)]
+struct Inner {
+    c: String,
+    seq: u64,
+    text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    m: Option<Media>,
+}
+
+/// How a conversation's extra layer is set up on this side.
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct ExtraConf {
+    kind: String,
+    /// psk: the secret both sides typed in
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    secret: Option<String>,
+    /// mlkem: the 64-byte seed of our key pair, base64
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kem_seed: Option<String>,
+    /// mlkem: the contact's public key, base64. pgp: their key's fingerprint
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    peer_key: Option<String>,
+    /// pgp: which of our keys signs, if not gpg's default
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signer: Option<String>,
+}
+
+const X_DOMAIN: &str = "kast-x1";
+
+/// Bound into the encryption: the kind, the conversation and the message.
+fn extra_ad(kind: &str, conversation: &str, seq: u64) -> Vec<u8> {
+    format!("{X_DOMAIN}|{kind}|{conversation}|{seq}").into_bytes()
+}
+
+fn kem_public(seed_b64: &str) -> AnyResult<Vec<u8>> {
+    use ml_kem::kem::KeyExport;
+    let seed = data_encoding::BASE64.decode(seed_b64.as_bytes())?;
+    let seed = ml_kem::Seed::try_from(seed.as_slice()).map_err(|_| "the ML-KEM seed must be 64 bytes")?;
+    Ok(ml_kem::DecapsulationKey768::from_seed(seed).encapsulation_key().to_bytes().to_vec())
+}
+
+/// Hex fingerprint without spaces, upper case, for comparing.
+/// Marks an ML-KEM public key sent as an ordinary message
+const KEM_PREFIX: &str = "kast-mlkem:";
+
+/// A short stand-in for an ML-KEM public key: the first 16 bytes of its
+/// SHA-256, in groups of four hex digits, as the app shows it
+fn kem_fingerprint(public: &[u8]) -> String {
+    use sha2::Digest;
+    let hex = data_encoding::HEXUPPER.encode(&sha2::Sha256::digest(public)[..16]);
+    hex.as_bytes().chunks(4).map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>().join(" ")
+}
+
+fn fingerprint(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_uppercase()
+}
+
+/// Run gpg with `input` on its standard input; its output and status lines.
+fn gpg(args: &[&str], input: &[u8]) -> AnyResult<(Vec<u8>, String)> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("gpg")
+        .args(["--batch", "--quiet", "--status-fd", "2"])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run gpg: {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("gpg has no input")?;
+    let input = input.to_vec();
+    // Written from a thread, so a large output cannot block the write
+    let writer = std::thread::spawn(move || stdin.write_all(&input));
+    let out = child.wait_with_output()?;
+    let _ = writer.join();
+    let status = String::from_utf8_lossy(&out.stderr).into_owned();
+    if !out.status.success() {
+        let why = status
+            .lines()
+            .filter(|l| !l.starts_with("[GNUPG:]"))
+            .last()
+            .unwrap_or("gpg failed")
+            .to_owned();
+        return Err(why.into());
+    }
+    Ok((out.stdout, status))
+}
+
+/// The key of a shared-secret layer: Argon2id over the secret, salted with
+/// the conversation so that the same secret gives each conversation its own.
+fn psk_key(api: &VeilidAPI, conversation: &str, secret: &str) -> AnyResult<SharedSecret> {
+    let crypto = api.crypto()?;
+    let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
+    let salt = cs.generate_hash(format!("{X_DOMAIN}-psk|{conversation}").as_bytes());
+    Ok(cs.derive_shared_secret(secret.as_bytes(), salt.value().as_ref())?)
+}
+
+/// The key of one ML-KEM message, from the secret the two sides now share.
+fn kem_key(api: &VeilidAPI, shared: &[u8]) -> AnyResult<SharedSecret> {
+    let crypto = api.crypto()?;
+    let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
+    let mut data = format!("{X_DOMAIN}-mlkem|").into_bytes();
+    data.extend_from_slice(shared);
+    let digest = cs.generate_hash(&data);
+    Ok(SharedSecret::new(CRYPTO_KIND_VLD0, BareSharedSecret::new(digest.value().as_ref())))
+}
+
+/// Put a message's text and picture under the conversation's extra layer.
+fn seal_extra(
+    api: &VeilidAPI,
+    contact: &Contact,
+    conf: &ExtraConf,
+    seq: u64,
+    text: &str,
+    m: Option<Media>,
+) -> AnyResult<Extra> {
+    let b64 = &data_encoding::BASE64;
+    let inner = serde_json::to_vec(&Inner { c: contact.id.clone(), seq, text: text.to_owned(), m })?;
+    let kind = conf.kind.as_str();
+    if kind == "pgp" {
+        let to = conf.peer_key.as_deref().ok_or("the contact's OpenPGP key is not set")?;
+        let mut args = vec!["--armor", "--trust-model", "always", "--sign", "--encrypt", "-r", to];
+        if let Some(signer) = conf.signer.as_deref() {
+            args.extend(["-u", signer]);
+        }
+        let (out, _) = gpg(&args, &inner)?;
+        return Ok(Extra { t: "pgp".into(), n: String::new(), e: String::new(), d: String::from_utf8(out)? });
+    }
+    let crypto = api.crypto()?;
+    let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
+    let (key, e) = match kind {
+        "psk" => {
+            let secret = conf.secret.as_deref().ok_or("the shared secret is not set")?;
+            (psk_key(api, &contact.id, secret)?, String::new())
+        }
+        "mlkem" => {
+            use ml_kem::kem::TryKeyInit;
+            let peer = conf.peer_key.as_deref().ok_or("the contact's ML-KEM key is not set")?;
+            let peer = ml_kem::EncapsulationKey768::new_from_slice(&b64.decode(peer.as_bytes())?)
+                .map_err(|_| "the contact's ML-KEM key is not valid")?;
+            let random = cs.random_bytes(32);
+            let random = ml_kem::B32::try_from(random.as_slice()).map_err(|_| "no randomness")?;
+            let (ct, shared) = peer.encapsulate_deterministic(&random);
+            (kem_key(api, &shared)?, b64.encode(&ct))
+        }
+        other => return Err(format!("unknown kind of extra encryption: {other}").into()),
+    };
+    let nonce = cs.random_nonce();
+    let body = cs.encrypt_aead(&inner, &nonce, &key, Some(&extra_ad(kind, &contact.id, seq)))?;
+    Ok(Extra { t: kind.to_owned(), n: b64.encode(nonce.as_ref()), e, d: b64.encode(&body) })
+}
+
+/// Open a message's extra layer. Returns the text, the picture and a note on
+/// what protected it.
+fn open_extra(
+    api: &VeilidAPI,
+    contact: &Contact,
+    seq: u64,
+    x: &Extra,
+) -> AnyResult<(String, Option<Media>, String)> {
+    use ml_kem::kem::Decapsulate;
+    let b64 = &data_encoding::BASE64;
+    let conf = contact.extra.as_ref().filter(|c| c.kind == x.t).ok_or_else(|| {
+        format!("it uses extra encryption ({}) that is not set up for this contact", x.t)
+    })?;
+    let (plain, note) = if x.t == "pgp" {
+        let (out, status) = gpg(&["--decrypt"], x.d.as_bytes())?;
+        let want = fingerprint(conf.peer_key.as_deref().unwrap_or(""));
+        // VALIDSIG names the signing key and, last, its primary key
+        let signed = !want.is_empty()
+            && status.lines().any(|l| {
+                l.starts_with("[GNUPG:] VALIDSIG ") && l.split(' ').skip(2).any(|f| f == want)
+            });
+        if !signed {
+            return Err("it is not signed with the contact's OpenPGP key".into());
+        }
+        (out, "OpenPGP, signature good".to_owned())
+    } else {
+        let crypto = api.crypto()?;
+        let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
+        let (key, note) = match x.t.as_str() {
+            "psk" => {
+                let secret = conf.secret.as_deref().ok_or("the shared secret is not set")?;
+                (psk_key(api, &contact.id, secret)?, "shared secret")
+            }
+            "mlkem" => {
+                let seed = conf.kem_seed.as_deref().ok_or("our ML-KEM key is missing")?;
+                let seed = b64.decode(seed.as_bytes())?;
+                let seed = ml_kem::Seed::try_from(seed.as_slice()).map_err(|_| "bad ML-KEM seed")?;
+                let shared = ml_kem::DecapsulationKey768::from_seed(seed)
+                    .decapsulate_slice(&b64.decode(x.e.as_bytes())?)
+                    .map_err(|_| "the ML-KEM ciphertext has the wrong size")?;
+                (kem_key(api, &shared)?, "ML-KEM-768")
+            }
+            other => return Err(format!("unknown kind of extra encryption: {other}").into()),
+        };
+        let nonce = Nonce::new(&b64.decode(x.n.as_bytes())?);
+        let plain = cs
+            .decrypt_aead(&b64.decode(x.d.as_bytes())?, &nonce, &key, Some(&extra_ad(&x.t, &contact.id, seq)))
+            .map_err(|_| "the key does not open it")?;
+        (plain, note.to_owned())
+    };
+    let inner: Inner = serde_json::from_slice(&plain)?;
+    if inner.c != contact.id || inner.seq != seq {
+        return Err("it was made for another message".into());
+    }
+    Ok((inner.text, inner.m, note))
 }
 
 /// A picture held by a store server, encrypted with a key of its own.
@@ -719,6 +973,41 @@ fn slot(side: u8, seq: u64, slots: u16) -> ValueSubkey {
     header_slot(side, slots) + page_slot(seq, slots)
 }
 
+/// Replace a file that holds secret keys, readable by its owner only.
+fn write_private(path: &std::path::Path, bytes: &[u8]) -> AnyResult<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("json.tmp");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&tmp)?;
+    #[cfg(unix)]
+    {
+        // The mode above only applies to a file that did not exist
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Create a profile's directory, closed to other users.
+fn private_dir(dir: &std::path::Path) -> AnyResult<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -779,7 +1068,7 @@ struct Node {
 impl Node {
     async fn start(cli: &Cli) -> AnyResult<Self> {
         let dir = cli.data_dir.join(&cli.profile);
-        std::fs::create_dir_all(&dir)?;
+        private_dir(&dir)?;
         let profile_path = dir.join("profile.json");
         let profile = match std::fs::read(&profile_path) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
@@ -833,10 +1122,7 @@ impl Node {
     }
 
     fn save(&self) -> AnyResult<()> {
-        let tmp = self.profile_path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(&self.profile)?)?;
-        std::fs::rename(&tmp, &self.profile_path)?;
-        Ok(())
+        write_private(&self.profile_path, &serde_json::to_vec_pretty(&self.profile)?)
     }
 
     async fn write_header(
@@ -1119,6 +1405,7 @@ impl Node {
             slots,
             spill: Spill::default(),
             acked: Seen::default(),
+            extra: None,
         };
         let invite =
             Invite { id, k: contact.record.clone(), w: member.to_string(), n: slots };
@@ -1170,6 +1457,7 @@ impl Node {
             slots: invite.n,
             spill: Spill::default(),
             acked: Seen::default(),
+            extra: None,
         };
         self.profile.contacts.insert(name.to_owned(), contact.clone());
         self.save()?;
@@ -1354,8 +1642,24 @@ impl Chat {
         match &msg.g {
             Some(ctl) => self.pending_ctl.push(ctl.clone()),
             None => {
-                let text = shown(&self.node, msg);
-                println!("< {text}    [#{} via {}, {} ms after sending]", msg.seq, path, lag)
+                // Open the extra layer, or say plainly that it is missing
+                let (msg, mark) = match (&msg.x, &self.contact.extra) {
+                    (Some(x), _) => match open_extra(&self.node.api, &self.contact, msg.seq, x) {
+                        Ok((text, m, note)) => {
+                            (Message { text, m, ..msg.clone() }, format!("[extra: {note}] "))
+                        }
+                        Err(e) => (
+                            Message { text: String::new(), m: None, ..msg.clone() },
+                            format!("[this message cannot be read: {e}] "),
+                        ),
+                    },
+                    (None, Some(_)) => {
+                        (msg.clone(), "[NOT protected by the extra encryption] ".to_owned())
+                    }
+                    (None, None) => (msg.clone(), String::new()),
+                };
+                let text = shown(&self.node, &msg);
+                println!("< {mark}{text}    [#{} via {}, {} ms after sending]", msg.seq, path, lag)
             }
         }
         self.save()
@@ -1443,7 +1747,13 @@ impl Chat {
             Ok(msg) if msg.seq == seq => self.deliver(&msg, "dht")?,
             // The slot holds an older or newer message; a later sync will retry
             Ok(_) => {}
-            Err(e) => status(format!("unreadable message #{seq}: {e}")),
+            Err(e) => {
+                // Counted as received: a message that can never be read must
+                // not be fetched again for ever, nor hold back the ones after
+                status(format!("unreadable message #{seq}: {e}"));
+                self.contact.seen.insert(seq);
+                self.save()?;
+            }
         }
         Ok(())
     }
@@ -1457,7 +1767,15 @@ impl Chat {
             return Err(format!("message longer than {MAX_TEXT} bytes").into());
         }
         let seq = self.contact.next_seq;
-        let msg = Message { seq, ts: now_ms(), text: text.to_owned(), g, m };
+        // Invitations to groups stay outside the extra layer: they carry no
+        // text, and the other side must be able to act on them
+        let msg = match (&self.contact.extra, &g) {
+            (Some(conf), None) => {
+                let x = seal_extra(&self.node.api, &self.contact, conf, seq, text, m)?;
+                Message { seq, ts: now_ms(), text: String::new(), g, m: None, x: Some(x) }
+            }
+            _ => Message { seq, ts: now_ms(), text: text.to_owned(), g, m, x: None },
+        };
         let env = seal(&self.node.api, &self.contact, &serde_json::to_vec(&msg)?)?;
         let bytes = serde_json::to_vec(&env)?;
         let slots = self.contact.slots;
@@ -1760,7 +2078,7 @@ impl GroupChat {
     async fn send_msg(&mut self, text: &str, m: Option<Media>) -> AnyResult<()> {
         let seq = self.group.next_seq;
         let slots = self.group.slots;
-        let msg = Message { seq, ts: now_ms(), text: text.to_owned(), g: None, m };
+        let msg = Message { seq, ts: now_ms(), text: text.to_owned(), g: None, m, x: None };
         let bytes = serde_json::to_vec(&msg)?;
         if bytes.len() > max_value_single(slots) {
             return Err("message too long for a group".into());
@@ -1877,6 +2195,10 @@ async fn run() -> AnyResult<()> {
         return Ok(());
     }
 
+    if let Command::Extra { name, kind, value, signer, seed } = &cli.command {
+        return set_extra(&cli, name, kind.as_deref(), value.as_deref(), signer, seed);
+    }
+
     let mut node = Node::start(&cli).await?;
     let result = match &cli.command {
         Command::Invite { name } => {
@@ -1935,9 +2257,111 @@ async fn run() -> AnyResult<()> {
             }
             Err(e) => Err(e),
         },
-        Command::Contacts => unreachable!(),
+        Command::Contacts | Command::Extra { .. } => unreachable!(),
     };
     result
+}
+
+/// Show or change a contact's extra encryption. Needs no network.
+fn set_extra(
+    cli: &Cli,
+    name: &str,
+    kind: Option<&str>,
+    value: Option<&str>,
+    signer: &Option<String>,
+    seed: &Option<String>,
+) -> AnyResult<()> {
+    let b64 = &data_encoding::BASE64;
+    let path = cli.data_dir.join(&cli.profile).join("profile.json");
+    let mut profile: Profile = serde_json::from_slice(&std::fs::read(&path)?)?;
+    let contact = profile.contacts.get_mut(name).ok_or_else(|| format!("no contact named {name}"))?;
+    let old = contact.extra.clone().unwrap_or_default();
+    match kind {
+        None => {}
+        Some("off") => contact.extra = None,
+        Some("psk") => {
+            let secret = value.ok_or("give the shared secret")?;
+            if secret.chars().count() < 12 {
+                return Err("a shared secret needs at least 12 characters".into());
+            }
+            contact.extra =
+                Some(ExtraConf { kind: "psk".into(), secret: Some(secret.into()), ..Default::default() });
+        }
+        Some("mlkem") => {
+            // Keep our key pair when only the contact's key is being added
+            let kem_seed = match (seed, old.kind.as_str(), old.kem_seed) {
+                (Some(seed), _, _) => seed.clone(),
+                (None, "mlkem", Some(seed)) => seed,
+                _ => {
+                    let mut raw = [0u8; 64];
+                    getrandom::getrandom(&mut raw).map_err(|e| e.to_string())?;
+                    b64.encode(&raw)
+                }
+            };
+            kem_public(&kem_seed)?;
+            let peer_key = match value {
+                Some(key) => {
+                    use ml_kem::kem::TryKeyInit;
+                    // As the app sends it: with a prefix, possibly wrapped
+                    let key: String = key
+                        .trim()
+                        .trim_start_matches(KEM_PREFIX)
+                        .chars()
+                        .filter(|c| !c.is_whitespace())
+                        .collect();
+                    let raw = b64.decode(key.as_bytes()).map_err(|_| "that is not an ML-KEM-768 public key")?;
+                    ml_kem::EncapsulationKey768::new_from_slice(&raw)
+                        .map_err(|_| "that is not an ML-KEM-768 public key")?;
+                    Some(key)
+                }
+                None => old.peer_key.filter(|_| old.kind == "mlkem"),
+            };
+            contact.extra = Some(ExtraConf {
+                kind: "mlkem".into(),
+                kem_seed: Some(kem_seed),
+                peer_key,
+                ..Default::default()
+            });
+        }
+        Some("pgp") => {
+            let fpr = fingerprint(value.ok_or("give the fingerprint of the contact's key")?);
+            if fpr.len() < 40 || !fpr.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err("give the key's full fingerprint, not a short id or a name".into());
+            }
+            contact.extra = Some(ExtraConf {
+                kind: "pgp".into(),
+                peer_key: Some(fpr),
+                signer: signer.clone(),
+                ..Default::default()
+            });
+        }
+        Some(other) => return Err(format!("unknown kind: {other} (psk, mlkem, pgp or off)").into()),
+    }
+    match &contact.extra {
+        None => println!("extra encryption with {name}: off"),
+        Some(c) if c.kind == "psk" => println!("extra encryption with {name}: shared secret"),
+        Some(c) if c.kind == "mlkem" => {
+            println!("extra encryption with {name}: ML-KEM-768");
+            let own = kem_public(c.kem_seed.as_deref().unwrap_or(""))?;
+            println!("your public key, to give to {name}:\n{KEM_PREFIX}{}", b64.encode(&own));
+            println!("its fingerprint: {}", kem_fingerprint(&own));
+            match &c.peer_key {
+                Some(key) => println!(
+                    "{name}'s public key is set; its fingerprint, to compare with them: {}",
+                    kem_fingerprint(&b64.decode(key.as_bytes())?)
+                ),
+                None => println!("{name}'s public key is not set yet: messages cannot be sent"),
+            }
+        }
+        Some(c) => println!(
+            "extra encryption with {name}: OpenPGP, to key {}",
+            c.peer_key.as_deref().unwrap_or("?")
+        ),
+    }
+    if kind.is_some() {
+        write_private(&path, &serde_json::to_vec_pretty(&profile)?)?;
+    }
+    Ok(())
 }
 
 /// Upload the picture a send command names, if it names one.
@@ -1995,4 +2419,86 @@ async fn create_group(mut node: Node, name: &str, contacts: &[String]) -> AnyRes
     }
     node.shutdown().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seen_tracks_a_floor_and_gaps() {
+        let mut seen = Seen::default();
+        seen.insert(1);
+        seen.insert(3);
+        assert!(seen.contains(1) && seen.contains(3) && !seen.contains(2));
+        assert_eq!(seen.floor, 1);
+        seen.insert(2);
+        assert_eq!(seen.floor, 3);
+        assert!(seen.extra.is_empty());
+        seen.raise(10);
+        assert!(seen.contains(7) && !seen.contains(11));
+    }
+
+    #[test]
+    fn pages_cover_every_sequence_number_once() {
+        for slots in [8u16, 32, 128] {
+            let per = per_page(slots);
+            assert_eq!(per, slots as u64 - 1);
+            for seq in 1..=3 * per {
+                let slot = page_slot(seq, slots);
+                // Subkey 0 is the header
+                assert!(slot >= 1 && (slot as u64) < slots as u64);
+                assert_eq!(page_of(seq, slots) * per + slot as u64, seq);
+            }
+            assert_eq!(page_of(per, slots), 0);
+            assert_eq!(page_of(per + 1, slots), 1);
+        }
+    }
+
+    #[test]
+    fn a_value_never_exceeds_what_a_record_holds() {
+        for slots in [8u16, 32, 128, 512] {
+            assert!(2 * slots as usize * (max_value(slots) + VALUE_OVERHEAD) <= 1_048_576);
+            assert!(slots as usize * (max_value_single(slots) + VALUE_OVERHEAD) <= 1_048_576);
+        }
+        assert!(MEDIA_CHUNKS * (MEDIA_CHUNK + VALUE_OVERHEAD) <= 1_048_576);
+    }
+
+    #[test]
+    fn records_match_with_or_without_their_encryption_key() {
+        assert!(same_record("VLD0:abc:secret", "VLD0:abc"));
+        assert!(!same_record("VLD0:abc:secret", "VLD0:abd:secret"));
+    }
+
+    #[test]
+    fn extra_layer_binds_kind_conversation_and_message() {
+        let ad = extra_ad("psk", "conv", 7);
+        assert_ne!(ad, extra_ad("mlkem", "conv", 7));
+        assert_ne!(ad, extra_ad("psk", "other", 7));
+        assert_ne!(ad, extra_ad("psk", "conv", 8));
+    }
+
+    #[test]
+    fn ml_kem_round_trip_from_a_seed() {
+        use ml_kem::kem::{Decapsulate, TryKeyInit};
+        let seed = data_encoding::BASE64.encode(&[5u8; 64]);
+        let public = kem_public(&seed).unwrap();
+        assert_eq!(public.len(), 1184);
+        let ek = ml_kem::EncapsulationKey768::new_from_slice(&public).unwrap();
+        let (ct, shared) = ek.encapsulate_deterministic(&ml_kem::B32::try_from([9u8; 32].as_slice()).unwrap());
+        assert_eq!(ct.len(), 1088);
+        let dk = ml_kem::DecapsulationKey768::from_seed(ml_kem::Seed::try_from([5u8; 64].as_slice()).unwrap());
+        assert_eq!(dk.decapsulate_slice(&ct).unwrap(), shared);
+    }
+
+    #[test]
+    fn a_key_fingerprint_is_sixteen_bytes_of_sha256() {
+        // SHA-256 of the empty input starts e3b0c442 98fc1c14 9afbf4c8 996fb924
+        assert_eq!(kem_fingerprint(b""), "E3B0 C442 98FC 1C14 9AFB F4C8 996F B924");
+    }
+
+    #[test]
+    fn fingerprints_compare_without_spaces_or_case() {
+        assert_eq!(fingerprint("1fdc 6974 a8f9"), "1FDC6974A8F9");
+    }
 }
