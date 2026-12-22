@@ -113,7 +113,8 @@ enum Command {
         /// The message; with --picture, its caption
         #[arg(default_value = "")]
         text: String,
-        /// Send this picture, through the store server given by --store
+        /// Send this picture: through the store server given by --store, or
+        /// without one over Veilid, which is slow and limited to about 1 MB
         #[arg(long)]
         picture: Option<PathBuf>,
         /// Store server that holds the encrypted picture until it is fetched
@@ -425,59 +426,179 @@ struct Media {
     /// Size once decrypted
     #[serde(default)]
     s: u64,
+    /// For a picture kept in a DHT record: how many subkeys it is cut into
+    #[serde(default, skip_serializing_if = "is_zero")]
+    c: u16,
 }
+
+fn is_zero(n: &u16) -> bool {
+    *n == 0
+}
+
+/// Start of the address of a picture kept in a DHT record, not on a server.
+const IN_DHT: &str = "veilid:";
+/// Most subkeys a picture's record has: 32 values of 32 KB fill a record.
+const MEDIA_CHUNKS: usize = 32;
+const MEDIA_CHUNK: usize = 32_768 - VALUE_OVERHEAD;
 
 /// Largest picture sent or fetched, before encryption.
 const MAX_MEDIA: u64 = 8 * 1024 * 1024;
 
-/// Encrypt a file with a fresh key and leave it with a store server.
-fn upload_picture(api: &VeilidAPI, store: &str, path: &std::path::Path) -> AnyResult<Media> {
+/// Leave an encrypted picture with a store server; returns its address.
+async fn store_put(store: &str, body: Vec<u8>) -> AnyResult<String> {
+    let base = store.trim_end_matches('/').to_owned();
+    let url = format!("{base}/b");
+    let id = tokio::task::spawn_blocking(move || {
+        ureq::post(&url)
+            .set("Content-Type", "application/octet-stream")
+            .send_bytes(&body)
+            .map_err(|e| e.to_string())?
+            .into_string()
+            .map_err(|e| e.to_string())
+    })
+    .await??;
+    let id = id.trim();
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("unexpected answer".into());
+    }
+    Ok(format!("{base}/b/{id}"))
+}
+
+/// Keep an encrypted picture in a DHT record of its own, cut into values.
+/// Slow, and limited to what one record holds, but it needs no server.
+async fn dht_put(rc: &RoutingContext, body: &[u8]) -> AnyResult<(String, u16)> {
+    let count = body.len().div_ceil(MEDIA_CHUNK).max(1);
+    if count > MEDIA_CHUNKS {
+        return Err("picture too large to send without a store server (about 1 MB at most)".into());
+    }
+    let desc =
+        rc.create_dht_record(CRYPTO_KIND_VLD0, DHTSchema::dflt(count as u16)?, None).await?;
+    let key = desc.key();
+    let chunks: Vec<Vec<u8>> = body.chunks(MEDIA_CHUNK).map(<[u8]>::to_vec).collect();
+    for (batch, group) in chunks.chunks(FETCH_BATCH).enumerate() {
+        let mut jobs = Vec::new();
+        for (i, chunk) in group.iter().enumerate() {
+            let (rc, key, chunk) = (rc.clone(), key.clone(), chunk.clone());
+            let subkey = (batch * FETCH_BATCH + i) as ValueSubkey;
+            jobs.push(tokio::spawn(async move {
+                retry("store picture", || async {
+                    rc.set_dht_value(key.clone(), subkey, chunk.clone(), None).await
+                })
+                .await
+                .map(|_| ())
+            }));
+        }
+        for job in jobs {
+            job.await??;
+        }
+    }
+    // A write can succeed locally and reach the network later: wait for
+    // that, or a reader could find parts missing
+    let flushed = rc.flush_dht_record(key.clone(), Some(Duration::from_secs(120))).await?;
+    rc.close_dht_record(key.clone()).await?;
+    if !flushed {
+        return Err("the network did not take every part of the picture".into());
+    }
+    Ok((key.to_string(), count as u16))
+}
+
+/// Read back a picture kept in a DHT record.
+async fn dht_get(rc: &RoutingContext, key: &str, count: u16) -> AnyResult<Vec<u8>> {
+    if count == 0 || count as usize > MEDIA_CHUNKS {
+        return Err("unexpected number of parts".into());
+    }
+    let key = RecordKey::from_str(key)?;
+    let _ = retry("open picture", || async { rc.open_dht_record(key.clone(), None, None).await }).await?;
+    let mut jobs = Vec::new();
+    for subkey in 0..count as ValueSubkey {
+        let (rc, key) = (rc.clone(), key.clone());
+        jobs.push(tokio::spawn(async move {
+            retry("read picture", || async { rc.get_dht_value(key.clone(), subkey, true).await })
+                .await
+        }));
+    }
+    let mut body = Vec::new();
+    let mut missing = None;
+    for (i, job) in jobs.into_iter().enumerate() {
+        match job.await?? {
+            Some(value) => body.extend_from_slice(value.data()),
+            None => missing = missing.or(Some(i)),
+        }
+    }
+    let _ = rc.close_dht_record(key).await;
+    match missing {
+        Some(i) => Err(format!("part {} of {count} is not on the network", i + 1).into()),
+        None => Ok(body),
+    }
+}
+
+/// Encrypt a file with a fresh key and leave it with the store server, or
+/// without one, or if it fails, in the DHT.
+async fn upload_picture(
+    node: &Node,
+    store: Option<&str>,
+    path: &std::path::Path,
+) -> AnyResult<Media> {
     let plain = std::fs::read(path)?;
     if plain.len() as u64 > MAX_MEDIA {
         return Err("picture larger than 8 MiB".into());
     }
-    let crypto = api.crypto()?;
-    let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
-    let key = cs.random_shared_secret();
-    let nonce = cs.random_nonce();
-    let body = cs.encrypt_aead(&plain, &nonce, &key, None)?;
-    let base = store.trim_end_matches('/');
-    let id = tokio::task::block_in_place(|| {
-        ureq::post(&format!("{base}/b"))
-            .set("Content-Type", "application/octet-stream")
-            .send_bytes(&body)
-            .map_err(|e| format!("store server: {e}"))?
-            .into_string()
-            .map_err(|e| format!("store server: {e}"))
-    })?;
-    let id = id.trim();
-    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("store server gave an unexpected answer".into());
-    }
     let b64 = &data_encoding::BASE64;
-    Ok(Media {
-        t: "img".into(),
-        u: format!("{base}/b/{id}"),
-        k: b64.encode(key.value().as_ref()),
-        n: b64.encode(nonce.as_ref()),
-        s: plain.len() as u64,
-    })
+    let (body, k, n) = {
+        let crypto = node.api.crypto()?;
+        let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
+        let key = cs.random_shared_secret();
+        let nonce = cs.random_nonce();
+        let body = cs.encrypt_aead(&plain, &nonce, &key, None)?;
+        (body, b64.encode(key.value().as_ref()), b64.encode(nonce.as_ref()))
+    };
+    let mut held = None;
+    if let Some(store) = store {
+        match store_put(store, body.clone()).await {
+            Ok(url) => held = Some((url, 0)),
+            Err(e) => status(format!("store server: {e}; sending over Veilid instead")),
+        }
+    }
+    let (u, c) = match held {
+        Some(h) => h,
+        None => {
+            let started = Instant::now();
+            let (key, count) = dht_put(&node.rc, &body).await?;
+            status(format!(
+                "picture stored in the DHT: {} bytes in {count} parts, {:.1}s",
+                body.len(),
+                started.elapsed().as_secs_f32()
+            ));
+            (format!("{IN_DHT}{key}"), count)
+        }
+    };
+    Ok(Media { t: "img".into(), u, k, n, s: plain.len() as u64, c })
 }
 
-/// Fetch and decrypt a picture into `dir`; returns where it was saved.
-fn fetch_picture(api: &VeilidAPI, m: &Media, dir: &std::path::Path) -> AnyResult<PathBuf> {
-    use std::io::Read;
-    if !(m.u.starts_with("http://") || m.u.starts_with("https://")) {
-        return Err("not a web address".into());
-    }
-    let mut body = Vec::new();
-    tokio::task::block_in_place(|| -> AnyResult<()> {
-        let reply = ureq::get(&m.u).call().map_err(|e| format!("store server: {e}"))?;
-        reply.into_reader().take(MAX_MEDIA + 1024).read_to_end(&mut body)?;
-        Ok(())
-    })?;
+/// Fetch and decrypt a picture into the profile's media directory; returns
+/// where it was saved.
+async fn fetch_picture(node: &Node, m: &Media) -> AnyResult<PathBuf> {
+    let body = if let Some(key) = m.u.strip_prefix(IN_DHT) {
+        dht_get(&node.rc, key, m.c).await?
+    } else if m.u.starts_with("http://") || m.u.starts_with("https://") {
+        let url = m.u.clone();
+        tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+            use std::io::Read;
+            let mut body = Vec::new();
+            let reply = ureq::get(&url).call().map_err(|e| format!("store server: {e}"))?;
+            reply
+                .into_reader()
+                .take(MAX_MEDIA + 1024)
+                .read_to_end(&mut body)
+                .map_err(|e| e.to_string())?;
+            Ok(body)
+        })
+        .await??
+    } else {
+        return Err("unknown kind of address".into());
+    };
     let b64 = &data_encoding::BASE64;
-    let crypto = api.crypto()?;
+    let crypto = node.api.crypto()?;
     let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
     let key = SharedSecret::new(CRYPTO_KIND_VLD0, BareSharedSecret::new(&b64.decode(m.k.as_bytes())?));
     let nonce = Nonce::new(&b64.decode(m.n.as_bytes())?);
@@ -490,20 +611,31 @@ fn fetch_picture(api: &VeilidAPI, m: &Media, dir: &std::path::Path) -> AnyResult
         _ => "bin",
     };
     // Named by us, never by the sender
-    let name: String =
-        m.u.rsplit('/').next().unwrap_or("").chars().filter(char::is_ascii_hexdigit).take(32).collect();
-    std::fs::create_dir_all(dir)?;
-    let path = dir.join(format!("{name}.{ext}"));
+    let name: String = m
+        .u
+        .rsplit(['/', ':'])
+        .find(|part| part.len() >= 16)
+        .unwrap_or("picture")
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(32)
+        .collect();
+    std::fs::create_dir_all(&node.media_dir)?;
+    let path = node.media_dir.join(format!("{name}.{ext}"));
     std::fs::write(&path, plain)?;
     Ok(path)
 }
 
 /// What to print for a message: its text, and for a picture where it was saved.
-fn shown(api: &VeilidAPI, msg: &Message, dir: &std::path::Path) -> String {
+fn shown(node: &Node, msg: &Message) -> String {
     let Some(m) = &msg.m else {
         return msg.text.clone();
     };
-    let picture = match fetch_picture(api, m, dir) {
+    // Called from code that is not async: wait here for the fetch
+    let fetched = tokio::task::block_in_place(|| {
+        tokio::runtime::Handle::current().block_on(fetch_picture(node, m))
+    });
+    let picture = match fetched {
         Ok(path) => format!("[picture saved to {}]", path.display()),
         Err(e) => format!("[picture could not be fetched: {e}]"),
     };
@@ -1201,7 +1333,7 @@ impl Chat {
         match &msg.g {
             Some(ctl) => self.pending_ctl.push(ctl.clone()),
             None => {
-                let text = shown(&self.node.api, msg, &self.node.media_dir);
+                let text = shown(&self.node, msg);
                 println!("< {text}    [#{} via {}, {} ms after sending]", msg.seq, path, lag)
             }
         }
@@ -1577,7 +1709,7 @@ impl GroupChat {
                                 Ok(msg) if msg.seq == seq => {
                                     member.seen.insert(seq);
                                     let lag = now_ms().saturating_sub(msg.ts);
-                                    let text = shown(&self.node.api, &msg, &self.node.media_dir);
+                                    let text = shown(&self.node, &msg);
                                     println!(
                                         "< {name}: {text}    [#{seq} via dht, {lag} ms after sending]"
                                     );
@@ -1752,7 +1884,7 @@ async fn run() -> AnyResult<()> {
         Command::Send { name, text, picture, store } if node.profile.groups.contains_key(name) => {
             match GroupChat::open(node, name).await {
                 Ok(mut chat) => {
-                    let r = match attach(&chat.node.api, picture, store) {
+                    let r = match attach(&chat.node, picture, store).await {
                         Ok(m) => chat.send_msg(text, m).await,
                         Err(e) => Err(e),
                     };
@@ -1773,7 +1905,7 @@ async fn run() -> AnyResult<()> {
         },
         Command::Send { name, text, picture, store } => match Chat::open(node, name).await {
             Ok(mut chat) => {
-                let r = match attach(&chat.node.api, picture, store) {
+                let r = match attach(&chat.node, picture, store).await {
                     Ok(m) => chat.send_msg(text, None, m).await,
                     Err(e) => Err(e),
                 };
@@ -1788,17 +1920,18 @@ async fn run() -> AnyResult<()> {
 }
 
 /// Upload the picture a send command names, if it names one.
-fn attach(
-    api: &VeilidAPI,
+async fn attach(
+    node: &Node,
     picture: &Option<PathBuf>,
     store: &Option<String>,
 ) -> AnyResult<Option<Media>> {
     let Some(path) = picture else {
         return Ok(None);
     };
-    let store = store.as_deref().ok_or("--picture needs a store server: add --store <address>")?;
-    let m = upload_picture(api, store, path)?;
-    status(format!("picture uploaded to {}", m.u));
+    let m = upload_picture(node, store.as_deref(), path).await?;
+    if !m.u.starts_with(IN_DHT) {
+        status(format!("picture uploaded to {}", m.u));
+    }
     Ok(Some(m))
 }
 

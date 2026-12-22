@@ -67,6 +67,9 @@ bool _sameRecord(String a, String b) {
 
 int _nowMs() => DateTime.now().millisecondsSinceEpoch;
 
+/// Start of the address of a picture kept in a DHT record, not on a server
+const inDht = 'veilid:';
+
 class ChatMessage {
   ChatMessage({
     required this.mine,
@@ -111,8 +114,12 @@ class ChatMessage {
   /// What stands for the message in a list or a notification
   String get summary => text.isNotEmpty || media == null ? text : 'Picture';
 
+  /// Whether the picture is kept in a DHT record instead of on a server
+  bool get overVeilid => ((media?['u'] as String?) ?? '').startsWith(inDht);
+
   /// The server holding the picture
-  String get mediaHost => Uri.tryParse((media?['u'] as String?) ?? '')?.host ?? '';
+  String get mediaHost =>
+      Uri.tryParse((media?['u'] as String?) ?? '')?.host ?? '';
 
   /// How the message travelled; shown when delivery details are turned on
   String info;
@@ -144,8 +151,12 @@ class PageRec {
 
 /// Another member of a group, identified by their head record
 class GroupMember {
-  GroupMember({required this.head, required this.name, this.seenFloor = 0, this.acked = 0})
-    : key = RecordKey.fromString(head);
+  GroupMember({
+    required this.head,
+    required this.name,
+    this.seenFloor = 0,
+    this.acked = 0,
+  }) : key = RecordKey.fromString(head);
 
   factory GroupMember.fromJson(Map<String, dynamic> j) => GroupMember(
     head: j['head'] as String,
@@ -188,7 +199,10 @@ class GroupState {
   GroupState({required this.title, required this.admin});
 
   factory GroupState.fromJson(Map<String, dynamic> j) {
-    final g = GroupState(title: j['title'] as String, admin: j['admin'] as String);
+    final g = GroupState(
+      title: j['title'] as String,
+      admin: j['admin'] as String,
+    );
     for (final m in (j['members'] as List?) ?? []) {
       final member = GroupMember.fromJson(m as Map<String, dynamic>);
       g.members[member.head] = member;
@@ -392,7 +406,8 @@ class Conversation {
     if (group != null) 'group': group!.toJson(),
     'main_page': mainPage,
     'pages': {
-      for (final e in pages.entries) '${e.key}': {'key': e.value.key, 'owner': e.value.owner},
+      for (final e in pages.entries)
+        '${e.key}': {'key': e.value.key, 'owner': e.value.owner},
     },
     'acked_floor': ackedFloor,
   };
@@ -488,6 +503,11 @@ class ChatEngine extends ChangeNotifier {
   /// Largest picture sent or fetched
   static const maxMediaBytes = 8 * 1024 * 1024;
 
+  /// A picture kept in the DHT is cut into at most this many values of this
+  /// size, which fill one record
+  static const _mediaChunks = 32;
+  static const _mediaChunk = 32768 - _valueOverhead;
+
   Link get link => offline
       ? Link.offline
       : meteredHold
@@ -577,13 +597,17 @@ class ChatEngine extends ChangeNotifier {
     if (!_profileFile.existsSync()) {
       return;
     }
-    final j = jsonDecode(await _profileFile.readAsString()) as Map<String, dynamic>;
+    final j =
+        jsonDecode(await _profileFile.readAsString()) as Map<String, dynamic>;
     backgroundReceive = (j['background_receive'] as bool?) ?? false;
     offline = (j['offline'] as bool?) ?? false;
     checkMinutes = (j['check_minutes'] as int?) ?? 0;
-    meteredPolicy = MeteredPolicy.values.asNameMap()[j['metered_policy']] ?? MeteredPolicy.ask;
+    meteredPolicy =
+        MeteredPolicy.values.asNameMap()[j['metered_policy']] ??
+        MeteredPolicy.ask;
     allowMetered =
-        meteredPolicy != MeteredPolicy.manual && ((j['metered_allowed'] as bool?) ?? false);
+        meteredPolicy != MeteredPolicy.manual &&
+        ((j['metered_allowed'] as bool?) ?? false);
     _askedMetered = (j['metered_asked'] as bool?) ?? false;
     showDetails = (j['show_details'] as bool?) ?? false;
     hidePresence = (j['hide_presence'] as bool?) ?? false;
@@ -669,7 +693,10 @@ class ChatEngine extends ChangeNotifier {
         ).toJson(),
       );
 
-      final defaults = await getDefaultVeilidConfig(isWeb: false, programName: 'kast');
+      final defaults = await getDefaultVeilidConfig(
+        isWeb: false,
+        programName: 'kast',
+      );
       // A phone should use the network, not carry it: do not offer to relay,
       // route or store data for other nodes. Left on, these moved hundreds of
       // megabytes per hour. APPM stays on; it is how direct messages arrive.
@@ -692,7 +719,9 @@ class ChatEngine extends ChangeNotifier {
         _suspended = true;
         _setStatus(
           EnginePhase.starting,
-          offline || meteredHold ? _detachedStatus : 'Disconnected in background',
+          offline || meteredHold
+              ? _detachedStatus
+              : 'Disconnected in background',
         );
         return;
       }
@@ -748,8 +777,13 @@ class ChatEngine extends ChangeNotifier {
 
   // ----------------------------------------------------------------- crypto
 
-  Uint8List _signedData(Conversation c, Uint8List plain) =>
-      Uint8List.fromList([..._domain, 0x7c, ...utf8.encode(c.id), 0x7c, ...plain]);
+  Uint8List _signedData(Conversation c, Uint8List plain) => Uint8List.fromList([
+    ..._domain,
+    0x7c,
+    ...utf8.encode(c.id),
+    0x7c,
+    ...plain,
+  ]);
 
   Future<SharedSecret> _shared(Conversation c) => _cs.generateSharedSecret(
     PublicKey.fromString(c.peerIdentity!),
@@ -771,7 +805,10 @@ class ChatEngine extends ChangeNotifier {
   }
 
   /// Decrypt and check the peer's signature.
-  Future<Map<String, dynamic>> _unseal(Conversation c, Map<String, dynamic> env) async {
+  Future<Map<String, dynamic>> _unseal(
+    Conversation c,
+    Map<String, dynamic> env,
+  ) async {
     final plain = await _cs.decryptAead(
       base64.decode(env['b'] as String),
       Nonce.fromBytes(base64.decode(env['n'] as String)),
@@ -804,16 +841,17 @@ class ChatEngine extends ChangeNotifier {
         .sublist(0, 8)
         .map((b) => b.toRadixString(16).padLeft(2, '0'))
         .join();
-    c.safetyCode = [
-      for (var i = 0; i < 16; i += 4) hex.substring(i, i + 4),
-    ].join(' ');
+    c.safetyCode = [for (var i = 0; i < 16; i += 4) hex.substring(i, i + 4)]
+        .join(' ');
   }
 
   // ------------------------------------------------------------- lifecycle
 
   Future<void> _setService({required bool running}) async {
     try {
-      await _native.invokeMethod<void>(running ? 'startService' : 'stopService');
+      await _native.invokeMethod<void>(
+        running ? 'startService' : 'stopService',
+      );
     } on Object catch (e) {
       _log('background service change failed: $e');
     }
@@ -821,13 +859,18 @@ class ChatEngine extends ChangeNotifier {
 
   /// Choose how messages arrive while the app is closed: stay connected
   /// ([always]), connect briefly every [minutes], or neither.
-  Future<void> setBackgroundMode({required bool always, int minutes = 0}) async {
+  Future<void> setBackgroundMode({
+    required bool always,
+    int minutes = 0,
+  }) async {
     backgroundReceive = always;
     checkMinutes = always ? 0 : minutes;
     await _saveProfile();
     await _setService(running: always && !offline);
     try {
-      await _native.invokeMethod<void>('scheduleChecks', {'minutes': checkMinutes});
+      await _native.invokeMethod<void>('scheduleChecks', {
+        'minutes': checkMinutes,
+      });
     } on Object catch (e) {
       _log('could not schedule background checks: $e');
     }
@@ -879,7 +922,9 @@ class ChatEngine extends ChangeNotifier {
         ),
         timeout: const Duration(seconds: 60),
       );
-      _log('background check: attached in ${sw.elapsedMilliseconds} ms (${state.state.name})');
+      _log(
+        'background check: attached in ${sw.elapsedMilliseconds} ms (${state.state.name})',
+      );
       // Veilid can report attached before it can reach anyone, and reads then
       // quietly return old local data. Building a route only succeeds once
       // the network really answers, so use that as the go-ahead.
@@ -902,7 +947,10 @@ class ChatEngine extends ChangeNotifier {
           if (!c.open) {
             await _retry(
               'open conversation',
-              () => _rc.openDHTRecord(c.key, writer: KeyPair.fromString(c.writer)),
+              () => _rc.openDHTRecord(
+                c.key,
+                writer: KeyPair.fromString(c.writer),
+              ),
             );
             c.open = true;
             await _updateSafetyCode(c);
@@ -982,7 +1030,9 @@ class ChatEngine extends ChangeNotifier {
       allowMetered = false;
       _askedMetered = false;
       unawaited(_saveProfile());
-      unawaited(_native.invokeMethod<void>('cancelAsk').catchError((Object _) {}));
+      unawaited(
+        _native.invokeMethod<void>('cancelAsk').catchError((Object _) {}),
+      );
     }
     return changed;
   }
@@ -1026,7 +1076,9 @@ class ChatEngine extends ChangeNotifier {
     }
     _askedMetered = true;
     unawaited(_saveProfile());
-    unawaited(_native.invokeMethod<void>('askMetered').catchError((Object _) {}));
+    unawaited(
+      _native.invokeMethod<void>('askMetered').catchError((Object _) {}),
+    );
     _log('asked whether to use the metered network');
   }
 
@@ -1034,7 +1086,9 @@ class ChatEngine extends ChangeNotifier {
     meteredPolicy = value;
     _askedMetered = false;
     await _saveProfile();
-    unawaited(_native.invokeMethod<void>('cancelAsk').catchError((Object _) {}));
+    unawaited(
+      _native.invokeMethod<void>('cancelAsk').catchError((Object _) {}),
+    );
     _log('metered networks: ${value.name}');
     notifyListeners();
     await _serial('apply metered setting', meteredHold ? _suspend : _resume);
@@ -1044,9 +1098,14 @@ class ChatEngine extends ChangeNotifier {
   Future<void> setAllowMetered(bool value) async {
     allowMetered = value;
     await _saveProfile();
-    _log(value ? 'connecting on a metered network' : 'leaving the metered network');
+    _log(
+      value ? 'connecting on a metered network' : 'leaving the metered network',
+    );
     notifyListeners();
-    await _serial(value ? 'reconnect' : 'disconnect', value ? _resume : _suspend);
+    await _serial(
+      value ? 'reconnect' : 'disconnect',
+      value ? _resume : _suspend,
+    );
   }
 
   /// Bytes the app has sent and received since the phone started, counted by
@@ -1068,7 +1127,9 @@ class ChatEngine extends ChangeNotifier {
     _log(foreground ? 'app on screen' : 'app left the screen');
     if (foreground) {
       // The banner in the app takes over from the notification
-      unawaited(_native.invokeMethod<void>('cancelAsk').catchError((Object _) {}));
+      unawaited(
+        _native.invokeMethod<void>('cancelAsk').catchError((Object _) {}),
+      );
       final v = viewing;
       if (v != null) {
         markRead(v);
@@ -1237,7 +1298,8 @@ class ChatEngine extends ChangeNotifier {
     final page = (seq - 1) ~/ per;
     final inPage = 1 + (seq - 1) % per;
     final main = (c.key, c.headerSlot(c.side) + inPage);
-    for (final p in c.pages.keys.where((p) => (p + 1) * per <= acked).toList()) {
+    for (final p
+        in c.pages.keys.where((p) => (p + 1) * per <= acked).toList()) {
       await _dropRecord(c.pages.remove(p)!.key);
     }
     c.mainPage ??= page;
@@ -1259,11 +1321,16 @@ class ChatEngine extends ChangeNotifier {
       _log('${c.name}: giving up unread page $oldest: too many are waiting');
       await _dropRecord(c.pages.remove(oldest)!.key);
     }
-    final desc = await _rc.createDHTRecord(cryptoKindVLD0, DHTSchema.dflt(oCnt: c.slots));
+    final desc = await _rc.createDHTRecord(
+      cryptoKindVLD0,
+      DHTSchema.dflt(oCnt: c.slots),
+    );
     final key = desc.key.toString();
     _opened.add(key);
     c.pages[page] = PageRec(key, desc.ownerKeyPair!.toString());
-    _log('${c.name}: unread messages fill the ring; page $page goes to an extra record');
+    _log(
+      '${c.name}: unread messages fill the ring; page $page goes to an extra record',
+    );
     return (desc.key, inPage);
   }
 
@@ -1361,13 +1428,20 @@ class ChatEngine extends ChangeNotifier {
     }
     await _retry(
       'publish header',
-      () => _rc.setDHTValue(c.key, c.headerSlot(c.side), Uint8List.fromList(bytes)),
+      () => _rc.setDHTValue(
+        c.key,
+        c.headerSlot(c.side),
+        Uint8List.fromList(bytes),
+      ),
     );
     c.ackSent = ack;
   }
 
   Future<void> _flush(Conversation c, String what) async {
-    final ok = await _rc.flushDHTRecord(c.key, timeout: const Duration(seconds: 60));
+    final ok = await _rc.flushDHTRecord(
+      c.key,
+      timeout: const Duration(seconds: 60),
+    );
     if (!ok) {
       _log('$what NOT confirmed on the network within 60s');
     }
@@ -1444,7 +1518,8 @@ class ChatEngine extends ChangeNotifier {
       record: record,
       writer: desc.ownerKeyPair!.toString(),
       side: 0,
-      identity: (await Veilid.instance.generateKeyPair(cryptoKindVLD0)).toString(),
+      identity: (await Veilid.instance.generateKeyPair(cryptoKindVLD0))
+          .toString(),
       invite: invite,
       slots: _sideSubkeys,
     )..open = true;
@@ -1467,16 +1542,17 @@ class ChatEngine extends ChangeNotifier {
     final Map<String, dynamic> j;
     final Conversation c;
     try {
-      j =
-          jsonDecode(utf8.decode(base64Url.decode(base64Url.normalize(code.trim()))))
-              as Map<String, dynamic>;
+      j = jsonDecode(
+        utf8.decode(base64Url.decode(base64Url.normalize(code.trim()))),
+      ) as Map<String, dynamic>;
       c = Conversation(
         name: name,
         id: j['id'] as String,
         record: j['k'] as String,
         writer: j['w'] as String,
         side: 1,
-        identity: (await Veilid.instance.generateKeyPair(cryptoKindVLD0)).toString(),
+        identity: (await Veilid.instance.generateKeyPair(cryptoKindVLD0))
+            .toString(),
         slots: (j['n'] as int?) ?? _legacySideSubkeys,
       );
       KeyPair.fromString(c.writer);
@@ -1503,7 +1579,8 @@ class ChatEngine extends ChangeNotifier {
       );
     }
     c.peerIdentity =
-        (jsonDecode(utf8.decode(header.data)) as Map<String, dynamic>)['id'] as String;
+        (jsonDecode(utf8.decode(header.data)) as Map<String, dynamic>)['id']
+            as String;
     conversations.add(c);
     await _saveProfile();
     notifyListeners();
@@ -1580,7 +1657,11 @@ class ChatEngine extends ChangeNotifier {
 
   // ------------------------------------------------------------ messaging
 
-  Future<void> _deliver(Conversation c, Map<String, dynamic> msg, String path) async {
+  Future<void> _deliver(
+    Conversation c,
+    Map<String, dynamic> msg,
+    String path,
+  ) async {
     final seq = msg['seq'] as int;
     if (c.seen(seq)) {
       return;
@@ -1694,17 +1775,23 @@ class ChatEngine extends ChangeNotifier {
         await _writeHeader(g);
         await _flush(g, 'group');
         _log('${g.name}: joined the group, invited by ${c.name}');
-        unawaited(_post(c, '', ctl: {'t': 'join', 'gid': gid, 'head': g.record}));
+        unawaited(
+          _post(c, '', ctl: {'t': 'join', 'gid': gid, 'head': g.record}),
+        );
         await _sync(g);
       } else if (ctl['t'] == 'join') {
         final g = conversations
-            .where((o) => o.id == gid && o.isGroup && o.group!.admin == o.record)
+            .where(
+              (o) => o.id == gid && o.isGroup && o.group!.admin == o.record,
+            )
             .firstOrNull;
         if (g == null) {
           return;
         }
         if (g.group!.invited.remove(c.id) == null) {
-          _log('${g.name}: ignored a reply from ${c.name}, who was not invited');
+          _log(
+            '${g.name}: ignored a reply from ${c.name}, who was not invited',
+          );
           return;
         }
         final head = ctl['head'] as String;
@@ -1721,7 +1808,10 @@ class ChatEngine extends ChangeNotifier {
   }
 
   /// Create a group and invite [contacts] to it over their conversations.
-  Future<Conversation> createGroup(String rawName, List<Conversation> contacts) async {
+  Future<Conversation> createGroup(
+    String rawName,
+    List<Conversation> contacts,
+  ) async {
     final name = rawName.trim();
     if (name.isEmpty) {
       throw const FormatException('Enter a name for the group');
@@ -1737,7 +1827,9 @@ class ChatEngine extends ChangeNotifier {
     final rng = Random.secure();
     final g = Conversation(
       name: name,
-      id: base64Url.encode(List.generate(12, (_) => rng.nextInt(256))).replaceAll('=', ''),
+      id: base64Url
+          .encode(List.generate(12, (_) => rng.nextInt(256)))
+          .replaceAll('=', ''),
       record: desc.key.toString(),
       writer: desc.ownerKeyPair!.toString(),
       side: 0,
@@ -1854,7 +1946,8 @@ class ChatEngine extends ChangeNotifier {
       if (value == null) {
         continue;
       }
-      final header = jsonDecode(utf8.decode(value.data)) as Map<String, dynamic>;
+      final header =
+          jsonDecode(utf8.decode(value.data)) as Map<String, dynamic>;
       if (head == g.admin) {
         for (final e in (header['members'] as List?) ?? const []) {
           final h = (e as Map)['h'] as String;
@@ -1871,7 +1964,10 @@ class ChatEngine extends ChangeNotifier {
       if (m == null) {
         continue;
       }
-      m.acked = max(m.acked, ((header['acks'] as Map?)?[c.record] as int?) ?? 0);
+      m.acked = max(
+        m.acked,
+        ((header['acks'] as Map?)?[c.record] as int?) ?? 0,
+      );
       final next = header['next'] as int;
       final wanted = [
         for (var seq = m.seenFloor + 1; seq < next; seq++)
@@ -1888,7 +1984,8 @@ class ChatEngine extends ChangeNotifier {
             lost++;
           } else if (v != null) {
             try {
-              final msg = jsonDecode(utf8.decode(v.data)) as Map<String, dynamic>;
+              final msg =
+                  jsonDecode(utf8.decode(v.data)) as Map<String, dynamic>;
               if (msg['seq'] == batch[j]) {
                 await _deliverGroup(c, m, msg);
               }
@@ -1899,7 +1996,9 @@ class ChatEngine extends ChangeNotifier {
         }
       }
       if (lost > 0) {
-        _log('${c.name}: $lost older messages from ${m.name} are no longer available');
+        _log(
+          '${c.name}: $lost older messages from ${m.name} are no longer available',
+        );
         await _saveProfile();
       }
     }
@@ -1918,7 +2017,8 @@ class ChatEngine extends ChangeNotifier {
     }
     final value = await _retry(
       'read peer header',
-      () => _rc.getDHTValue(c.key, c.headerSlot(c.peerSide), forceRefresh: true),
+      () =>
+          _rc.getDHTValue(c.key, c.headerSlot(c.peerSide), forceRefresh: true),
     );
     if (value == null) {
       // The contact has not accepted the invite yet
@@ -1946,7 +2046,9 @@ class ChatEngine extends ChangeNotifier {
       c.peerRoute = null;
     } else if (route != c.peerRouteB64) {
       try {
-        c.peerRoute = await Veilid.instance.importRemotePrivateRoute(base64.decode(route));
+        c.peerRoute = await Veilid.instance.importRemotePrivateRoute(
+          base64.decode(route),
+        );
         c.peerRouteB64 = route;
         _log('${c.name}: route found; direct delivery available');
       } on Object catch (e) {
@@ -1967,7 +2069,13 @@ class ChatEngine extends ChangeNotifier {
     var lost = 0;
     for (var i = 0; i < wanted.length; i += _fetchBatch) {
       final batch = wanted.sublist(i, min(i + _fetchBatch, wanted.length));
-      final got = await _fetch(c.key, c.headerSlot(c.peerSide), c.slots, header, batch);
+      final got = await _fetch(
+        c.key,
+        c.headerSlot(c.peerSide),
+        c.slots,
+        header,
+        batch,
+      );
       for (var j = 0; j < batch.length; j++) {
         final (gone, v) = got[j];
         if (gone) {
@@ -2028,7 +2136,8 @@ class ChatEngine extends ChangeNotifier {
 
   /// One request to a store server; the answer's body, if it succeeded.
   Future<Uint8List> _http(String method, Uri uri, {Uint8List? body}) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 10);
     try {
       final req = await client.openUrl(method, uri);
       req.followRedirects = false;
@@ -2068,14 +2177,18 @@ class ChatEngine extends ChangeNotifier {
       url = url.substring(0, url.length - 1);
     }
     final uri = Uri.tryParse(url);
-    if (uri == null || uri.host.isEmpty || (uri.scheme != 'https' && uri.scheme != 'http')) {
+    if (uri == null ||
+        uri.host.isEmpty ||
+        (uri.scheme != 'https' && uri.scheme != 'http')) {
       return 'Not a valid address';
     }
     if (stores.contains(url)) {
       return 'Already in the list';
     }
     try {
-      final info = jsonDecode(utf8.decode(await _http('GET', Uri.parse('$url/'))));
+      final info = jsonDecode(
+        utf8.decode(await _http('GET', Uri.parse('$url/'))),
+      );
       if (info is! Map || info['kast_store'] != 1) {
         return 'That address is not a Kast store server';
       }
@@ -2098,7 +2211,8 @@ class ChatEngine extends ChangeNotifier {
   /// Copy a picture into the phone's own gallery, under Pictures/Kast.
   Future<bool> savePicture(String path) async {
     try {
-      return (await _native.invokeMethod<bool>('saveImage', {'path': path})) ?? false;
+      return (await _native.invokeMethod<bool>('saveImage', {'path': path})) ??
+          false;
     } on Object catch (e) {
       _log('picture not saved: $e');
       return false;
@@ -2111,10 +2225,83 @@ class ChatEngine extends ChangeNotifier {
     return stores.any((s) => u.startsWith('$s/b/'));
   }
 
+  /// Keep an encrypted picture in a DHT record of its own, cut into values.
+  /// Slow, and limited to what one record holds, but it needs no server.
+  Future<(String, int)> _dhtPutMedia(Uint8List body) async {
+    final count = max(1, (body.length / _mediaChunk).ceil());
+    final desc = await _retry(
+      'create picture record',
+      () => _rc.createDHTRecord(cryptoKindVLD0, DHTSchema.dflt(oCnt: count)),
+    );
+    final key = desc.key;
+    try {
+      for (var start = 0; start < count; start += 16) {
+        await Future.wait([
+          for (var i = start; i < min(count, start + 16); i++)
+            _retry(
+              'store picture',
+              () => _rc.setDHTValue(
+                key,
+                i,
+                Uint8List.sublistView(
+                  body,
+                  i * _mediaChunk,
+                  min(body.length, (i + 1) * _mediaChunk),
+                ),
+              ),
+            ),
+        ]);
+      }
+      // A write can succeed locally and reach the network later: wait for
+      // that, or a reader could find parts missing
+      if (!await _rc.flushDHTRecord(key, timeout: const Duration(seconds: 120))) {
+        throw const FormatException('the network did not take every part');
+      }
+    } finally {
+      try {
+        await _rc.closeDHTRecord(key);
+      } on Object catch (_) {}
+    }
+    return (key.toString(), count);
+  }
+
+  /// Read back a picture kept in a DHT record.
+  Future<Uint8List> _dhtGetMedia(String key, int count) async {
+    if (count < 1 || count > _mediaChunks) {
+      throw const FormatException('unexpected number of parts');
+    }
+    final record = RecordKey.fromString(key);
+    await _retry('open picture', () => _rc.openDHTRecord(record));
+    try {
+      final parts = await Future.wait([
+        for (var i = 0; i < count; i++)
+          _retry(
+            'read picture',
+            () => _rc.getDHTValue(record, i, forceRefresh: true),
+          ),
+      ]);
+      final out = BytesBuilder(copy: false);
+      for (final part in parts) {
+        if (part == null) {
+          throw const FormatException('a part is not on the network');
+        }
+        out.add(part.data);
+      }
+      return out.takeBytes();
+    } finally {
+      try {
+        await _rc.closeDHTRecord(record);
+      } on Object catch (_) {}
+    }
+  }
+
   /// Fetch a received picture straight away only from a server we chose: a
   /// server named by the sender would learn this phone's network address.
   void _autoFetch(ChatMessage m) {
-    if (m.media != null && m.file == null && trustedStore(m)) {
+    // One kept in the DHT shows our address to nobody in particular
+    if (m.media != null &&
+        m.file == null &&
+        (m.overVeilid || trustedStore(m))) {
       unawaited(fetchMedia(m));
     }
   }
@@ -2129,22 +2316,35 @@ class ChatEngine extends ChangeNotifier {
     m.fetchFailed = false;
     notifyListeners();
     try {
-      final uri = Uri.parse(media['u'] as String);
-      if (uri.scheme != 'https' && uri.scheme != 'http') {
-        throw const FormatException('not a web address');
+      final address = media['u'] as String;
+      final uri = Uri.parse(address);
+      final Uint8List body;
+      final sw = Stopwatch()..start();
+      if (m.overVeilid) {
+        body = await _dhtGetMedia(
+          address.substring(inDht.length),
+          (media['c'] as int?) ?? 0,
+        );
+      } else if (uri.scheme == 'https' || uri.scheme == 'http') {
+        body = await _http('GET', uri);
+      } else {
+        throw const FormatException('unknown kind of address');
       }
-      final body = await _http('GET', uri);
       final plain = await _cs.decryptAead(
         body,
         Nonce.fromBytes(base64.decode(media['n'] as String)),
         SharedSecret(
           kind: cryptoKindVLD0,
-          value: BareSharedSecret.fromBytes(base64.decode(media['k'] as String)),
+          value: BareSharedSecret.fromBytes(
+            base64.decode(media['k'] as String),
+          ),
         ),
         null,
       );
       // Named by us, never by the sender
-      final last = uri.pathSegments.isEmpty ? '' : uri.pathSegments.last;
+      final last = m.overVeilid || uri.pathSegments.isEmpty
+          ? ''
+          : uri.pathSegments.last;
       final name = RegExp(r'^[0-9a-f]{32}$').hasMatch(last)
           ? last
           : 'in-${_nowMs()}-${Random().nextInt(1 << 32)}';
@@ -2152,7 +2352,10 @@ class ChatEngine extends ChangeNotifier {
       final file = File('${_mediaDir.path}/$name');
       await file.writeAsBytes(plain, flush: true);
       m.file = file.path;
-      _log('picture fetched from ${uri.host}: ${plain.length} bytes');
+      _log(
+        'picture fetched from ${m.overVeilid ? 'the DHT' : uri.host}: '
+        '${plain.length} bytes in ${sw.elapsedMilliseconds} ms',
+      );
     } on Object catch (e) {
       m.fetchFailed = true;
       _log('picture not fetched: $e');
@@ -2165,10 +2368,11 @@ class ChatEngine extends ChangeNotifier {
 
   /// Encrypt a picture, leave it with a store server and send the contact
   /// where it is and its key. Returns what went wrong, or null.
-  Future<String?> sendPicture(Conversation c, String path) async {
-    if (stores.isEmpty) {
-      return 'No store server is set';
-    }
+  Future<String?> sendPicture(
+    Conversation c,
+    String path, {
+    void Function(String)? progress,
+  }) async {
     if (!c.open || !c.peerJoined || offline || meteredHold) {
       return 'Not connected';
     }
@@ -2185,10 +2389,13 @@ class ChatEngine extends ChangeNotifier {
     final nonce = await _cs.randomNonce();
     final body = await _cs.encryptAead(plain, nonce, key, null);
     String? url;
+    var count = 0;
     final sw = Stopwatch()..start();
     for (final store in stores) {
       try {
-        final id = utf8.decode(await _http('POST', Uri.parse('$store/b'), body: body)).trim();
+        final id = utf8
+            .decode(await _http('POST', Uri.parse('$store/b'), body: body))
+            .trim();
         if (RegExp(r'^[0-9a-f]{32}$').hasMatch(id)) {
           url = '$store/b/$id';
           break;
@@ -2198,19 +2405,49 @@ class ChatEngine extends ChangeNotifier {
         _log('store server $store: $e');
       }
     }
-    if (url == null) {
-      return 'No store server accepted the picture';
-    }
-    _log('picture uploaded: ${body.length} bytes in ${sw.elapsedMilliseconds} ms');
-    await _mediaDir.create(recursive: true);
-    final file = File('${_mediaDir.path}/${url.substring(url.length - 32)}');
-    await file.writeAsBytes(plain, flush: true);
     // Choosing the picture took the app off the screen, which may have
-    // disconnected it: the upload needs no connection, the message does
-    for (var i = 0; i < 100 && link != Link.online; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+    // disconnected it: a store server needs no connection, the rest does
+    Future<bool> connected() async {
+      for (var i = 0; i < 100 && link != Link.online; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+      }
+      return link == Link.online && !offline && !meteredHold;
     }
-    if (link != Link.online || offline || meteredHold) {
+
+    if (url != null) {
+      _log(
+        'picture uploaded: ${body.length} bytes in ${sw.elapsedMilliseconds} ms',
+      );
+    } else {
+      // No server, or none that answers: through Veilid itself
+      if (body.length > _mediaChunks * _mediaChunk) {
+        return stores.isEmpty
+            ? 'Too large to send without a store server'
+            : 'No store server answered, and the picture is too large to send without one';
+      }
+      if (!await connected()) {
+        return 'Not connected: the picture was not sent';
+      }
+      progress?.call('Sending over Veilid, which is slow…');
+      try {
+        final String record;
+        (record, count) = await _dhtPutMedia(body);
+        url = '$inDht$record';
+      } on Object catch (e) {
+        _log('picture not stored in the DHT: $e');
+        return 'The picture could not be sent';
+      }
+      _log(
+        'picture stored in the DHT: ${body.length} bytes in $count parts, '
+        '${sw.elapsedMilliseconds} ms',
+      );
+    }
+    await _mediaDir.create(recursive: true);
+    final file = File(
+      '${_mediaDir.path}/out-${_nowMs()}-${Random().nextInt(1 << 32)}',
+    );
+    await file.writeAsBytes(plain, flush: true);
+    if (!await connected()) {
       unawaited(file.delete().then((_) {}, onError: (Object _) {}));
       return 'Not connected: the picture was not sent';
     }
@@ -2223,6 +2460,7 @@ class ChatEngine extends ChangeNotifier {
         'k': base64.encode(key.value.toBytes()),
         'n': base64.encode(nonce.toBytes()),
         's': plain.length,
+        if (count > 0) 'c': count,
       },
       file: file.path,
     );
@@ -2301,7 +2539,9 @@ class ChatEngine extends ChangeNotifier {
           _rc
               .appCall(TargetRouteId(routeId: route), direct)
               .then(
-                (_) => note('acknowledged over route in ${sw.elapsedMilliseconds} ms'),
+                (_) => note(
+                  'acknowledged over route in ${sw.elapsedMilliseconds} ms',
+                ),
                 onError: (Object e) => note('route failed'),
               ),
         );
@@ -2352,9 +2592,10 @@ class ChatEngine extends ChangeNotifier {
       case VeilidUpdateValueChange(:final key):
         final c = conversations
             .where(
-              (c) =>
-                  c.isGroup
-                  ? c.group!.members.keys.any((h) => _sameRecord(h, key.toString()))
+              (c) => c.isGroup
+                  ? c.group!.members.keys.any(
+                      (h) => _sameRecord(h, key.toString()),
+                    )
                   : c.key == key,
             )
             .firstOrNull;

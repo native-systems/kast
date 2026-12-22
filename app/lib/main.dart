@@ -2059,7 +2059,7 @@ class SettingsPage extends StatelessWidget {
                 title: const Text('Store servers'),
                 subtitle: Text(
                   engine.stores.isEmpty
-                      ? 'None: pictures cannot be sent'
+                      ? 'None: pictures go over Veilid, slowly'
                       : engine.stores.length == 1
                       ? Uri.parse(engine.stores.first).host
                       : '${engine.stores.length} servers',
@@ -2185,6 +2185,7 @@ class _ChatPageState extends State<ChatPage> {
   final _textController = TextEditingController();
   final _messageFocus = FocusNode();
   bool _sendingPicture = false;
+  String _pictureNote = '';
 
   ChatEngine get engine => widget.engine;
   Conversation get conv => widget.conversation;
@@ -2224,36 +2225,6 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _pickPicture() async {
-    if (engine.stores.isEmpty) {
-      final add = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Pictures need a store server'),
-          content: const Text(
-            'Pictures are too large for the Veilid network, so Kast leaves '
-            'them, encrypted, with a store server that you choose.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Not now'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Add a server'),
-            ),
-          ],
-        ),
-      );
-      if (add == true && mounted) {
-        unawaited(
-          Navigator.of(context).push(
-            MaterialPageRoute<void>(builder: (_) => StoresPage(engine: engine)),
-          ),
-        );
-      }
-      return;
-    }
     final XFile? picked;
     try {
       // Scaled down by the system: a photo straight from the camera is
@@ -2290,8 +2261,17 @@ class _ChatPageState extends State<ChatPage> {
       ),
     );
     if (send != true || !mounted) return;
-    setState(() => _sendingPicture = true);
-    final error = await engine.sendPicture(conv, path);
+    setState(() {
+      _sendingPicture = true;
+      _pictureNote = 'Sending picture…';
+    });
+    final error = await engine.sendPicture(
+      conv,
+      path,
+      progress: (note) {
+        if (mounted) setState(() => _pictureNote = note);
+      },
+    );
     if (!mounted) return;
     setState(() => _sendingPicture = false);
     if (error != null) {
@@ -2687,7 +2667,7 @@ class _ChatPageState extends State<ChatPage> {
                     children: [
                       const Expanded(child: LinearProgressIndicator()),
                       const SizedBox(width: 12),
-                      Text('Sending picture…', style: text.labelMedium),
+                      Text(_pictureNote, style: text.labelMedium),
                     ],
                   ),
                 ),
@@ -3043,6 +3023,8 @@ class _Picture extends StatelessWidget {
           Icon(message.fetchFailed ? Icons.refresh : Icons.download_outlined),
           message.fetchFailed
               ? 'Could not fetch the picture. Tap to try again.'
+              : message.overVeilid
+              ? 'Picture on the Veilid network. Tap to fetch it.'
               : 'Picture held by ${message.mediaHost}. Tap to fetch it.',
         ),
       );
@@ -3160,11 +3142,14 @@ class _StoresPageState extends State<StoresPage> {
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
           children: [
             Text(
-              'Pictures are too large for the Veilid network. Kast encrypts '
+              'Pictures are large for the Veilid network, so Kast encrypts '
               'each one on this phone and leaves it with a store server, '
               'where your contact fetches it. The key travels in the message, '
               'so the server cannot see the picture. It does see the network '
               'addresses of both phones and the picture\'s size.\n\n'
+              'Without a server, or when none answers, a picture goes through '
+              'Veilid itself: that takes longer, uses more data and is '
+              'limited to about 1 MB.\n\n'
               'Pictures you send go to the first server that accepts them. '
               'Pictures you receive are fetched without asking only from the '
               'servers listed here.',
@@ -3175,7 +3160,7 @@ class _StoresPageState extends State<StoresPage> {
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 12),
                 child: Text(
-                  'No server yet: pictures cannot be sent.',
+                  'No server yet: pictures go over Veilid.',
                   style: text.bodyMedium?.copyWith(fontStyle: FontStyle.italic),
                 ),
               ),
