@@ -39,6 +39,8 @@ credited in [docs/screenshots/CREDITS.md](docs/screenshots/CREDITS.md).
 - **Voice calls** between two contacts who share a relay, encrypted end
   to end with a key made for each call.
 - **Search** across every conversation, on the device.
+- **Encrypted backups** of conversations, contacts, keys and settings, under
+  a passphrase of yours, and a summary of the **data** the app has used.
 
 <p>
   <img src="docs/screenshots/04-contact-details.png" width="24%" alt="Contact details with the safety code">
@@ -73,8 +75,9 @@ other. It is new, and you should know three things before you rely on it:
    only while it is open unless you choose otherwise, and why it treats
    metered networks separately. In that default mode, messages arrive when
    you open the app, not before.
-3. **There is one device per person**, with no way yet to move a profile to a
-   new phone, and no iOS version.
+3. **There is one device per person.** An encrypted backup moves everything
+   to a new phone, but two phones cannot share a profile, and there is no iOS
+   version.
 
 The full list is under [Limits](#limits).
 
@@ -130,8 +133,9 @@ client in `src/` (Rust) and the relay in `relay/` (Rust).
   nothing is notified, until the app is opened. The alternatives are checks at
   intervals, or staying connected, which costs battery and data.
 - **Nothing is received after a reboot** until the app is opened.
-- **One device per person.** No multi-device, no backup, no transfer to a new
-  phone.
+- **One device per person.** No multi-device. The app saves and restores an
+  encrypted backup, which is how a profile moves to a new phone; the Linux
+  client has none.
 - **Invite codes are bearer secrets.** Whoever holds one can take the
   invitee's place. Compare safety codes to rule that out.
 - **About 1,000 unread messages per contact are kept in the network.** Someone

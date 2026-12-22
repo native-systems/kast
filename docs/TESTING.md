@@ -184,3 +184,30 @@ and tapping it returned to the call. Settings → Data usage showed 3.7 MB for
 the day after a few minutes of use, split into received and sent, with one
 bar in the week; the accounting itself is covered by unit tests, and no run
 has yet spanned a midnight or a restart of the phone.
+
+### Backup and the first start
+
+Single runs on the emulator, with the phone as the contact. The container
+format has unit tests of its own (a file cut short, pieces reordered, a
+changed byte, a wrong key); these runs are of the app as a whole.
+
+| Scenario | Result |
+|---|---|
+| A passphrase of five characters | Refused: "At least 8 characters" |
+| Save a backup with pictures and files, two conversations | A 592 kB file in Downloads/Kast, beginning with `KASTBAK1` and with no readable name, key or text in it |
+| One message each way after the backup, then the app's data cleared | The welcome appeared on the next start |
+| "Restore from a backup" on the welcome, wrong passphrase | Nothing changed; the welcome stayed |
+| The same with the right passphrase | Both conversations back with their history and five pictures and files; the message received after the backup was fetched again; the log said "sent since the backup: 1; carrying on from #23" |
+| A message each way after the restore, in a conversation with post-quantum extra encryption | Arrived on the other side, in order after the earlier ones, still under the extra layer |
+| The data cleared and the same backup restored again half an hour later | The three messages received since were fetched again; the next one sent arrived |
+| The phone, updated over an existing profile | Opened on its conversations, without the welcome |
+
+As documented, the message the emulator had sent between the backup and the
+restore was no longer shown on its own side.
+
+Not tested: restoring on a different device from the one that made the
+backup; a backup of hundreds of megabytes; a group or a personal relay
+across a restore; a
+restore over existing conversations ("Replace what is on this phone?"); a
+backup made weeks earlier, after its records' messages have been overwritten
+several times; the same backup on two phones.

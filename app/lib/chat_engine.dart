@@ -33,6 +33,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:veilid/veilid.dart';
 
+import 'backup.dart';
 import 'call.dart';
 import 'extra_layer.dart';
 import 'group_move.dart';
@@ -433,6 +434,7 @@ class Conversation {
     c.peerName = j['peer_name'] as String?;
     c.avatar = j['avatar'] as String?;
     c.chosenAvatar = j['chosen_avatar'] as String?;
+    c.restored = (j['restored'] as bool?) ?? false;
     final x = j['extra'] as Map<String, dynamic>?;
     if (x != null) {
       c.extraKind = x['kind'] as String?;
@@ -486,6 +488,10 @@ class Conversation {
   final GroupState? group;
 
   bool get isGroup => group != null;
+
+  /// From a backup, and not yet compared with what the network holds of
+  /// ours: nothing is written before that
+  bool restored = false;
 
   /// Page of our messages held by the record's ring; unset before paging
   int? mainPage;
@@ -661,6 +667,7 @@ class Conversation {
     if (peerName != null) 'peer_name': peerName,
     if (avatar != null) 'avatar': avatar,
     if (chosenAvatar != null) 'chosen_avatar': chosenAvatar,
+    if (restored) 'restored': true,
     if (extraKind != null || kemSeed != null)
       'extra': {
         'kind': extraKind,
@@ -834,6 +841,12 @@ class ChatEngine extends ChangeNotifier {
   /// Set when a saved profile exists but cannot be opened: nothing may then
   /// be written over it
   bool _profileLocked = false;
+
+  /// Whether the welcome has been read. False only on a first start.
+  bool welcomed = false;
+
+  /// Whether what was saved has been read, so that [welcomed] means something
+  bool profileLoaded = false;
   bool _sealedNoted = false;
 
   /// Whether to keep contacts from seeing when we are connected: no route is
@@ -998,7 +1011,14 @@ class ChatEngine extends ChangeNotifier {
     } else {
       return;
     }
-    final j = jsonDecode(text) as Map<String, dynamic>;
+    _applyProfile(jsonDecode(text) as Map<String, dynamic>);
+  }
+
+  /// Take settings, contacts and conversations from a saved profile.
+  void _applyProfile(Map<String, dynamic> j) {
+    // A profile from before the welcome existed belongs to someone who
+    // already knows the app
+    welcomed = (j['welcomed'] as bool?) ?? true;
     myName = (j['my_name'] as String?) ?? '';
     myAvatarFile = j['my_avatar_file'] as String?;
     myAvatar = j['my_avatar'] as Map<String, dynamic>?;
@@ -1024,14 +1044,20 @@ class ChatEngine extends ChangeNotifier {
       homeRelayUrl = home['url'] as String?;
       homeRelaySecret = home['secret'] as String?;
       offerRelayToAll = (home['offer_all'] as bool?) ?? false;
+    } else {
+      homeRelayUrl = null;
+      homeRelaySecret = null;
+      offerRelayToAll = false;
     }
     unarchiveOnMessage = (j['unarchive_on_message'] as bool?) ?? true;
 
-    conversations.addAll(
-      ((j['contacts'] as List?) ?? []).map(
-        (c) => Conversation.fromJson(c as Map<String, dynamic>),
-      ),
-    );
+    conversations
+      ..clear()
+      ..addAll(
+        ((j['contacts'] as List?) ?? []).map(
+          (c) => Conversation.fromJson(c as Map<String, dynamic>),
+        ),
+      );
   }
 
   Future<void> _saveQueue = Future.value();
@@ -1049,36 +1075,7 @@ class ChatEngine extends ChangeNotifier {
     if (_profileLocked) {
       return;
     }
-    final bytes = utf8.encode(
-      jsonEncode({
-        'my_name': myName,
-        'my_avatar_file': myAvatarFile,
-        'my_avatar': myAvatar,
-        'profile_version': profileVersion,
-        'hide_notification_text': hideNotificationText,
-        'block_screenshots': blockScreenshots,
-        'debug_log': debugLog,
-        'pgp_key': pgpKey,
-        'pgp_passphrase': pgpPassphrase,
-        'background_receive': backgroundReceive,
-        'offline': offline,
-        'check_minutes': checkMinutes,
-        'metered_policy': meteredPolicy.name,
-        'metered_allowed': allowMetered,
-        'metered_asked': _askedMetered,
-        'show_details': showDetails,
-        'hide_presence': hidePresence,
-        'unarchive_on_message': unarchiveOnMessage,
-        if (viaRelay)
-          'home_relay': {
-            'url': homeRelayUrl,
-            'secret': homeRelaySecret,
-            if (offerRelayToAll) 'offer_all': true,
-          },
-
-        'contacts': conversations.map((c) => c.toJson()).toList(),
-      }),
-    );
+    final bytes = utf8.encode(jsonEncode(_profileJson()));
     Uint8List? sealed;
     try {
       sealed = await _native.invokeMethod<Uint8List>('sealProfile', {
@@ -1087,6 +1084,41 @@ class ChatEngine extends ChangeNotifier {
     } on Object catch (e) {
       debugPrint('[kast] profile not encrypted: $e');
     }
+    await _storeProfile(bytes, sealed);
+  }
+
+  /// Everything that is saved: settings, contacts, keys and conversations
+  Map<String, dynamic> _profileJson() => {
+    'welcomed': welcomed,
+    'my_name': myName,
+    'my_avatar_file': myAvatarFile,
+    'my_avatar': myAvatar,
+    'profile_version': profileVersion,
+    'hide_notification_text': hideNotificationText,
+    'block_screenshots': blockScreenshots,
+    'debug_log': debugLog,
+    'pgp_key': pgpKey,
+    'pgp_passphrase': pgpPassphrase,
+    'background_receive': backgroundReceive,
+    'offline': offline,
+    'check_minutes': checkMinutes,
+    'metered_policy': meteredPolicy.name,
+    'metered_allowed': allowMetered,
+    'metered_asked': _askedMetered,
+    'show_details': showDetails,
+    'hide_presence': hidePresence,
+    'unarchive_on_message': unarchiveOnMessage,
+    if (viaRelay)
+      'home_relay': {
+        'url': homeRelayUrl,
+        'secret': homeRelaySecret,
+        if (offerRelayToAll) 'offer_all': true,
+      },
+
+    'contacts': conversations.map((c) => c.toJson()).toList(),
+  };
+
+  Future<void> _storeProfile(List<int> bytes, Uint8List? sealed) async {
     if (sealed == null) {
       if (_sealedFile.existsSync()) {
         // An unencrypted copy beside the encrypted one would be ignored at
@@ -1138,6 +1170,7 @@ class ChatEngine extends ChangeNotifier {
         return null;
       });
       await _loadProfile();
+      profileLoaded = true;
       if (blockScreenshots) {
         try {
           await _native.invokeMethod<void>('setSecure', {'on': true});
@@ -2156,6 +2189,215 @@ class ChatEngine extends ChangeNotifier {
     }
   }
 
+  // ---------------------------------------------------------------- backup
+
+  Future<void> setWelcomed() async {
+    if (welcomed) return;
+    welcomed = true;
+    await _saveProfile();
+    notifyListeners();
+  }
+
+  /// The profile as a backup would hold it, and the files it points to that
+  /// exist, with their sizes.
+  Future<(Map<String, dynamic>, Map<String, int>)> _backupContent({
+    required bool withMedia,
+  }) async {
+    await _saveQueue;
+    // A copy: the live objects go on changing
+    final profile =
+        jsonDecode(jsonEncode(_profileJson())) as Map<String, dynamic>;
+    final files = <String, int>{};
+    final names = <String>{};
+    for (final path in backupPaths(profile, messages: withMedia)) {
+      final file = File(path);
+      // Names are unique in the media folder; anything else is left out
+      if (file.existsSync() && names.add(backupName(path))) {
+        files[path] = file.lengthSync();
+      }
+    }
+    return (profile, files);
+  }
+
+  /// How large a backup would be, in bytes: without and with the pictures
+  /// and files of conversations.
+  Future<(int, int)> backupSizes() async {
+    final (profile, small) = await _backupContent(withMedia: false);
+    final (_, large) = await _backupContent(withMedia: true);
+    final base = utf8.encode(jsonEncode(profile)).length;
+    int sum(Map<String, int> m) => m.values.fold(base, (a, b) => a + b);
+    return (sum(small), sum(large));
+  }
+
+  Future<SharedSecret> _backupKey(String passphrase, Uint8List salt) =>
+      _cs.deriveSharedSecret(Uint8List.fromList(utf8.encode(passphrase)), salt);
+
+  /// Write an encrypted backup into Downloads/Kast. Returns the file's name.
+  Future<String> saveBackup(
+    String passphrase, {
+    required bool withMedia,
+  }) async {
+    final (profile, files) = await _backupContent(withMedia: withMedia);
+    final now = DateTime.now();
+    final name =
+        'kast-${usageDayOf(now)}-'
+        '${now.hour.toString().padLeft(2, '0')}'
+        '${now.minute.toString().padLeft(2, '0')}.$backupExtension';
+    final dir = await getTemporaryDirectory();
+    final tmp = File('${dir.path}/$name');
+    final salt = await _cs.randomBytes(backupSaltLength);
+    final key = await _backupKey(passphrase, salt);
+    final writer = await BackupWriter.open(
+      tmp,
+      salt: salt,
+      prefix: await _cs.randomBytes(backupPrefixLength),
+      seal: (data, nonce, aad) =>
+          _cs.encryptAead(data, Nonce.fromBytes(nonce), key, aad),
+    );
+    try {
+      await writer.manifest({
+        'v': 1,
+        'app': 'kast',
+        'created': now.millisecondsSinceEpoch,
+        'conversations': conversations.length,
+        'profile': profile,
+        'files': [
+          for (final e in files.entries)
+            {'name': backupName(e.key), 'size': e.value},
+        ],
+      });
+      for (final e in files.entries) {
+        final file = File(e.key);
+        if (file.lengthSync() != e.value) {
+          throw const BackupException(
+            'A file changed while the backup was being made. Try again.',
+          );
+        }
+        await writer.addFile(file);
+      }
+      await writer.close();
+      final ok =
+          (await _native.invokeMethod<bool>('saveFile', {
+            'path': tmp.path,
+            'name': name,
+          })) ??
+          false;
+      if (!ok) {
+        throw const BackupException(
+          'The backup could not be written to Downloads',
+        );
+      }
+      _log(
+        'backup saved: ${conversations.length} conversations, '
+        '${files.length} files, ${tmp.lengthSync()} bytes',
+      );
+      return name;
+    } on Object {
+      await writer.abandon();
+      rethrow;
+    } finally {
+      try {
+        if (tmp.existsSync()) await tmp.delete();
+      } on Object catch (_) {}
+    }
+  }
+
+  /// Let the user choose a backup file. Returns a copy of it and its name.
+  Future<(String path, String name)?> pickBackup() async {
+    final picked = await _native.invokeMapMethod<String, dynamic>('pickFile', {
+      'max': 0,
+    });
+    if (picked == null || picked['error'] != null) return null;
+    return (picked['path'] as String, picked['name'] as String);
+  }
+
+  /// Replace everything on this phone with what a backup holds. Nothing is
+  /// touched unless the whole backup opens.
+  Future<void> restoreBackup(String path, String passphrase) async {
+    final staging = Directory('${_mediaDir.parent.path}/restore');
+    if (staging.existsSync()) await staging.delete(recursive: true);
+    await staging.create(recursive: true);
+    final Map<String, dynamic> profile;
+    final restored = <String>{};
+    final reader = await BackupReader.open(File(path));
+    try {
+      final key = await _backupKey(passphrase, reader.salt);
+      reader.start(
+        (data, nonce, aad) =>
+            _cs.decryptAead(data, Nonce.fromBytes(nonce), key, aad),
+      );
+      final manifest = await reader.manifest();
+      if (manifest['app'] != 'kast' || manifest['v'] != 1) {
+        throw const BackupException(
+          'This backup was made by a newer version of Kast',
+        );
+      }
+      for (final f in (manifest['files'] as List?) ?? const []) {
+        final name = (f as Map)['name'] as String;
+        if (!RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$').hasMatch(name)) {
+          throw const BackupException('The backup is damaged');
+        }
+        await reader.fileTo(File('${staging.path}/$name'), f['size'] as int);
+        restored.add(name);
+      }
+      await reader.finish();
+      profile = manifest['profile'] as Map<String, dynamic>;
+    } on Object {
+      await reader.close();
+      await staging.delete(recursive: true);
+      rethrow;
+    }
+
+    // From here on the phone's own state goes
+    final oldRelay = (homeRelayUrl, homeRelaySecret);
+    for (final key in [..._opened, ...conversations.map((c) => c.record)]) {
+      try {
+        await _rc.closeDHTRecord(RecordKey.fromString(key));
+      } on Object catch (_) {}
+    }
+    if (_mediaDir.existsSync()) await _mediaDir.delete(recursive: true);
+    await staging.rename(_mediaDir.path);
+    backupRelocate(profile, _mediaDir.path, restored);
+    viewing = null;
+    _applyProfile(profile);
+    welcomed = true;
+    for (final c in conversations) {
+      c.restored = true;
+    }
+    await _saveProfile();
+    _log(
+      'backup restored: ${conversations.length} conversations, '
+      '${restored.length} files',
+    );
+    if (oldRelay.$1 != null &&
+        oldRelay.$2 != null &&
+        oldRelay.$1 != homeRelayUrl) {
+      // Best effort: the account this phone had on a relay it no longer uses
+      unawaited(
+        _http(
+          'DELETE',
+          Uri.parse('${oldRelay.$1}/a/${relayChannel(oldRelay.$2!)}'),
+          headers: {'Authorization': 'Bearer ${oldRelay.$2}'},
+        ).then((_) {}, onError: (Object _) {}),
+      );
+    }
+    try {
+      await _native.invokeMethod<void>('setSecure', {'on': blockScreenshots});
+    } on Object catch (_) {}
+    pgpInfo = null;
+    if (pgpKey case final key?) {
+      final pass = pgpPassphrase ?? '';
+      try {
+        pgpInfo = await compute(pgpPrivateInfo, (key, pass));
+      } on Object catch (e) {
+        _log('OpenPGP key not usable: $e');
+      }
+    }
+    await setBackgroundMode(always: backgroundReceive, minutes: checkMinutes);
+    notifyListeners();
+    await _switchNet();
+  }
+
   // ------------------------------------------------------------ data usage
 
   /// What the app has sent and received, per day
@@ -2411,9 +2653,13 @@ class ChatEngine extends ChangeNotifier {
       return main;
     }
     final known = c.pages[page];
-    if (known != null) {
+    if (known != null && known.owner.isNotEmpty) {
       await _ensureOpen(known.key, writer: KeyPair.fromString(known.owner));
       return (RecordKey.fromString(known.key), inPage);
+    }
+    if (known != null) {
+      // Known from the network after a restore, without the key to write it
+      c.pages.remove(page);
     }
     if (acked >= page * per) {
       // Everything before this page has been read: reuse the ring
@@ -2559,6 +2805,13 @@ class ChatEngine extends ChangeNotifier {
         'open conversation',
         () => _rc.openDHTRecord(c.key, writer: KeyPair.fromString(c.writer)),
       );
+      if (c.restored) {
+        await _reconcile(c);
+        if (c.group?.closed ?? false) {
+          // Its old header tells the others where it went: leave it be
+          return;
+        }
+      }
       c.open = true;
       await _updateSafetyCode(c);
       await _writeHeader(c);
@@ -2574,6 +2827,84 @@ class ChatEngine extends ChangeNotifier {
     } on Object catch (e) {
       _log('${c.name}: could not open conversation: $e');
     }
+  }
+
+  /// After a restore: before writing anything, take from the network what we
+  /// wrote there since the backup was made. Our next message must not reuse a
+  /// number the contact has already seen, nor land on one they have not read.
+  Future<void> _reconcile(Conversation c) async {
+    final g = c.group;
+    final value = await _retry(
+      'read our own header',
+      () => _rc.getDHTValue(
+        c.key,
+        g != null ? 0 : c.headerSlot(c.side),
+        forceRefresh: true,
+      ),
+    );
+    if (value != null) {
+      final h = jsonDecode(utf8.decode(value.data)) as Map<String, dynamic>;
+      final next = (h['next'] as int?) ?? 1;
+      if (next > c.nextSeq) {
+        _log(
+          '${c.name}: sent since the backup: ${next - c.nextSeq}; carrying on '
+          'from #$next',
+        );
+        final current = (next - 1) ~/ c.ring;
+        final theirs = (h['pages'] as Map?) ?? const {};
+        final pages = <int, PageRec>{};
+        theirs.forEach((page, key) {
+          final p = int.tryParse('$page');
+          if (p == null || key is! String) return;
+          final mine = c.pages[p];
+          if (mine != null && mine.key == key) {
+            pages[p] = mine;
+          } else if (p != current) {
+            // Still listed for the contact to read; we cannot write it
+            pages[p] = PageRec(key, '');
+          }
+        });
+        c.pages
+          ..clear()
+          ..addAll(pages);
+        c
+          ..nextSeq = next
+          ..mainPage = h['main'] as int?;
+      }
+      if (g != null) {
+        if (h['moved'] != null || h['left'] == true) {
+          // Its records were replaced since, with keys the backup lacks
+          g.closed = true;
+          _event(
+            c,
+            'This group changed after the backup was made. Ask to be invited '
+            'again.',
+          );
+        } else if (g.admin == c.record) {
+          // The list of members is ours to publish: an older one from the
+          // backup would take people out
+          final removed = ((h['removed'] as List?) ?? const []).cast<String>();
+          g.removed.addAll(removed);
+          for (final r in removed) {
+            g.members.remove(r);
+          }
+          for (final m in (h['members'] as List?) ?? const []) {
+            final head = (m as Map)['h'] as String;
+            if (head != c.record && !g.members.containsKey(head)) {
+              g.members[head] = GroupMember(
+                head: head,
+                name: m['n'] as String,
+                was: m['w'] as String?,
+              );
+            }
+          }
+          final first = (h['first'] as int?) ?? 1;
+          if (first > g.first) g.first = first;
+        }
+      }
+    }
+    c.restored = false;
+    await _saveProfile();
   }
 
   // ------------------------------------------------------------- contacts

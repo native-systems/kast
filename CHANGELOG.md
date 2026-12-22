@@ -13,6 +13,11 @@
   phone.
 - A message that reached a contact's relay while their phone was away is
   shown as held, with one tick; their conversation says they are away.
+- Settings → Backup: save conversations, contacts, keys and settings, with
+  or without pictures and files, into one file encrypted with a passphrase,
+  and restore it on this phone or another.
+- A welcome on first start, with the main ideas and a way to restore a
+  backup straight away.
 - The list says when the phone is connected through its relay, and warns in
   red, with a banner, when the relay cannot be reached.
 - Settings → Data usage: what Kast sent and received today, over the last

@@ -441,8 +441,9 @@ leaves room for roughly 900 characters of text.
   without the user being present.
 - **Pictures** received or sent are stored unencrypted in the app's private
   directory, relying on Android's file encryption. So is Veilid's own state.
-- **Backups.** The app is excluded from Android cloud backups and
-  device-to-device transfers. Moving to a new phone means new conversations.
+- **Android's own backups.** The app is excluded from Android cloud backups
+  and device-to-device transfers. Moving to a new phone is done with a backup
+  file of Kast's own: see [Backups](#backups).
 - **Screenshots** can be blocked in Settings, which also blanks the preview in
   the list of recent apps.
 - **Notifications** show the message text unless "Hide message text in
@@ -452,6 +453,45 @@ leaves room for roughly 900 characters of text.
   message text or keys; Veilid's warnings are copied as Veilid writes them.
 - **There is no app lock**: whoever holds the unlocked phone can read the
   conversations.
+
+### Backups
+
+Settings → Backup writes one file holding everything in the profile:
+conversations with their history, contacts, every secret key (identities,
+record writers, extra-encryption secrets, an OpenPGP private key and its
+passphrase if there is one, relay secrets) and settings, and optionally the
+pictures and files of conversations.
+
+- **Encryption.** A key is derived from the passphrase with Argon2id
+  (Veilid's default parameters) and a random 16-byte salt. The content is cut
+  into pieces of at most 1 MiB, each sealed with XChaCha20-Poly1305 under a
+  nonce made of 16 random bytes chosen per backup and the piece's number.
+  The last piece is marked as such in its associated data, so a file that
+  was cut short, or whose pieces were reordered or dropped, does not open.
+  The format is described at the top of `app/lib/backup.dart`.
+- **The passphrase is the only protection.** Whoever has the file and
+  guesses the passphrase reads every conversation in it and can write as
+  you from then on, without your contacts noticing. The app asks for eight
+  characters at least and checks nothing else about it. Argon2id slows down
+  guessing; it does not save a short or common passphrase.
+- **Where it goes.** The file is written to the phone's Downloads folder,
+  where other apps with access to files can copy it, and from where you can
+  move it. It is not sent anywhere.
+- **Restoring replaces** what is on the phone, after the whole backup has
+  been opened and checked. Before a restored conversation writes anything,
+  the app reads its own side from the network and carries on from the
+  number it had reached there, so that an old backup does not reuse message
+  numbers your contact has already seen.
+- **What a restore cannot bring back.** Messages you sent after the backup
+  was made are not shown on your side. Messages received after it are
+  fetched again only as far as the network still holds them. A group whose
+  records were replaced after the backup (a member was removed, or you left)
+  is closed, because the keys of its new records were never in the backup.
+- **One phone at a time.** Nothing stops a backup from being restored on two
+  phones. Both would then write as you into the same records and overwrite
+  each other; contacts would see messages missing. A backup is also a way
+  for someone to become you: there is no way to tell contacts that a key
+  should no longer be trusted, other than starting new conversations.
 
 ### Linux
 
@@ -514,8 +554,10 @@ roughly in order of weight.
    safety code was not compared.
 6. **Traffic analysis** is possible for whoever knows a record key or watches
    enough of the network.
-7. **One device per person.** There is no way to move or link devices, and no
-   backup.
+7. **One device per person.** There is no way to link devices. A
+   [backup](#backups) moves everything to a new phone, but it must then be
+   used on that phone only, and it is exactly as strong as its passphrase.
+   The Linux client can neither make nor read one.
 8. **Stored data expires.** A message or picture waits in the DHT only as
    long as the network keeps the record; how long that is while the sender
    stays offline has not been measured.

@@ -23,6 +23,11 @@ your device, who can see it, and what stays.
 | Messages waiting for an offline contact | In the Veilid network's distributed storage | Encrypted and signed; readable only with the conversation's keys |
 | Pictures and files in transit | In the Veilid network, or on a relay if you and a contact share one | Encrypted with a key that travels only inside the conversation |
 
+A backup made in Settings → Backup is a file in your Downloads folder,
+encrypted with your passphrase. It holds your conversations, contacts and
+keys; Kast does not send it anywhere, and what happens to it afterwards is up
+to you.
+
 Deleting a conversation removes it from your device. Kast cannot delete what
 your contact's device already holds; "Delete for everyone" asks their app to
 do so.

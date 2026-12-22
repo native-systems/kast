@@ -3,6 +3,14 @@
 This page walks through the app's screens and settings. To build and install
 it, see the [README](../README.md#get-it).
 
+## First start
+
+The first time it is opened, the app shows a short welcome with four
+headings: no accounts and no servers, contacts by invitation, end-to-end
+encryption, and choosing when the app connects. Tapping a heading says more
+about it. **Get started** leads to the empty contact list; **Restore from a
+backup** brings back what a backup holds instead.
+
 ## Conversations
 
 The app opens on the contact list. **New contact** offers to invite someone
@@ -130,6 +138,27 @@ Wi-Fi that Android treats as metered, such as a phone hotspot:
 
 Each background check asks Android for the current state of the network before
 connecting, so a change that happened while the app was asleep is not missed.
+
+## Backup
+
+Settings → **Backup** saves everything on the phone into one encrypted file,
+and restores such a file.
+
+- **Save a backup** asks for a passphrase, twice, of eight characters or
+  more, and writes `kast-<date>-<time>.kastbackup` into Downloads, in the
+  folder Kast. Copy it off the phone. With **Include pictures and files** off
+  the file holds conversations, contacts, keys, settings and profile pictures
+  only; the page says how large it will be either way.
+- **Restore a backup** lets you choose the file, asks for its passphrase, and
+  replaces what is on the phone, after asking if there is anything to
+  replace. A wrong passphrase or a damaged file changes nothing.
+- The passphrase cannot be recovered, and whoever has the file and the
+  passphrase can read your conversations and write as you.
+- Use a backup on one phone at a time: two phones writing as you would
+  overwrite each other's messages.
+- After a restore, what you received since the backup is fetched again as far
+  as the network still holds it; what you sent since then is not shown on
+  your side; a group whose members changed since may need a new invitation.
 
 ## Data usage
 

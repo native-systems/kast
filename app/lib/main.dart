@@ -9,6 +9,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:veilid/veilid.dart' show KeyPair;
 
+import 'backup_page.dart';
 import 'call.dart';
 import 'chat_engine.dart';
 import 'extra_pages.dart';
@@ -16,6 +17,7 @@ import 'relay_page.dart';
 import 'search.dart';
 import 'usage.dart';
 import 'usage_page.dart';
+import 'welcome.dart';
 
 /// Kept equal to the version in pubspec.yaml by a test
 const kastVersion = '1.0.0';
@@ -172,7 +174,13 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
         );
       },
     ),
-    home: ContactsPage(engine: engine),
+    home: ListenableBuilder(
+      listenable: engine,
+      // The welcome waits until it is known that nothing was saved before
+      builder: (context, _) => engine.profileLoaded && !engine.welcomed
+          ? WelcomePage(engine: engine)
+          : ContactsPage(engine: engine),
+    ),
   );
 }
 
@@ -2416,6 +2424,20 @@ class SettingsPage extends StatelessWidget {
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
                     builder: (_) => HomeRelayPage(engine: engine),
+                  ),
+                ),
+              ),
+              ListTile(
+                contentPadding: pad,
+                leading: const Icon(Icons.settings_backup_restore),
+                title: const Text('Backup'),
+                subtitle: const Text(
+                  'Save or restore conversations, contacts and settings',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => BackupPage(engine: engine),
                   ),
                 ),
               ),

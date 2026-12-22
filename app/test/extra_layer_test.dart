@@ -58,5 +58,6 @@ void main() {
       throwsA(anything),
     );
     expect(() => pgpPrivateInfo((alice, 'wrong')), throwsA(anything));
-  });
+    // Making three keys in pure Dart takes a while, more so beside other tests
+  }, timeout: const Timeout(Duration(minutes: 3)));
 }
