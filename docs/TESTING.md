@@ -1,0 +1,98 @@
+# What has been tested
+
+Kast is tested by hand against the real Veilid network, with one phone and
+several profiles of the Linux client. Every figure below is from a single run
+unless it says otherwise: indicative, not a benchmark. Unit tests cover the
+parts that need no network (`cargo test --workspace`, `flutter test`).
+
+One Pixel 10a on home Wi-Fi against one Linux node, Veilid 0.6.0, December 2026.
+A single run of each; indicative, not a benchmark.
+
+| Direction | Sent | Received | Over route | Acknowledgement, median / 90th pct. |
+|---|---|---|---|---|
+| Linux to phone, app open | 60 | 60 | 57 | 456 ms / 873 ms |
+| Linux to phone, app in background, screen off | 60 | 60 | 57 | 500 ms / 810 ms |
+| Phone to Linux, app open | 57 | 57 | 43 | 761 ms / 2008 ms |
+
+Messages not delivered over a route arrived through the DHT instead. Writing a
+message to the DHT took a median of 0.8–0.9 s, with one outlier of 20 s.
+
+Data use, from Android's per-app counters:
+
+| Mode | Data |
+|---|---|
+| Connected, offering relay, routing and DHT storage (Veilid's defaults) | about 1.2 GB per hour |
+| Connected, with those capabilities disabled (what the app does) | about 270 MB per hour idle |
+| On-demand: a 90-second session including reconnecting | 10–12 MB |
+| On-demand: in the background | 0 MB |
+
+In on-demand mode, rejoining the network took 1.1–2.5 s and the app had caught
+up on missed messages 4.5–8.3 s after returning to the screen (four sessions).
+
+### Longer history and groups
+
+Single runs, Linux profiles on one machine and a Pixel on Wi-Fi.
+
+| Scenario | Result |
+|---|---|
+| 40 messages into a 7-message ring, reader offline (Linux to Linux) | 5 extra records created; all 40 read in order; records released after the confirmation |
+| More than 8 unread pages | Oldest pages given up; reader told "27 older messages are no longer available" and got the remaining 53 in order |
+| 70 messages into a 31-message ring, phone offline | 2 extra records; phone read all 70 in order after reconnecting |
+| 40 messages from the phone, Linux offline | 2 extra records; Linux read all 40 in order |
+| Group of three Linux profiles | Every member received the others' messages; members found each other through the creator's list |
+| Group created on Linux, phone invited | Phone joined by itself; messages exchanged both ways |
+| Group created on the phone with two Linux contacts | Both joined; all three exchanged messages |
+| Group delivery delay | 5 to 30 seconds: change notifications are not always delivered, and polling runs every 20 seconds |
+| Hide when I'm online | Linux contact saw no route; its message reached the phone through the DHT in about 5 seconds |
+
+### Pictures
+
+Single runs. The rows about a server were measured with an earlier server
+that anyone could upload to, which the private relay replaced.
+
+| Scenario | Result |
+|---|---|
+| Server alone | Upload and fetch identical; oversize refused (413); unknown or malformed ids 404; quota refused (507); expired blobs removed at start |
+| Linux to Linux, one-to-one and in a group | 400 kB and 1.4 kB files fetched and identical to the originals |
+| Linux to phone, server on the phone's list | Fetched and shown without a tap |
+| Linux to phone, server not on the list | Shown as held by the server; fetched on a tap |
+| Phone to Linux, picked in the system photo picker | Uploaded, fetched on Linux as a valid 1200×900 JPEG |
+| Over Veilid, Linux to Linux, 400 and 470 kB | Stored in 13 and 15 parts in 7 to 16 s; fetched and identical |
+| Over Veilid, unreachable server given | Fell back to the DHT by itself |
+| Over Veilid, Linux to Linux, 2.25 and 6 MB | Stored in 3 and 6 records in 30 and 79 s; fetched and identical |
+| Over Veilid, Linux to phone, 2.25 MB | Stored in 22 s; the phone fetched it in 4.3 s |
+| Over Veilid, phone to Linux, 1.2 MB in two records | Stored in 5.3 s; fetched on Linux as a valid JPEG |
+| Over Veilid while the machine was busy building the app | Failed twice: Veilid did not confirm every part within two minutes |
+| Over Veilid, Linux to phone, 470 kB | Stored in 5 s; the phone fetched it in 1.5 s |
+| Over Veilid, phone to Linux, 22 and 479 kB | Stored in 0.7 and 1.6 s; fetched on Linux as valid JPEGs |
+
+### Private relay
+
+Single runs, with the relay on the Linux machine and the phone reaching it
+through a tunnel over adb, so over plain HTTP.
+
+| Scenario | Result |
+|---|---|
+| Relay alone | Channel creation refused without the setup key (403); wrong secret refused (403); no secret refused (401); upload and fetch identical; channel quota refused (507); blob and channel deletion; unknown channel and path traversal 404 |
+| Linux to Linux | Proposal refused by the relay without the setup key; proposed, shown as a question on the other side, accepted; a 500 kB picture and a 48 kB file went through the relay and arrived identical; stopping removed the channel |
+| Linux proposes, phone accepts | The phone showed the question in the contact's details; after accepting, a picture sent from Linux was fetched and shown without a tap |
+| Phone to Linux through the relay | An 81 kB file picked in the system file chooser arrived identical |
+| Phone stops the relay | The channel was removed from the relay and the Linux side was told |
+| Phone proposes, Linux accepts | Channel opened with the setup key typed on the phone; shown as in use after Linux accepted; stopping from Linux was shown on the phone |
+
+Not tested: a relay behind HTTPS, a relay that becomes unreachable after
+being accepted, and deleting a relayed picture for everyone.
+
+### Moving a group when a member is removed
+
+Single runs.
+
+| Scenario | Result |
+|---|---|
+| Three Linux profiles, creator removes one | The remaining member followed; both exchanged messages on the new records; the removed profile, still reading the old records, saw neither |
+| Created on Linux, phone a member, another member removed | The phone showed "removed" and "moved to new keys" notices, followed by itself, and exchanged messages both ways; the removed profile saw nothing new |
+| Created on the phone, one of two Linux members removed in the group's details | The remaining member followed; messages both ways; a message the removed member wrote just before removal still arrived; the removed profile saw nothing after |
+
+Not tested: a move triggered by a member leaving, a member who is offline
+for a long time during a move, two moves in a row, and groups of more than
+three.

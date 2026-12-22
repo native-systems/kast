@@ -1,0 +1,26 @@
+Kast is a messenger with no accounts and no servers. Messages travel directly between the people talking, over the Veilid peer-to-peer network. Nobody in the middle holds your messages, your contacts or your phone number, because Kast never asks for one.
+
+WHAT YOU CAN DO
+• Talk one to one or in groups: text, pictures and files up to 8 MB
+• Add someone by letting them scan a code, with no sign-up of any kind
+• Leave a message for someone who is offline: it waits in the network
+• Delete a message for yourself, or ask for it to be deleted for everyone
+• Set a name and picture that only your contacts see
+
+PRIVATE BY DESIGN
+• Every message is encrypted and signed on your phone
+• A safety code lets two people check that nobody sits between them
+• Optional second layer per contact: a shared passphrase, post-quantum keys (ML-KEM-768) or your own OpenPGP keys
+• Conversations are stored encrypted on the phone and left out of backups
+• Hide notification text, block screenshots, hide when you are online
+
+YOU DECIDE WHEN IT IS CONNECTED
+Being part of a peer-to-peer network uses data: about 270 MB an hour while connected. So Kast connects only while it is open, unless you choose to check at intervals or to stay connected. Mobile data and metered Wi-Fi have a setting of their own: use them, ask first, connect by hand, or never.
+
+FASTER PICTURES, IF YOU WANT
+Two contacts can agree on a small relay server that one of them runs. It holds their encrypted pictures and files until they are fetched. It cannot read them, and it never sees messages.
+
+PLEASE KNOW
+Kast is new and has not yet been reviewed by independent security experts. Do not rely on it where your safety depends on it. In the default mode, messages arrive when you open the app. There is one device per person for now, and no calls.
+
+Kast is open: its code, its security design and its known limits are published.

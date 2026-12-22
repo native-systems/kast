@@ -1674,7 +1674,7 @@ dependencies = [
 
 [[package]]
 name = "kast"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "data-encoding",
@@ -1691,7 +1691,7 @@ dependencies = [
 
 [[package]]
 name = "kast-relay"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "getrandom 0.2.17",

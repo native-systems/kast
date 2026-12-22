@@ -1,8 +1,8 @@
 [package]
 name = "kast"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
-description = "Proof-of-concept serverless messenger on the Veilid network"
+description = "Kast: a private messenger with no accounts and no servers, on the Veilid network (Linux client)"
 publish = false
 
 [dependencies]

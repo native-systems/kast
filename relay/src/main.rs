@@ -84,7 +84,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 || !s.is_ascii() {
+    if !s.len().is_multiple_of(2) || !s.is_ascii() {
         return None;
     }
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
@@ -222,7 +222,8 @@ impl Relay {
         let freed = dir_size(&dir);
         match fs::remove_dir_all(&dir) {
             Ok(()) => {
-                self.used.fetch_sub(freed.min(self.used.load(Ordering::Relaxed)), Ordering::Relaxed);
+                self.used
+                    .fetch_sub(freed.min(self.used.load(Ordering::Relaxed)), Ordering::Relaxed);
                 (204, String::new())
             }
             Err(e) => (500, format!("could not remove the channel: {}", e.kind())),
@@ -274,7 +275,10 @@ impl Relay {
         };
         match fs::remove_file(&path) {
             Ok(()) => {
-                self.used.fetch_sub(meta.len().min(self.used.load(Ordering::Relaxed)), Ordering::Relaxed);
+                self.used.fetch_sub(
+                    meta.len().min(self.used.load(Ordering::Relaxed)),
+                    Ordering::Relaxed,
+                );
                 (204, String::new())
             }
             Err(e) => (500, format!("could not remove it: {}", e.kind())),

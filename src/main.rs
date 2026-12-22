@@ -1,4 +1,4 @@
-//! kast: proof-of-concept serverless messenger on the Veilid network.
+//! kast: a private messenger with no accounts and no servers, on the Veilid network.
 //!
 //! Each conversation is one DHT record with two writers, created by the inviter:
 //!   side 0 (inviter, the record owner)   subkeys  0..32
@@ -174,7 +174,7 @@ enum Command {
     GroupCreate {
         /// Name of the group
         name: String,
-                /// Contacts to invite; each must have accepted their invite already
+        /// Contacts to invite; each must have accepted their invite already
         contacts: Vec<String>,
     },
     /// Creator only: take a member out of a group. The others move to new
@@ -219,7 +219,7 @@ struct Member {
     /// What we have received from this member
     #[serde(default)]
     seen: Seen,
-        /// How far this member has confirmed reading our messages
+    /// How far this member has confirmed reading our messages
     #[serde(default)]
     acked: u64,
     /// The tag of the head record this member had before the group moved
@@ -237,7 +237,8 @@ fn head_tag(head: &str) -> String {
 /// proof, for those told the new record, that the move is the creator's.
 fn move_proof(new_admin: &str) -> String {
     use sha2::Digest;
-    data_encoding::HEXLOWER.encode(&sha2::Sha256::digest(format!("kast-move|{new_admin}").as_bytes()))
+    data_encoding::HEXLOWER
+        .encode(&sha2::Sha256::digest(format!("kast-move|{new_admin}").as_bytes()))
 }
 
 fn one() -> u64 {
@@ -262,7 +263,7 @@ struct Group {
     /// The other members, by head record
     #[serde(default)]
     members: BTreeMap<String, Member>,
-        /// Creator only: contacts invited but not joined yet, by conversation id
+    /// Creator only: contacts invited but not joined yet, by conversation id
     #[serde(default)]
     invited: BTreeMap<String, String>,
     /// Members as they were before the group moved to new records, who have
@@ -392,7 +393,11 @@ async fn relay_call(
         };
         let status = reply.status();
         let mut out = Vec::new();
-        reply.into_reader().take(MAX_MEDIA + 1024).read_to_end(&mut out).map_err(|e| e.to_string())?;
+        reply
+            .into_reader()
+            .take(MAX_MEDIA + 1024)
+            .read_to_end(&mut out)
+            .map_err(|e| e.to_string())?;
         Ok((status, out))
     })
     .await??;
@@ -402,7 +407,8 @@ async fn relay_call(
 /// Leave an encrypted blob in the relay channel; returns its address.
 async fn relay_put(relay: &RelayConf, body: Vec<u8>) -> AnyResult<String> {
     let (status, out) =
-        relay_call("POST", format!("{}/b", relay.base()?), relay.secret.clone(), None, Some(body)).await?;
+        relay_call("POST", format!("{}/b", relay.base()?), relay.secret.clone(), None, Some(body))
+            .await?;
     let id = String::from_utf8_lossy(&out).trim().to_owned();
     if status != 201 || id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(format!("the relay answered {status}: {id}").into());
@@ -479,7 +485,7 @@ struct Header {
     /// Groups, creator only: the other members
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     members: Vec<MemberEntry>,
-        /// Groups: the group's name
+    /// Groups: the group's name
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
     /// Groups: the first message number kept in this record
@@ -497,7 +503,7 @@ struct Header {
 struct MemberEntry {
     /// Head record
     h: String,
-        /// Name, as the creator knows this member
+    /// Name, as the creator knows this member
     n: String,
     /// The tag of the head record this member had before the group moved
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -507,7 +513,7 @@ struct MemberEntry {
 /// A group invitation or the reply to one, carried in a one-to-one message.
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 struct GroupCtl {
-        /// "invite", "join" or "move"
+    /// "invite", "join" or "move"
     t: String,
     gid: String,
     #[serde(default)]
@@ -518,7 +524,7 @@ struct GroupCtl {
     /// join: the new member's head record
     #[serde(default)]
     head: String,
-        #[serde(default)]
+    #[serde(default)]
     slots: u16,
     /// join after a move: the tag of the member's old head record
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -559,7 +565,8 @@ fn signed_data(conversation: &str, plain: &[u8]) -> Vec<u8> {
 
 /// Sign with our identity and encrypt for the peer's.
 fn seal(api: &VeilidAPI, contact: &Contact, plain: &[u8]) -> AnyResult<Envelope> {
-    let peer = contact.peer_identity.as_deref().ok_or("the contact has not accepted the invite yet")?;
+    let peer =
+        contact.peer_identity.as_deref().ok_or("the contact has not accepted the invite yet")?;
     let peer = PublicKey::from_str(peer)?;
     let own = KeyPair::from_str(&contact.identity)?;
     let crypto = api.crypto()?;
@@ -695,7 +702,8 @@ fn extra_ad(kind: &str, conversation: &str, seq: u64) -> Vec<u8> {
 fn kem_public(seed_b64: &str) -> AnyResult<Vec<u8>> {
     use ml_kem::kem::KeyExport;
     let seed = data_encoding::BASE64.decode(seed_b64.as_bytes())?;
-    let seed = ml_kem::Seed::try_from(seed.as_slice()).map_err(|_| "the ML-KEM seed must be 64 bytes")?;
+    let seed =
+        ml_kem::Seed::try_from(seed.as_slice()).map_err(|_| "the ML-KEM seed must be 64 bytes")?;
     Ok(ml_kem::DecapsulationKey768::from_seed(seed).encapsulation_key().to_bytes().to_vec())
 }
 
@@ -708,7 +716,11 @@ const KEM_PREFIX: &str = "kast-mlkem:";
 fn kem_fingerprint(public: &[u8]) -> String {
     use sha2::Digest;
     let hex = data_encoding::HEXUPPER.encode(&sha2::Sha256::digest(public)[..16]);
-    hex.as_bytes().chunks(4).map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>().join(" ")
+    hex.as_bytes()
+        .chunks(4)
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn fingerprint(s: &str) -> String {
@@ -735,12 +747,8 @@ fn gpg(args: &[&str], input: &[u8]) -> AnyResult<(Vec<u8>, String)> {
     let _ = writer.join();
     let status = String::from_utf8_lossy(&out.stderr).into_owned();
     if !out.status.success() {
-        let why = status
-            .lines()
-            .filter(|l| !l.starts_with("[GNUPG:]"))
-            .last()
-            .unwrap_or("gpg failed")
-            .to_owned();
+        let why =
+            status.lines().rfind(|l| !l.starts_with("[GNUPG:]")).unwrap_or("gpg failed").to_owned();
         return Err(why.into());
     }
     Ok((out.stdout, status))
@@ -775,7 +783,8 @@ fn seal_extra(
     m: Option<Media>,
 ) -> AnyResult<Extra> {
     let b64 = &data_encoding::BASE64;
-    let inner = serde_json::to_vec(&Inner { c: contact.id.clone(), seq, text: text.to_owned(), m })?;
+    let inner =
+        serde_json::to_vec(&Inner { c: contact.id.clone(), seq, text: text.to_owned(), m })?;
     let kind = conf.kind.as_str();
     if kind == "pgp" {
         let to = conf.peer_key.as_deref().ok_or("the contact's OpenPGP key is not set")?;
@@ -784,7 +793,12 @@ fn seal_extra(
             args.extend(["-u", signer]);
         }
         let (out, _) = gpg(&args, &inner)?;
-        return Ok(Extra { t: "pgp".into(), n: String::new(), e: String::new(), d: String::from_utf8(out)? });
+        return Ok(Extra {
+            t: "pgp".into(),
+            n: String::new(),
+            e: String::new(),
+            d: String::from_utf8(out)?,
+        });
     }
     let crypto = api.crypto()?;
     let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
@@ -846,7 +860,8 @@ fn open_extra(
             "mlkem" => {
                 let seed = conf.kem_seed.as_deref().ok_or("our ML-KEM key is missing")?;
                 let seed = b64.decode(seed.as_bytes())?;
-                let seed = ml_kem::Seed::try_from(seed.as_slice()).map_err(|_| "bad ML-KEM seed")?;
+                let seed =
+                    ml_kem::Seed::try_from(seed.as_slice()).map_err(|_| "bad ML-KEM seed")?;
                 let shared = ml_kem::DecapsulationKey768::from_seed(seed)
                     .decapsulate_slice(&b64.decode(x.e.as_bytes())?)
                     .map_err(|_| "the ML-KEM ciphertext has the wrong size")?;
@@ -856,7 +871,12 @@ fn open_extra(
         };
         let nonce = Nonce::new(&b64.decode(x.n.as_bytes())?);
         let plain = cs
-            .decrypt_aead(&b64.decode(x.d.as_bytes())?, &nonce, &key, Some(&extra_ad(&x.t, &contact.id, seq)))
+            .decrypt_aead(
+                &b64.decode(x.d.as_bytes())?,
+                &nonce,
+                &key,
+                Some(&extra_ad(&x.t, &contact.id, seq)),
+            )
             .map_err(|_| "the key does not open it")?;
         (plain, note.to_owned())
     };
@@ -957,10 +977,9 @@ async fn dht_get(rc: &RoutingContext, keys: &str, count: u16) -> AnyResult<Vec<u
     for (r, key) in keys.iter().enumerate() {
         let parts = (count - r * MEDIA_CHUNKS).min(MEDIA_CHUNKS);
         let key = RecordKey::from_str(key)?;
-        let _ = retry("open picture", || async {
-            rc.open_dht_record(key.clone(), None, None).await
-        })
-        .await?;
+        let _ =
+            retry("open picture", || async { rc.open_dht_record(key.clone(), None, None).await })
+                .await?;
         let mut jobs = Vec::new();
         for subkey in 0..parts as ValueSubkey {
             let (rc, key) = (rc.clone(), key.clone());
@@ -1042,12 +1061,20 @@ async fn fetch_picture(node: &Node, m: &Media, relay: Option<&RelayConf>) -> Any
     let body = if let Some(key) = m.u.strip_prefix(IN_DHT) {
         dht_get(&node.rc, key, m.c).await?
     } else if let Some(id) = m.u.strip_prefix(IN_RELAY) {
-        let relay = relay.filter(|r| r.state == "on").ok_or("it is held by a private relay that is no longer set up")?;
+        let relay = relay
+            .filter(|r| r.state == "on")
+            .ok_or("it is held by a private relay that is no longer set up")?;
         if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("not a relay address".into());
         }
-        let (status, out) =
-            relay_call("GET", format!("{}/b/{id}", relay.base()?), relay.secret.clone(), None, None).await?;
+        let (status, out) = relay_call(
+            "GET",
+            format!("{}/b/{id}", relay.base()?),
+            relay.secret.clone(),
+            None,
+            None,
+        )
+        .await?;
         if status != 200 {
             return Err(format!("the relay answered {status}").into());
         }
@@ -1072,7 +1099,8 @@ async fn fetch_picture(node: &Node, m: &Media, relay: Option<&RelayConf>) -> Any
     let b64 = &data_encoding::BASE64;
     let crypto = node.api.crypto()?;
     let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
-    let key = SharedSecret::new(CRYPTO_KIND_VLD0, BareSharedSecret::new(&b64.decode(m.k.as_bytes())?));
+    let key =
+        SharedSecret::new(CRYPTO_KIND_VLD0, BareSharedSecret::new(&b64.decode(m.k.as_bytes())?));
     let nonce = Nonce::new(&b64.decode(m.n.as_bytes())?);
     let plain = cs.decrypt_aead(&body, &nonce, &key, None)?;
     let ext = match plain.as_slice() {
@@ -1083,20 +1111,21 @@ async fn fetch_picture(node: &Node, m: &Media, relay: Option<&RelayConf>) -> Any
         _ => "bin",
     };
     // Named by us, never by the sender
-    let name: String = m
-        .u
-        .rsplit(['/', ':', ','])
-        .find(|part| part.len() >= 16)
-        .unwrap_or("picture")
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .take(32)
-        .collect();
+    let name: String =
+        m.u.rsplit(['/', ':', ','])
+            .find(|part| part.len() >= 16)
+            .unwrap_or("picture")
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .take(32)
+            .collect();
     std::fs::create_dir_all(&node.media_dir)?;
     let path = match (m.t.as_str(), &m.f) {
         // A file keeps its name, after ours and stripped of anything that
         // could place it elsewhere
-        ("file", Some(given)) => node.media_dir.join(format!("{}-{}", &name[..name.len().min(8)], safe_name(given))),
+        ("file", Some(given)) => {
+            node.media_dir.join(format!("{}-{}", &name[..name.len().min(8)], safe_name(given)))
+        }
         _ => node.media_dir.join(format!("{name}.{ext}")),
     };
     std::fs::write(&path, plain)?;
@@ -1114,21 +1143,30 @@ fn safe_name(given: &str) -> String {
         .take(100)
         .collect();
     let clean = clean.trim_start_matches('.').trim().to_owned();
-    if clean.is_empty() { "file".to_owned() } else { clean }
+    if clean.is_empty() {
+        "file".to_owned()
+    } else {
+        clean
+    }
 }
 
 /// Whether there is nothing to print: a deletion request, which is
 /// announced, or a message sent in place of one that could not be protected.
 fn silent(msg: &Message, from: &str) -> bool {
     if let Some(card) = &msg.p {
-        status(format!("{from} calls themselves “{}”{}", card.n, if card.m.is_some() { " and has a picture" } else { "" }));
+        status(format!(
+            "{from} calls themselves “{}”{}",
+            card.n,
+            if card.m.is_some() { " and has a picture" } else { "" }
+        ));
         return true;
     }
     if let Some(seq) = msg.d {
         status(format!("{from} deleted their message #{seq}"));
         return true;
     }
-    msg.r.is_some() || (msg.text.is_empty() && msg.m.is_none() && msg.x.is_none() && msg.g.is_none())
+    msg.r.is_some()
+        || (msg.text.is_empty() && msg.m.is_none() && msg.x.is_none() && msg.g.is_none())
 }
 
 fn shown(node: &Node, msg: &Message, relay: Option<&RelayConf>) -> String {
@@ -1137,14 +1175,18 @@ fn shown(node: &Node, msg: &Message, relay: Option<&RelayConf>) -> String {
     };
     // Called from code that is not async: wait here for the fetch
     let fetched = tokio::task::block_in_place(|| {
-tokio::runtime::Handle::current().block_on(fetch_picture(node, m, relay))
+        tokio::runtime::Handle::current().block_on(fetch_picture(node, m, relay))
     });
     let what = if m.t == "file" { "file" } else { "picture" };
     let picture = match fetched {
         Ok(path) => format!("[{what} saved to {}]", path.display()),
         Err(e) => format!("[{what} could not be fetched: {e}]"),
     };
-    if msg.text.is_empty() { picture } else { format!("{picture} {}", msg.text) }
+    if msg.text.is_empty() {
+        picture
+    } else {
+        format!("{picture} {}", msg.text)
+    }
 }
 
 /// Whether two record key strings name the same record, whether or not each
@@ -1239,10 +1281,7 @@ fn private_dir(dir: &std::path::Path) -> AnyResult<()> {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 /// Print an invite as a QR code for the phone app to scan. Drawn for a dark
@@ -1250,11 +1289,8 @@ fn now_ms() -> u64 {
 fn print_qr(code: &str) {
     use qrcode::render::unicode::Dense1x2;
     if let Ok(qr) = qrcode::QrCode::new(code.as_bytes()) {
-        let image = qr
-            .render::<Dense1x2>()
-            .dark_color(Dense1x2::Light)
-            .light_color(Dense1x2::Dark)
-            .build();
+        let image =
+            qr.render::<Dense1x2>().dark_color(Dense1x2::Light).light_color(Dense1x2::Dark).build();
         eprintln!("{image}");
     }
 }
@@ -1271,7 +1307,9 @@ async fn retry<R, F: std::future::Future<Output = VeilidAPIResult<R>>>(
     let mut attempts = 0;
     loop {
         match f().await {
-            Err(VeilidAPIError::TryAgain { .. }) | Err(VeilidAPIError::Timeout) if attempts < 60 => {
+            Err(VeilidAPIError::TryAgain { .. }) | Err(VeilidAPIError::Timeout)
+                if attempts < 60 =>
+            {
                 if attempts == 0 {
                     status(format!("{what}: network not ready, retrying"));
                 }
@@ -1309,7 +1347,8 @@ impl Node {
             program_name: "kast".into(),
             namespace: cli.profile.clone(),
             protected_store: VeilidConfigProtectedStore {
-                // PoC only: keys are kept in a plain file instead of the OS keychain
+                // Keys are kept in files readable only by their owner, not in the
+                // OS keychain: a command-line client may run without one
                 always_use_insecure_storage: true,
                 directory: dir.join("protected_store").to_string_lossy().to_string(),
                 ..Default::default()
@@ -1340,11 +1379,7 @@ impl Node {
         let state = api
             .wait_for_attachment_condition(Some(condition), Some(Duration::from_secs(180)))
             .await?;
-        status(format!(
-            "attached in {:.1}s ({:?})",
-            started.elapsed().as_secs_f32(),
-            state.state
-        ));
+        status(format!("attached in {:.1}s ({:?})", started.elapsed().as_secs_f32(), state.state));
 
         let rc = api.routing_context()?;
         let media_dir = dir.join("media");
@@ -1509,7 +1544,7 @@ impl Node {
         Ok(out)
     }
 
-        async fn write_group_header(&self, key: &RecordKey, group: &Group) -> AnyResult<()> {
+    async fn write_group_header(&self, key: &RecordKey, group: &Group) -> AnyResult<()> {
         self.write_group_header_with(key, group, None).await
     }
 
@@ -1529,7 +1564,7 @@ impl Node {
                 group
                     .members
                     .iter()
-                                        .map(|(h, m)| MemberEntry { h: h.clone(), n: m.name.clone(), w: m.was.clone() })
+                    .map(|(h, m)| MemberEntry { h: h.clone(), n: m.name.clone(), w: m.was.clone() })
                     .collect()
             } else {
                 Vec::new()
@@ -1561,20 +1596,23 @@ impl Node {
     }
 
     fn free_name(&self, wanted: &str) -> String {
-        let taken = |n: &str| {
-            self.profile.contacts.contains_key(n) || self.profile.groups.contains_key(n)
-        };
+        let taken =
+            |n: &str| self.profile.contacts.contains_key(n) || self.profile.groups.contains_key(n);
         if !taken(wanted) {
             return wanted.to_owned();
         }
         (2..).map(|i| format!("{wanted}-{i}")).find(|n| !taken(n)).unwrap()
     }
 
-        /// Creator: take a member out and move the group to new records, which
+    /// Creator: take a member out and move the group to new records, which
     /// the one taken out never learns. Returns the contacts to tell.
     async fn rotate_group(&mut self, name: &str, who: &str) -> AnyResult<Vec<String>> {
-        let mut group =
-            self.profile.groups.get(name).cloned().ok_or_else(|| format!("no group named {name}"))?;
+        let mut group = self
+            .profile
+            .groups
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("no group named {name}"))?;
         if group.admin != group.head {
             return Err("only the group's creator can remove members".into());
         }
@@ -1705,8 +1743,7 @@ impl Node {
             extra: None,
             relay: None,
         };
-        let invite =
-            Invite { id, k: contact.record.clone(), w: member.to_string(), n: slots };
+        let invite = Invite { id, k: contact.record.clone(), w: member.to_string(), n: slots };
         self.profile.contacts.insert(name.to_owned(), contact.clone());
         self.save()?;
 
@@ -1854,7 +1891,7 @@ impl Chat {
         for ctl in std::mem::take(&mut self.pending_ctl) {
             let done = match ctl.t.as_str() {
                 "invite" => self.join_group(ctl).await,
-                                "join" => self.admit(ctl).await,
+                "join" => self.admit(ctl).await,
                 "move" => self.follow_move(ctl).await,
                 _ => Ok(()),
             };
@@ -1902,7 +1939,7 @@ impl Chat {
         Ok(())
     }
 
-        /// The creator moved the group to new records after someone left or was
+    /// The creator moved the group to new records after someone left or was
     /// removed: check their old record confirms it, then follow.
     async fn follow_move(&mut self, ctl: GroupCtl) -> AnyResult<()> {
         let Some((gname, mut group)) = self
@@ -1971,16 +2008,15 @@ impl Chat {
         else {
             return Ok(());
         };
-                let invited = group.invited.remove(&conversation).is_some();
+        let invited = group.invited.remove(&conversation).is_some();
         let tag = group.moving.remove(&conversation);
         if !invited && tag.is_none() {
             status("ignored a group reply from a contact who was not invited");
             return Ok(());
         }
-                group.members.insert(
-            ctl.head,
-            Member { name: self.name.clone(), was: tag, ..Default::default() },
-        );
+        group
+            .members
+            .insert(ctl.head, Member { name: self.name.clone(), was: tag, ..Default::default() });
         let (name, group) = (name.clone(), group.clone());
         self.node.save()?;
         self.node.ensure_open(&group.head, Some(KeyPair::from_str(&group.head_owner)?)).await?;
@@ -2012,8 +2048,11 @@ impl Chat {
         match (ctl.t.as_str(), state.as_deref()) {
             ("offer", _) => {
                 let (Some(url), Some(secret)) = (&ctl.u, &ctl.s) else { return };
-                let conf = RelayConf { url: url.clone(), secret: secret.clone(), state: "asked".into() };
-                if !(url.starts_with("http://") || url.starts_with("https://")) || conf.channel().is_err() {
+                let conf =
+                    RelayConf { url: url.clone(), secret: secret.clone(), state: "asked".into() };
+                if !(url.starts_with("http://") || url.starts_with("https://"))
+                    || conf.channel().is_err()
+                {
                     return;
                 }
                 status(format!(
@@ -2025,7 +2064,9 @@ impl Chat {
                 if let Some(r) = &mut self.contact.relay {
                     r.state = "on".into();
                 }
-                status(format!("{name} accepted the private relay; pictures and files now go through it"));
+                status(format!(
+                    "{name} accepted the private relay; pictures and files now go through it"
+                ));
             }
             ("decline", Some("offered")) => {
                 self.contact.relay = None;
@@ -2075,7 +2116,8 @@ impl Chat {
                     state: "offered".into(),
                 };
                 let (status_code, out) =
-                    relay_call("PUT", conf.base()?, conf.secret.clone(), setup_key.clone(), None).await?;
+                    relay_call("PUT", conf.base()?, conf.secret.clone(), setup_key.clone(), None)
+                        .await?;
                 if status_code != 201 && status_code != 200 {
                     return Err(format!(
                         "the relay did not open a channel ({status_code}: {})",
@@ -2085,9 +2127,13 @@ impl Chat {
                 }
                 self.pending_relay = Some(say("offer", Some(&conf)));
                 self.contact.relay = Some(conf);
-                status("channel opened on the relay; waiting for the contact to accept".to_owned());
+                status("channel opened on the relay; waiting for the contact to accept");
             }
-            _ => return Err("give the relay's address (http:// or https://), accept, decline or off".into()),
+            _ => {
+                return Err(
+                    "give the relay's address (http:// or https://), accept, decline or off".into(),
+                )
+            }
         }
         self.save()?;
         self.send_full("", None, None, None).await
@@ -2123,8 +2169,11 @@ impl Chat {
                     (None, None) => (msg.clone(), String::new()),
                 };
                 if !silent(&msg, "the contact") {
-let text = shown(&self.node, &msg, self.contact.relay.as_ref());
-                    println!("< {mark}{text}    [#{} via {}, {} ms after sending]", msg.seq, path, lag)
+                    let text = shown(&self.node, &msg, self.contact.relay.as_ref());
+                    println!(
+                        "< {mark}{text}    [#{} via {}, {} ms after sending]",
+                        msg.seq, path, lag
+                    )
                 }
             }
         }
@@ -2228,7 +2277,12 @@ let text = shown(&self.node, &msg, self.contact.relay.as_ref());
         self.send_msg(text, None, None).await
     }
 
-    async fn send_msg(&mut self, text: &str, g: Option<GroupCtl>, m: Option<Media>) -> AnyResult<()> {
+    async fn send_msg(
+        &mut self,
+        text: &str,
+        g: Option<GroupCtl>,
+        m: Option<Media>,
+    ) -> AnyResult<()> {
         self.send_full(text, g, m, None).await
     }
 
@@ -2284,12 +2338,42 @@ let text = shown(&self.node, &msg, self.contact.relay.as_ref());
                 r: self.pending_relay.take(),
             },
             // A request to delete carries nothing to protect
-            _ if d.is_some() => Message { seq, ts: now_ms(), text: String::new(), g: None, m: None, x: None, d, p: None, r: None },
+            _ if d.is_some() => Message {
+                seq,
+                ts: now_ms(),
+                text: String::new(),
+                g: None,
+                m: None,
+                x: None,
+                d,
+                p: None,
+                r: None,
+            },
             (Some(conf), None) => {
                 let x = seal_extra(&self.node.api, &self.contact, conf, seq, text, m)?;
-                Message { seq, ts: now_ms(), text: String::new(), g, m: None, x: Some(x), d: None, p: None, r: None }
+                Message {
+                    seq,
+                    ts: now_ms(),
+                    text: String::new(),
+                    g,
+                    m: None,
+                    x: Some(x),
+                    d: None,
+                    p: None,
+                    r: None,
+                }
             }
-            _ => Message { seq, ts: now_ms(), text: text.to_owned(), g, m, x: None, d: None, p: None, r: None },
+            _ => Message {
+                seq,
+                ts: now_ms(),
+                text: text.to_owned(),
+                g,
+                m,
+                x: None,
+                d: None,
+                p: None,
+                r: None,
+            },
         };
         let env = seal(&self.node.api, &self.contact, &serde_json::to_vec(&msg)?)?;
         let bytes = serde_json::to_vec(&env)?;
@@ -2478,8 +2562,12 @@ struct GroupChat {
 
 impl GroupChat {
     async fn open(node: Node, name: &str) -> AnyResult<Self> {
-        let group =
-            node.profile.groups.get(name).cloned().ok_or_else(|| format!("no group named {name}"))?;
+        let group = node
+            .profile
+            .groups
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("no group named {name}"))?;
         let key = RecordKey::from_str(&group.head)?;
         node.ensure_open(&group.head, Some(KeyPair::from_str(&group.head_owner)?)).await?;
         Ok(Self { node, name: name.to_owned(), group, key, acks_sent: BTreeMap::new() })
@@ -2511,9 +2599,9 @@ impl GroupChat {
         if self.group.admin != self.group.head {
             queue.push_back(self.group.admin.clone());
         }
-                queue.extend(self.group.members.keys().filter(|h| **h != self.group.admin).cloned());
+        queue.extend(self.group.members.keys().filter(|h| **h != self.group.admin).cloned());
         queue.extend(self.group.old.keys().cloned());
-                // Old records of members who followed are read once more, then dropped
+        // Old records of members who followed are read once more, then dropped
         let mut followed: Vec<String> = self
             .group
             .old
@@ -2537,7 +2625,7 @@ impl GroupChat {
                 continue;
             };
             let header: Header = serde_json::from_slice(value.data())?;
-                        if head == self.group.admin {
+            if head == self.group.admin {
                 if header.removed.contains(&self.group.head) {
                     status("you were removed from this group; nothing new will arrive");
                 }
@@ -2546,20 +2634,25 @@ impl GroupChat {
                 }
                 for entry in &header.members {
                     if let Some(was) = &entry.w {
-                        followed.extend(self.group.old.keys().filter(|o| head_tag(o) == *was).cloned());
+                        followed
+                            .extend(self.group.old.keys().filter(|o| head_tag(o) == *was).cloned());
                     }
                     if entry.h != self.group.head && !self.group.members.contains_key(&entry.h) {
                         status(format!("{} is in the group", entry.n));
                         self.group.members.insert(
                             entry.h.clone(),
-                            Member { name: entry.n.clone(), was: entry.w.clone(), ..Default::default() },
+                            Member {
+                                name: entry.n.clone(),
+                                was: entry.w.clone(),
+                                ..Default::default()
+                            },
                         );
                         queue.push_back(entry.h.clone());
                     }
                 }
             }
             let own = self.group.head.clone();
-                        let Some(member) = self.group.member_mut(&head) else { continue };
+            let Some(member) = self.group.member_mut(&head) else { continue };
             // A record the member moved to starts at the number they had reached
             if let Some(first) = header.first {
                 member.seen.floor = member.seen.floor.max(first.saturating_sub(1));
@@ -2572,7 +2665,7 @@ impl GroupChat {
             let mut lost = 0;
             for batch in wanted.chunks(FETCH_BATCH) {
                 let fetched = self.node.fetch(&key, 0, slots, &header, batch).await?;
-                                let member = self.group.member_mut(&head).unwrap();
+                let member = self.group.member_mut(&head).unwrap();
                 for (&seq, got) in batch.iter().zip(fetched) {
                     match got {
                         Fetched::Lost => {
@@ -2586,7 +2679,7 @@ impl GroupChat {
                                     member.seen.insert(seq);
                                     let lag = now_ms().saturating_sub(msg.ts);
                                     if !silent(&msg, &name) {
-let text = shown(&self.node, &msg, None);
+                                        let text = shown(&self.node, &msg, None);
                                         println!(
                                             "< {name}: {text}    [#{seq} via dht, {lag} ms after sending]"
                                         );
@@ -2600,7 +2693,7 @@ let text = shown(&self.node, &msg, None);
                 }
             }
             if lost > 0 {
-                                status(format!("{lost} older messages from {name} are no longer available"));
+                status(format!("{lost} older messages from {name} are no longer available"));
             }
         }
         for head in followed {
@@ -2620,7 +2713,17 @@ let text = shown(&self.node, &msg, None);
     async fn send_msg(&mut self, text: &str, m: Option<Media>) -> AnyResult<()> {
         let seq = self.group.next_seq;
         let slots = self.group.slots;
-        let msg = Message { seq, ts: now_ms(), text: text.to_owned(), g: None, m, x: None, d: None, p: None, r: None };
+        let msg = Message {
+            seq,
+            ts: now_ms(),
+            text: text.to_owned(),
+            g: None,
+            m,
+            x: None,
+            d: None,
+            p: None,
+            r: None,
+        };
         let bytes = serde_json::to_vec(&msg)?;
         if bytes.len() > max_value_single(slots) {
             return Err("message too long for a group".into());
@@ -2740,7 +2843,8 @@ async fn run() -> AnyResult<()> {
     if let Command::Relay { name, action: None, .. } = &cli.command {
         let path = cli.data_dir.join(&cli.profile).join("profile.json");
         let profile: Profile = serde_json::from_slice(&std::fs::read(&path)?)?;
-        let contact = profile.contacts.get(name).ok_or_else(|| format!("no contact named {name}"))?;
+        let contact =
+            profile.contacts.get(name).ok_or_else(|| format!("no contact named {name}"))?;
         match &contact.relay {
             None => println!("no private relay with {name}"),
             Some(r) => println!(
@@ -2788,7 +2892,7 @@ async fn run() -> AnyResult<()> {
         Command::Send { name, text, picture, file } if node.profile.groups.contains_key(name) => {
             match GroupChat::open(node, name).await {
                 Ok(mut chat) => {
-let r = match attach(&chat.node, picture, file, None).await {
+                    let r = match attach(&chat.node, picture, file, None).await {
                         Ok(m) => chat.send_msg(text, m).await,
                         Err(e) => Err(e),
                     };
@@ -2798,7 +2902,7 @@ let r = match attach(&chat.node, picture, file, None).await {
                 Err(e) => Err(e),
             }
         }
-                Command::GroupCreate { name, contacts } => create_group(node, name, contacts).await,
+        Command::GroupCreate { name, contacts } => create_group(node, name, contacts).await,
         Command::GroupRemove { name, member } => remove_member(node, name, member).await,
         Command::Chat { name } => match Chat::open(node, name).await {
             Ok(mut chat) => {
@@ -2810,7 +2914,7 @@ let r = match attach(&chat.node, picture, file, None).await {
         },
         Command::Send { name, text, picture, file } => match Chat::open(node, name).await {
             Ok(mut chat) => {
-let relay = chat.contact.relay.clone();
+                let relay = chat.contact.relay.clone();
                 let r = match attach(&chat.node, picture, file, relay.as_ref()).await {
                     Ok(m) => chat.send_msg(text, None, m).await,
                     Err(e) => Err(e),
@@ -2831,14 +2935,16 @@ let relay = chat.contact.relay.clone();
             }
             Err(e) => Err(e),
         },
-        Command::Relay { name, action: Some(action), setup_key } => match Chat::open(node, name).await {
-            Ok(mut chat) => {
-                let r = chat.relay(action, setup_key).await;
-                chat.close().await.shutdown().await;
-                r
+        Command::Relay { name, action: Some(action), setup_key } => {
+            match Chat::open(node, name).await {
+                Ok(mut chat) => {
+                    let r = chat.relay(action, setup_key).await;
+                    chat.close().await.shutdown().await;
+                    r
+                }
+                Err(e) => Err(e),
             }
-            Err(e) => Err(e),
-        },
+        }
         Command::Unsend { name, seq } => match Chat::open(node, name).await {
             Ok(mut chat) => {
                 let r = chat.unsend(*seq).await;
@@ -2847,7 +2953,7 @@ let relay = chat.contact.relay.clone();
             }
             Err(e) => Err(e),
         },
-Command::Contacts | Command::Extra { .. } | Command::Relay { .. } => unreachable!(),
+        Command::Contacts | Command::Extra { .. } | Command::Relay { .. } => unreachable!(),
     };
     result
 }
@@ -2864,7 +2970,8 @@ fn set_extra(
     let b64 = &data_encoding::BASE64;
     let path = cli.data_dir.join(&cli.profile).join("profile.json");
     let mut profile: Profile = serde_json::from_slice(&std::fs::read(&path)?)?;
-    let contact = profile.contacts.get_mut(name).ok_or_else(|| format!("no contact named {name}"))?;
+    let contact =
+        profile.contacts.get_mut(name).ok_or_else(|| format!("no contact named {name}"))?;
     let old = contact.extra.clone().unwrap_or_default();
     match kind {
         None => {}
@@ -2874,8 +2981,11 @@ fn set_extra(
             if secret.chars().count() < 12 {
                 return Err("a shared secret needs at least 12 characters".into());
             }
-            contact.extra =
-                Some(ExtraConf { kind: "psk".into(), secret: Some(secret.into()), ..Default::default() });
+            contact.extra = Some(ExtraConf {
+                kind: "psk".into(),
+                secret: Some(secret.into()),
+                ..Default::default()
+            });
         }
         Some("mlkem") => {
             // Keep our key pair when only the contact's key is being added
@@ -2899,7 +3009,9 @@ fn set_extra(
                         .chars()
                         .filter(|c| !c.is_whitespace())
                         .collect();
-                    let raw = b64.decode(key.as_bytes()).map_err(|_| "that is not an ML-KEM-768 public key")?;
+                    let raw = b64
+                        .decode(key.as_bytes())
+                        .map_err(|_| "that is not an ML-KEM-768 public key")?;
                     ml_kem::EncapsulationKey768::new_from_slice(&raw)
                         .map_err(|_| "that is not an ML-KEM-768 public key")?;
                     Some(key)
@@ -2964,7 +3076,7 @@ async fn attach(
     let Some(path) = picture.as_ref().or(file.as_ref()) else {
         return Ok(None);
     };
-let mut m = upload_picture(node, relay, path).await?;
+    let mut m = upload_picture(node, relay, path).await?;
     if file.is_some() {
         m.t = "file".into();
         m.f = Some(safe_name(&path.file_name().unwrap_or_default().to_string_lossy()));
@@ -3103,7 +3215,7 @@ mod tests {
             assert!(2 * slots as usize * (max_value(slots) + VALUE_OVERHEAD) <= 1_048_576);
             assert!(slots as usize * (max_value_single(slots) + VALUE_OVERHEAD) <= 1_048_576);
         }
-        assert!(MEDIA_CHUNKS * (MEDIA_CHUNK + VALUE_OVERHEAD) <= 1_048_576);
+        const { assert!(MEDIA_CHUNKS * (MEDIA_CHUNK + VALUE_OVERHEAD) <= 1_048_576) };
     }
 
     #[test]
@@ -3127,9 +3239,12 @@ mod tests {
         let public = kem_public(&seed).unwrap();
         assert_eq!(public.len(), 1184);
         let ek = ml_kem::EncapsulationKey768::new_from_slice(&public).unwrap();
-        let (ct, shared) = ek.encapsulate_deterministic(&ml_kem::B32::try_from([9u8; 32].as_slice()).unwrap());
+        let (ct, shared) =
+            ek.encapsulate_deterministic(&ml_kem::B32::try_from([9u8; 32].as_slice()).unwrap());
         assert_eq!(ct.len(), 1088);
-        let dk = ml_kem::DecapsulationKey768::from_seed(ml_kem::Seed::try_from([5u8; 64].as_slice()).unwrap());
+        let dk = ml_kem::DecapsulationKey768::from_seed(
+            ml_kem::Seed::try_from([5u8; 64].as_slice()).unwrap(),
+        );
         assert_eq!(dk.decapsulate_slice(&ct).unwrap(), shared);
     }
 

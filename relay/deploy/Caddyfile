@@ -1,0 +1,10 @@
+# HTTPS in front of the relay, with certificates obtained automatically.
+relay.example.org {
+	request_body {
+		max_size 9MB
+	}
+	reverse_proxy 127.0.0.1:8787
+	log {
+		output discard
+	}
+}

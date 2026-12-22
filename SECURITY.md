@@ -5,11 +5,11 @@ protection stops. It describes the code in this repository: the Linux client
 (`src/main.rs`), the Android app (`app/`) and the optional private relay
 (`relay/`).
 
-Kast is a proof of concept. Its protocol has not been reviewed by anyone
-outside the project, and neither has Veilid 0.6 as used here. The section
-[Known gaps](#known-gaps) lists what separates it from an app that people
-could rely on for their safety. Read it before trusting Kast with anything
-that matters.
+Kast is new. Its protocol has not been reviewed by anyone outside the
+project, and neither has Veilid 0.6 as used here. The section
+[Known gaps](#known-gaps) lists what separates it from a messenger that
+people can rely on for their safety. Read it before trusting Kast with
+anything that matters.
 
 ## Summary
 
@@ -374,9 +374,11 @@ roughly in order of weight.
    Dart cryptographic libraries.
 3. **Groups are weaker** than one-to-one conversations, as described above,
    and removing a member does not change any key.
-4. **The release build is signed with Android's debug key.** Anyone can make
-   an update that Android accepts in place of the app. A real release needs a
-   private signing key kept by the publisher.
+4. **There is no official signed release.** A build made without a signing
+   key of your own is signed with Android's debug key, and anyone can make an
+   update that Android accepts in its place. Builds meant for other people
+   need a private key kept by whoever publishes them: see
+   [docs/RELEASING.md](docs/RELEASING.md).
 5. **Keys are verified by hand.** Nothing tells you if a contact's key
    changes, because it never does; but nothing protects an invitation whose
    safety code was not compared.
@@ -402,10 +404,13 @@ clients on an ML-KEM key's fingerprint, and OpenPGP sealing, signing and
 rejection of a wrong signer or recipient (`cargo test`, and `flutter test` in
 `app/`).
 
-The README lists what was tried by hand between real devices. None of this is
-a substitute for a review.
+[docs/TESTING.md](docs/TESTING.md) lists what was tried by hand between real
+devices. None of this is a substitute for a review.
 
 ## Reporting a problem
 
-There is no security contact yet. Until the project has one, report problems
-to its maintainers directly and not in a public issue.
+Please do not open a public issue for a vulnerability. Report it privately
+to the maintainers; if the repository is hosted where private vulnerability
+reports are available, use that. Say what you found, how to reproduce it and
+which version or commit it concerns. There is no dedicated security contact
+yet, and no bounty.

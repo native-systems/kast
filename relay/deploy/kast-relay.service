@@ -1,0 +1,24 @@
+# /etc/systemd/system/kast-relay.service
+# Put the setup key in /etc/kast-relay.env as KAST_RELAY_SETUP_KEY=<your key>
+# and make that file readable by root only.
+[Unit]
+Description=Kast private relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/kast-relay --listen 127.0.0.1:8787 --dir /var/lib/kast-relay
+EnvironmentFile=/etc/kast-relay.env
+DynamicUser=yes
+StateDirectory=kast-relay
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

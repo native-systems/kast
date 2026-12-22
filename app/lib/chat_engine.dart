@@ -650,6 +650,18 @@ enum MeteredPolicy {
 enum Link { connecting, online, offline, metered, failed }
 
 class ChatEngine extends ChangeNotifier {
+  /// Record an error that nothing else caught. Only its kind and message are
+  /// kept, never a message's text.
+  void noteError(String where, Object error) {
+    var text = '$error';
+    if (text.length > 300) text = '${text.substring(0, 300)}…';
+    // No listeners are told: this may run while the screen is being built
+    final line = 'unexpected error ($where): $text';
+    if (debugLog || kDebugMode) debugPrint('[kast] $line');
+    log.add(line);
+    if (log.length > 200) log.removeAt(0);
+  }
+
   EnginePhase phase = EnginePhase.starting;
   String status = 'Starting…';
   final List<Conversation> conversations = [];
@@ -1212,12 +1224,6 @@ class ChatEngine extends ChangeNotifier {
           : 'background: off',
     );
     notifyListeners();
-  }
-
-  /// Run one background check shortly, whatever the schedule says.
-  Future<void> checkSoon(int seconds) async {
-    await _native.invokeMethod<void>('checkSoon', {'seconds': seconds});
-    _log('background check requested in $seconds s');
   }
 
   /// Called by Android on a schedule while the app is closed: connect, fetch

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -12,14 +13,29 @@ import 'chat_engine.dart';
 import 'extra_pages.dart';
 import 'relay_page.dart';
 
+/// Kept equal to the version in pubspec.yaml by a test
+const kastVersion = '1.0.0';
+
 const _brand = Color(0xFF3F51B5);
 const _green = Color(0xFF2E9E5B);
 
 void main() {
-  WidgetsFlutterBinding.ensureInitialized();
   final engine = ChatEngine();
-  unawaited(engine.start());
-  runApp(KastApp(engine: engine));
+  // Nothing that goes wrong may close the app without a trace: errors are
+  // noted in the engine's log, which the user can open and copy
+  runZonedGuarded(() {
+    WidgetsFlutterBinding.ensureInitialized();
+    FlutterError.onError = (details) {
+      FlutterError.presentError(details);
+      engine.noteError('screen', details.exception);
+    };
+    PlatformDispatcher.instance.onError = (error, stack) {
+      engine.noteError('platform', error);
+      return true;
+    };
+    unawaited(engine.start());
+    runApp(KastApp(engine: engine));
+  }, (error, stack) => engine.noteError('background', error));
 }
 
 class KastApp extends StatefulWidget {
@@ -747,15 +763,18 @@ class _SwipeState extends State<_Swipe> {
               : const Duration(milliseconds: 180),
           curve: Curves.easeOut,
           transform: Matrix4.translationValues(_dx, 0, 0),
-          color: Theme.of(context).colorScheme.surface,
-          // While open, a tap on the row only closes it
-          child: _dx == 0
-              ? widget.child
-              : GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => setState(() => _dx = 0),
-                  child: IgnorePointer(child: widget.child),
-                ),
+          // A Material, so that the row's ripple shows when it is tapped
+          child: Material(
+            color: Theme.of(context).colorScheme.surface,
+            // While open, a tap on the row only closes it
+            child: _dx == 0
+                ? widget.child
+                : GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => setState(() => _dx = 0),
+                    child: IgnorePointer(child: widget.child),
+                  ),
+          ),
         ),
       ],
     ),
@@ -2134,27 +2153,6 @@ class SettingsPage extends StatelessWidget {
                 value: engine.showDetails,
                 onChanged: engine.setShowDetails,
               ),
-              ListTile(
-                contentPadding: pad,
-                leading: const Icon(Icons.timer_outlined),
-                title: const Text('Test a background check'),
-                subtitle: const Text(
-                  'Runs one check in 30 seconds. Leave the app to see it fetch '
-                  'messages and notify you.',
-                ),
-                onTap: () async {
-                  await engine.checkSoon(30);
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                          'Check in 30 seconds. Leave the app now.',
-                        ),
-                      ),
-                    );
-                  }
-                },
-              ),
               SwitchListTile(
                 contentPadding: pad,
                 secondary: const Icon(Icons.bug_report_outlined),
@@ -2193,9 +2191,20 @@ class SettingsPage extends StatelessWidget {
               ),
               const ListTile(
                 contentPadding: pad,
+                leading: Icon(Icons.verified_user_outlined),
+                title: Text('Not yet independently reviewed'),
+                subtitle: Text(
+                  'Kast is new. Its encryption has not been audited by anyone '
+                  'outside the project, so do not rely on it yet where your '
+                  'safety depends on it. The project’s SECURITY document lists '
+                  'what it protects and where the protection stops.',
+                ),
+              ),
+              const ListTile(
+                contentPadding: pad,
                 leading: Icon(Icons.info_outline),
                 title: Text('Kast'),
-                subtitle: Text('Proof of concept · version 1.0.0'),
+                subtitle: Text('Version $kastVersion'),
               ),
             ],
           ),

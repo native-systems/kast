@@ -1,0 +1,95 @@
+# Publishing a release
+
+What has to happen before a build goes to other people. The steps marked
+**once** are done a single time for the project.
+
+## Once: a signing key
+
+Android accepts an update only if it is signed with the same key as the
+installed app. That key is the project's identity on every phone: keep it
+offline, keep a backup, and never commit it.
+
+```
+keytool -genkey -v -keystore ~/kast-release.jks -keyalg RSA -keysize 4096 \
+  -validity 10000 -alias kast
+```
+
+Then create `app/android/key.properties`, which git ignores:
+
+```
+storeFile=/home/you/kast-release.jks
+storePassword=…
+keyAlias=kast
+keyPassword=…
+```
+
+With that file present, `flutter build apk --release` signs with your key.
+Without it, the build is signed with the debug key and must not be
+distributed. Check which one a build carries:
+
+```
+$ANDROID_HOME/build-tools/<version>/apksigner verify --print-certs \
+  app/build/app/outputs/flutter-apk/app-release.apk
+```
+
+A debug-signed build shows `CN=Android Debug`.
+
+## Once: decisions only the maintainers can make
+
+- **A license.** The repository has none yet; nobody else may legally
+  redistribute the code until it does.
+- **The application id.** It is `dev.kast.kast_app`. It cannot change after
+  the first public release without becoming a different app.
+- **A security contact**, to name in [SECURITY.md](../SECURITY.md).
+- **Where it is published**: a store account, F-Droid, or downloads from the
+  repository's releases.
+
+## Each release
+
+1. **Version.** Set `version:` in `app/pubspec.yaml` (`1.2.0+7`: the name,
+   then a build number that only ever grows) and `kastVersion` in
+   `app/lib/main.dart`; a test fails if the two differ. Set the versions in
+   `Cargo.toml` and `relay/Cargo.toml`.
+2. **Changelog.** Add the release to [CHANGELOG.md](../CHANGELOG.md), and a
+   short text to `fastlane/metadata/android/en-US/changelogs/<build number>.txt`.
+3. **Checks.**
+   ```
+   cargo fmt --all -- --check && cargo clippy --workspace --all-targets && cargo test --workspace
+   cd app && flutter analyze && flutter test
+   ```
+4. **Try it for real.** Unit tests do not touch the network. Follow
+   [TESTING.md](TESTING.md): at least invite, message both ways with the
+   contact offline and online, a picture, and a group, between the app and
+   the Linux client. Install the new build over the previous release and
+   check that existing conversations are still there.
+5. **Screenshots**, if a screen changed:
+   `cd app && flutter test tool/screenshots_test.dart`. For a store listing,
+   copy `docs/screenshots/` to
+   `fastlane/metadata/android/en-US/images/phoneScreenshots/`.
+6. **Build.**
+   ```
+   cd app
+   flutter build apk --release --target-platform android-arm64     # direct download
+   flutter build appbundle --release                                # store upload
+   cargo build --release --workspace                                # Linux client and relay
+   ```
+7. **Tag** the commit `v1.2.0` and publish the files with their SHA-256 sums.
+
+## Compatibility
+
+Profiles are stored in a versioned file and migrated on start; never ship a
+build that cannot read the previous release's profile. On the wire, add
+optional fields and keep reading the old ones: two people rarely update on
+the same day.
+
+Code shrinking stays off for release builds: Veilid loads its Android
+key-storage classes from native code, and the shrinker would remove them.
+
+## The store listing
+
+`fastlane/metadata/android/en-US/` holds the title, the short and full
+descriptions and the per-release notes, in the layout that fastlane and
+F-Droid read. A store will also ask for a privacy policy: [PRIVACY.md](../PRIVACY.md)
+is written to serve as one. The app's data-safety answers follow from it: no
+data collected, no data shared, data encrypted in transit, and the QR
+scanner's usage statistics as the one third-party disclosure.
