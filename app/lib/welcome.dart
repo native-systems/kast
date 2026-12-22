@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'backup_page.dart';
 import 'chat_engine.dart';
+import 'logo.dart';
 
 /// The first thing a new user sees: a few words, then one idea per page for
 /// whoever swipes on.
@@ -24,13 +25,13 @@ class _WelcomePageState extends State<WelcomePage>
   static const _violet = Color(0xFF8E63D9);
   static const _rose = Color(0xFFE46A9B);
   static const _green = Color(0xFF2E9E5B);
-  static const _amber = Color(0xFFF08A24);
-  static const _yellow = Color(0xFFF7C948);
+  static const _sky = Color(0xFF3FA9F5);
+  static const _teal = Color(0xFF35C4D8);
 
   /// Each page: its tint, an icon, the words in the text colour, the words in
   /// the accent colour, and a sentence. The first has no icon or sentence.
   static const List<(Color, IconData?, String, String, String?)> _pages = [
-    (_amber, null, 'Private\nmessages.', 'No accounts.\nNo servers.', null),
+    (_sky, null, 'Private\nmessages.', 'No accounts.\nNo servers.', null),
     (
       _blue,
       Icons.hub_outlined,
@@ -125,9 +126,9 @@ class _WelcomePageState extends State<WelcomePage>
                 begin: Alignment.topLeft,
                 end: Alignment.topRight,
                 colors: [
-                  soft(Color.lerp(tint, _yellow, 0.5)!),
+                  soft(Color.lerp(tint, _teal, 0.5)!),
                   soft(tint, 0.66),
-                  soft(Color.lerp(tint, _rose, 0.45)!),
+                  soft(Color.lerp(tint, _violet, 0.45)!),
                 ],
               ),
             ),
@@ -236,13 +237,19 @@ class _WelcomePageState extends State<WelcomePage>
               child: Align(
                 alignment: Alignment.bottomLeft,
                 child: icon == null
-                    ? Text(
-                        'Kast',
-                        style: theme.textTheme.titleLarge?.copyWith(
-                          color: scheme.primary,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.5,
-                        ),
+                    ? Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          KastLogo(color: scheme.primary, size: 44),
+                          const SizedBox(width: 8),
+                          Text(
+                            'Kast',
+                            style: theme.textTheme.headlineSmall?.copyWith(
+                              color: scheme.onSurface,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
                       )
                     : Container(
                         width: 56,

@@ -23,7 +23,7 @@ import 'welcome.dart';
 /// Kept equal to the version in pubspec.yaml by a test
 const kastVersion = '1.0.0';
 
-const _brand = Color(0xFFF59E0B);
+const _brand = Color(0xFF3FA9F5);
 const _green = Color(0xFF2E9E5B);
 
 void main() {
@@ -119,21 +119,20 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
   }
 
   ThemeData _theme(Brightness brightness) {
-    // The accent is a yellow-orange, bright enough that it carries dark
-    // text, not white. Everything around it is plain grey: surfaces taken
-    // from an orange seed come out brown.
+    // The accent is a sky blue, light enough that it carries dark text, not
+    // white. Everything around it is plain grey.
     final light = brightness == Brightness.light;
     final scheme =
         ColorScheme.fromSeed(
           seedColor: _brand,
           brightness: brightness,
         ).copyWith(
-          primary: Color(light ? 0xFFF7A90F : 0xFFFFBE3D),
-          onPrimary: const Color(0xFF2E1D00),
-          primaryContainer: Color(light ? 0xFFFFE3A8 : 0xFF5A4200),
-          onPrimaryContainer: Color(light ? 0xFF3A2500 : 0xFFFFE3A8),
-          secondaryContainer: Color(light ? 0xFFFFEDC4 : 0xFF4A3A12),
-          onSecondaryContainer: Color(light ? 0xFF3A2A00 : 0xFFFFEABB),
+          primary: Color(light ? 0xFF4DB3F2 : 0xFF7CCBFA),
+          onPrimary: const Color(0xFF06263A),
+          primaryContainer: Color(light ? 0xFFCDEBFD : 0xFF0F4566),
+          onPrimaryContainer: Color(light ? 0xFF06263A : 0xFFCDEBFD),
+          secondaryContainer: Color(light ? 0xFFDDF1FD : 0xFF163A52),
+          onSecondaryContainer: Color(light ? 0xFF06263A : 0xFFDDF1FD),
           surface: Color(light ? 0xFFFFFFFF : 0xFF121212),
           surfaceContainerLowest: Color(light ? 0xFFFFFFFF : 0xFF0D0D0D),
           surfaceContainerLow: Color(light ? 0xFFF7F7F7 : 0xFF1A1A1A),
@@ -146,7 +145,7 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
           outlineVariant: Color(light ? 0xFFD2D2D2 : 0xFF444444),
         );
     // Words in the accent colour, on a white page, need it deeper to be read
-    final accentText = light ? const Color(0xFFB86E00) : scheme.primary;
+    final accentText = light ? const Color(0xFF0B74B5) : scheme.primary;
     return ThemeData(
       colorScheme: scheme,
       // Material's type scale spreads letters apart (up to half a pixel each);

@@ -1,3 +1,10 @@
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo/kast-mono-dark.svg">
+    <img src="docs/logo/kast-mono-light.svg" width="96" alt="The Kast logo">
+  </picture>
+</p>
+
 # Kast
 
 **A private messenger with no accounts and no servers.**
