@@ -27,7 +27,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
-use tiny_http::{Header, Method, Request, Response, Server};
+use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+
+mod call;
 
 #[derive(Parser)]
 #[command(version, about = "Private relay for Kast")]
@@ -60,6 +62,10 @@ struct Args {
     /// Worker threads
     #[arg(long, default_value_t = 8)]
     threads: usize,
+
+    /// Voice calls that can run at once; 0 turns calls off
+    #[arg(long, default_value_t = 16)]
+    max_calls: usize,
 }
 
 struct Relay {
@@ -71,6 +77,8 @@ struct Relay {
     quota: u64,
     max_channels: usize,
     used: AtomicU64,
+    max_calls: usize,
+    calls: Arc<call::Calls>,
 }
 
 const MIB: u64 = 1024 * 1024;
@@ -168,11 +176,12 @@ impl Relay {
 
     fn info(&self) -> String {
         format!(
-            "{{\"kast_relay\":1,\"max_bytes\":{},\"ttl_days\":{},\"channel_bytes\":{},\"setup_key\":{}}}",
+            "{{\"kast_relay\":1,\"max_bytes\":{},\"ttl_days\":{},\"channel_bytes\":{},\"setup_key\":{},\"calls\":{}}}",
             self.max,
             self.ttl.as_secs() / 86400,
             self.per_channel,
-            self.setup_key.is_some()
+            self.setup_key.is_some(),
+            self.max_calls > 0
         )
     }
 
@@ -317,6 +326,9 @@ enum Target<'a> {
     Channel(&'a str),
     Blobs(&'a str),
     Blob(&'a str, &'a str),
+    /// One connection of a voice call: the call, the side, and whether the
+    /// side sends on it
+    Call(&'a str, &'a str, u8, bool),
 }
 
 fn target(path: &str) -> Option<Target<'_>> {
@@ -326,6 +338,18 @@ fn target(path: &str) -> Option<Target<'_>> {
         (None, _, _) => Some(Target::Channel(channel)),
         (Some("b"), None, _) => Some(Target::Blobs(channel)),
         (Some("b"), Some(id), None) if is_hex(id, 32) => Some(Target::Blob(channel, id)),
+        (Some("call"), Some(id), Some(side)) if is_hex(id, 32) => {
+            let side = match side {
+                "0" => 0,
+                "1" => 1,
+                _ => return None,
+            };
+            match (parts.next(), parts.next()) {
+                (Some("up"), None) => Some(Target::Call(channel, id, side, true)),
+                (Some("down"), None) => Some(Target::Call(channel, id, side, false)),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -366,10 +390,50 @@ fn handle(relay: &Relay, mut req: Request) {
                 Err(_) => req.respond(text((404, "not found".into()))),
             },
         },
+        (Method::Get, Some(Target::Call(c, id, side, up))) => {
+            return call(relay, req, c, id, side, up);
+        }
         _ => req.respond(text((405, "method not allowed".into()))),
     };
     // A client that went away mid-reply is not worth a log line
     let _ = result;
+}
+
+/// Take over a connection for one direction of a voice call. The frames are
+/// served on a thread of their own, so that calls do not use up the workers.
+fn call(relay: &Relay, req: Request, channel: &str, id: &str, side: u8, up: bool) {
+    let refuse = |req: Request, reply: Reply| {
+        let _ = req.respond(text(reply));
+    };
+    match relay.authorized(&req, channel) {
+        Err(reply) => return refuse(req, reply),
+        Ok(dir) if !dir.is_dir() => return refuse(req, (404, "no such channel".into())),
+        Ok(_) => {}
+    }
+    let Some(key) = header_value(&req, "Sec-WebSocket-Key") else {
+        return refuse(req, (400, "a WebSocket connection is expected".into()));
+    };
+    // Two connections listen in each call
+    if !up && relay.calls.open() >= relay.max_calls * 2 {
+        return refuse(req, (503, "too many calls on this relay right now".into()));
+    }
+    let response = Response::empty(StatusCode(101))
+        .with_header(header("Upgrade", "websocket"))
+        .with_header(header("Connection", "Upgrade"))
+        .with_header(header("Sec-WebSocket-Accept", &call::accept_key(&key)));
+    let mut stream = req.upgrade("websocket", response);
+    let calls = relay.calls.clone();
+    let (channel, id) = (channel.to_owned(), id.to_owned());
+    let serve = move || {
+        if up {
+            calls.up((channel, id, 1 - side), &mut stream);
+        } else {
+            calls.down((channel, id, side), &mut stream);
+        }
+    };
+    // Small stacks: a phone that vanishes without closing leaves its "up"
+    // thread waiting until the relay restarts
+    let _ = std::thread::Builder::new().stack_size(128 * 1024).spawn(serve);
 }
 
 fn run(args: Args) -> Result<(), String> {
@@ -384,6 +448,8 @@ fn run(args: Args) -> Result<(), String> {
         quota: args.quota_mb * MIB,
         max_channels: args.max_channels,
         used: AtomicU64::new(0),
+        max_calls: args.max_calls,
+        calls: Arc::default(),
     });
     relay.sweep();
     let server = Arc::new(
