@@ -3148,8 +3148,7 @@ class _StoresPageState extends State<StoresPage> {
               'so the server cannot see the picture. It does see the network '
               'addresses of both phones and the picture\'s size.\n\n'
               'Without a server, or when none answers, a picture goes through '
-              'Veilid itself: that takes longer, uses more data and is '
-              'limited to about 1 MB.\n\n'
+              'Veilid itself, which takes longer and uses more data.\n\n'
               'Pictures you send go to the first server that accepts them. '
               'Pictures you receive are fetched without asking only from the '
               'servers listed here.',

@@ -89,7 +89,7 @@ cargo build
 ./target/debug/kast -p alice group-create team bob carol   # invite contacts to a new group
 ./target/debug/kast -p alice chat team         # groups are opened by name, like contacts
 ./target/debug/kast -p alice send bob --picture cat.jpg --store http://localhost:8787
-./target/debug/kast -p alice send bob --picture cat.jpg   # no server: over Veilid, up to about 1 MB
+./target/debug/kast -p alice send bob --picture cat.jpg   # no server: over Veilid, slower
 ```
 
 Received pictures are saved under `.kast/<profile>/media/`. `--store` can also
@@ -130,10 +130,10 @@ Defaults: blobs up to 8 MiB, kept 30 days, 1 GiB in total (`--max-mb`,
 reverse proxy for HTTPS, without which a network observer also sees blob ids.
 
 Without a server, or when none answers, a picture goes through Veilid itself:
-the encrypted picture is cut into values of 32 KB in a DHT record of its own,
-and the message carries that record's key. One record holds about 1 MB, which
-is the limit for a picture sent this way. The sender waits until Veilid has
-pushed every part to the network before sending the message.
+the encrypted picture is cut into values of 32 KB in DHT records of its own,
+32 values (about 1 MB) to a record, and the message carries the records' keys.
+The limit is the same 8 MiB as through a server. The sender waits until Veilid
+has pushed every part to the network before sending the message.
 
 In the app, Settings → **Store servers** lists the servers to use. A picture is scaled to at most 1600 pixels a side and
 uploaded to the first server that accepts it. A received picture is fetched
@@ -274,7 +274,10 @@ it through a tunnel over adb.
 | Phone to Linux, picked in the system photo picker | Uploaded, fetched on Linux as a valid 1200×900 JPEG |
 | Over Veilid, Linux to Linux, 400 and 470 kB | Stored in 13 and 15 parts in 7 to 16 s; fetched and identical |
 | Over Veilid, unreachable server given | Fell back to the DHT by itself |
-| Over Veilid, 2 MB file | Refused before sending |
+| Over Veilid, Linux to Linux, 2.25 and 6 MB | Stored in 3 and 6 records in 30 and 79 s; fetched and identical |
+| Over Veilid, Linux to phone, 2.25 MB | Stored in 22 s; the phone fetched it in 4.3 s |
+| Over Veilid, phone to Linux, 1.2 MB in two records | Stored in 5.3 s; fetched on Linux as a valid JPEG |
+| Over Veilid while the machine was busy building the app | Failed twice: Veilid did not confirm every part within two minutes |
 | Over Veilid, Linux to phone, 470 kB | Stored in 5 s; the phone fetched it in 1.5 s |
 | Over Veilid, phone to Linux, 22 and 479 kB | Stored in 0.7 and 1.6 s; fetched on Linux as valid JPEGs |
 

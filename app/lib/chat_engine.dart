@@ -503,8 +503,8 @@ class ChatEngine extends ChangeNotifier {
   /// Largest picture sent or fetched
   static const maxMediaBytes = 8 * 1024 * 1024;
 
-  /// A picture kept in the DHT is cut into at most this many values of this
-  /// size, which fill one record
+  /// A picture kept in the DHT is cut into values of this size, this many
+  /// to a record, which they fill; a larger picture takes several records
   static const _mediaChunks = 32;
   static const _mediaChunk = 32768 - _valueOverhead;
 
@@ -2225,74 +2225,89 @@ class ChatEngine extends ChangeNotifier {
     return stores.any((s) => u.startsWith('$s/b/'));
   }
 
-  /// Keep an encrypted picture in a DHT record of its own, cut into values.
-  /// Slow, and limited to what one record holds, but it needs no server.
-  Future<(String, int)> _dhtPutMedia(Uint8List body) async {
+  /// Keep an encrypted picture in DHT records of its own, cut into values:
+  /// one record per megabyte or so. Slow, but it needs no server. Returns
+  /// the records' keys and the number of values.
+  Future<(List<String>, int)> _dhtPutMedia(Uint8List body) async {
     final count = max(1, (body.length / _mediaChunk).ceil());
-    final desc = await _retry(
-      'create picture record',
-      () => _rc.createDHTRecord(cryptoKindVLD0, DHTSchema.dflt(oCnt: count)),
-    );
-    final key = desc.key;
-    try {
-      for (var start = 0; start < count; start += 16) {
-        await Future.wait([
-          for (var i = start; i < min(count, start + 16); i++)
-            _retry(
-              'store picture',
-              () => _rc.setDHTValue(
-                key,
-                i,
-                Uint8List.sublistView(
-                  body,
-                  i * _mediaChunk,
-                  min(body.length, (i + 1) * _mediaChunk),
+    final keys = <String>[];
+    for (var first = 0; first < count; first += _mediaChunks) {
+      final parts = min(_mediaChunks, count - first);
+      final desc = await _retry(
+        'create picture record',
+        () => _rc.createDHTRecord(cryptoKindVLD0, DHTSchema.dflt(oCnt: parts)),
+      );
+      final key = desc.key;
+      try {
+        for (var start = 0; start < parts; start += 16) {
+          await Future.wait([
+            for (var i = start; i < min(parts, start + 16); i++)
+              _retry(
+                'store picture',
+                () => _rc.setDHTValue(
+                  key,
+                  i,
+                  Uint8List.sublistView(
+                    body,
+                    (first + i) * _mediaChunk,
+                    min(body.length, (first + i + 1) * _mediaChunk),
+                  ),
                 ),
               ),
-            ),
-        ]);
+          ]);
+        }
+        // A write can succeed locally and reach the network later: wait
+        // for that, or a reader could find parts missing
+        if (!await _rc.flushDHTRecord(
+          key,
+          timeout: const Duration(seconds: 120),
+        )) {
+          throw const FormatException('the network did not take every part');
+        }
+      } finally {
+        try {
+          await _rc.closeDHTRecord(key);
+        } on Object catch (_) {}
       }
-      // A write can succeed locally and reach the network later: wait for
-      // that, or a reader could find parts missing
-      if (!await _rc.flushDHTRecord(key, timeout: const Duration(seconds: 120))) {
-        throw const FormatException('the network did not take every part');
-      }
-    } finally {
-      try {
-        await _rc.closeDHTRecord(key);
-      } on Object catch (_) {}
+      keys.add(key.toString());
     }
-    return (key.toString(), count);
+    return (keys, count);
   }
 
-  /// Read back a picture kept in a DHT record.
-  Future<Uint8List> _dhtGetMedia(String key, int count) async {
-    if (count < 1 || count > _mediaChunks) {
+  /// Read back a picture kept in DHT records.
+  Future<Uint8List> _dhtGetMedia(String address, int count) async {
+    final keys = address.split(',');
+    if (count < 1 ||
+        count > maxMediaBytes ~/ _mediaChunk + 1 ||
+        keys.length != (count / _mediaChunks).ceil()) {
       throw const FormatException('unexpected number of parts');
     }
-    final record = RecordKey.fromString(key);
-    await _retry('open picture', () => _rc.openDHTRecord(record));
-    try {
-      final parts = await Future.wait([
-        for (var i = 0; i < count; i++)
-          _retry(
-            'read picture',
-            () => _rc.getDHTValue(record, i, forceRefresh: true),
-          ),
-      ]);
-      final out = BytesBuilder(copy: false);
-      for (final part in parts) {
-        if (part == null) {
-          throw const FormatException('a part is not on the network');
-        }
-        out.add(part.data);
-      }
-      return out.takeBytes();
-    } finally {
+    final out = BytesBuilder(copy: false);
+    for (var r = 0; r < keys.length; r++) {
+      final parts = min(_mediaChunks, count - r * _mediaChunks);
+      final record = RecordKey.fromString(keys[r]);
+      await _retry('open picture', () => _rc.openDHTRecord(record));
       try {
-        await _rc.closeDHTRecord(record);
-      } on Object catch (_) {}
+        final values = await Future.wait([
+          for (var i = 0; i < parts; i++)
+            _retry(
+              'read picture',
+              () => _rc.getDHTValue(record, i, forceRefresh: true),
+            ),
+        ]);
+        for (final value in values) {
+          if (value == null) {
+            throw const FormatException('a part is not on the network');
+          }
+          out.add(value.data);
+        }
+      } finally {
+        try {
+          await _rc.closeDHTRecord(record);
+        } on Object catch (_) {}
+      }
     }
+    return out.takeBytes();
   }
 
   /// Fetch a received picture straight away only from a server we chose: a
@@ -2420,19 +2435,14 @@ class ChatEngine extends ChangeNotifier {
       );
     } else {
       // No server, or none that answers: through Veilid itself
-      if (body.length > _mediaChunks * _mediaChunk) {
-        return stores.isEmpty
-            ? 'Too large to send without a store server'
-            : 'No store server answered, and the picture is too large to send without one';
-      }
       if (!await connected()) {
         return 'Not connected: the picture was not sent';
       }
       progress?.call('Sending over Veilid, which is slow…');
       try {
-        final String record;
-        (record, count) = await _dhtPutMedia(body);
-        url = '$inDht$record';
+        final List<String> records;
+        (records, count) = await _dhtPutMedia(body);
+        url = '$inDht${records.join(',')}';
       } on Object catch (e) {
         _log('picture not stored in the DHT: $e');
         return 'The picture could not be sent';

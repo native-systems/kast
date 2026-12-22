@@ -114,7 +114,7 @@ enum Command {
         #[arg(default_value = "")]
         text: String,
         /// Send this picture: through the store server given by --store, or
-        /// without one over Veilid, which is slow and limited to about 1 MB
+        /// without one over Veilid, which is slower
         #[arg(long)]
         picture: Option<PathBuf>,
         /// Store server that holds the encrypted picture until it is fetched
@@ -426,7 +426,7 @@ struct Media {
     /// Size once decrypted
     #[serde(default)]
     s: u64,
-    /// For a picture kept in a DHT record: how many subkeys it is cut into
+    /// For a picture kept in DHT records: how many values it is cut into
     #[serde(default, skip_serializing_if = "is_zero")]
     c: u16,
 }
@@ -435,9 +435,11 @@ fn is_zero(n: &u16) -> bool {
     *n == 0
 }
 
-/// Start of the address of a picture kept in a DHT record, not on a server.
+/// Start of the address of a picture kept in DHT records, not on a server;
+/// the records' keys follow, separated by commas.
 const IN_DHT: &str = "veilid:";
-/// Most subkeys a picture's record has: 32 values of 32 KB fill a record.
+/// Most subkeys one of a picture's records has: 32 values of 32 KB fill a
+/// record, and a larger picture continues in the next one.
 const MEDIA_CHUNKS: usize = 32;
 const MEDIA_CHUNK: usize = 32_768 - VALUE_OVERHEAD;
 
@@ -464,72 +466,91 @@ async fn store_put(store: &str, body: Vec<u8>) -> AnyResult<String> {
     Ok(format!("{base}/b/{id}"))
 }
 
-/// Keep an encrypted picture in a DHT record of its own, cut into values.
-/// Slow, and limited to what one record holds, but it needs no server.
-async fn dht_put(rc: &RoutingContext, body: &[u8]) -> AnyResult<(String, u16)> {
-    let count = body.len().div_ceil(MEDIA_CHUNK).max(1);
-    if count > MEDIA_CHUNKS {
-        return Err("picture too large to send without a store server (about 1 MB at most)".into());
-    }
-    let desc =
-        rc.create_dht_record(CRYPTO_KIND_VLD0, DHTSchema::dflt(count as u16)?, None).await?;
-    let key = desc.key();
+/// Keep an encrypted picture in DHT records of its own, cut into values:
+/// one record per megabyte or so. Slow, but it needs no server. Returns the
+/// records' keys and the number of values.
+async fn dht_put(rc: &RoutingContext, body: &[u8]) -> AnyResult<(Vec<String>, u16)> {
     let chunks: Vec<Vec<u8>> = body.chunks(MEDIA_CHUNK).map(<[u8]>::to_vec).collect();
-    for (batch, group) in chunks.chunks(FETCH_BATCH).enumerate() {
-        let mut jobs = Vec::new();
-        for (i, chunk) in group.iter().enumerate() {
-            let (rc, key, chunk) = (rc.clone(), key.clone(), chunk.clone());
-            let subkey = (batch * FETCH_BATCH + i) as ValueSubkey;
-            jobs.push(tokio::spawn(async move {
-                retry("store picture", || async {
-                    rc.set_dht_value(key.clone(), subkey, chunk.clone(), None).await
-                })
-                .await
-                .map(|_| ())
-            }));
+    let mut keys = Vec::new();
+    for record in chunks.chunks(MEDIA_CHUNKS) {
+        let desc = rc
+            .create_dht_record(CRYPTO_KIND_VLD0, DHTSchema::dflt(record.len() as u16)?, None)
+            .await?;
+        let key = desc.key();
+        for (batch, group) in record.chunks(FETCH_BATCH).enumerate() {
+            let mut jobs = Vec::new();
+            for (i, chunk) in group.iter().enumerate() {
+                let (rc, key, chunk) = (rc.clone(), key.clone(), chunk.clone());
+                let subkey = (batch * FETCH_BATCH + i) as ValueSubkey;
+                jobs.push(tokio::spawn(async move {
+                    retry("store picture", || async {
+                        rc.set_dht_value(key.clone(), subkey, chunk.clone(), None).await
+                    })
+                    .await
+                    .map(|_| ())
+                }));
+            }
+            for job in jobs {
+                job.await??;
+            }
         }
-        for job in jobs {
-            job.await??;
+        // A write can succeed locally and reach the network later: wait for
+        // that, or a reader could find parts missing
+        let flushed = rc.flush_dht_record(key.clone(), Some(Duration::from_secs(120))).await?;
+        rc.close_dht_record(key.clone()).await?;
+        if !flushed {
+            return Err("the network did not take every part of the picture".into());
         }
+        keys.push(key.to_string());
     }
-    // A write can succeed locally and reach the network later: wait for
-    // that, or a reader could find parts missing
-    let flushed = rc.flush_dht_record(key.clone(), Some(Duration::from_secs(120))).await?;
-    rc.close_dht_record(key.clone()).await?;
-    if !flushed {
-        return Err("the network did not take every part of the picture".into());
-    }
-    Ok((key.to_string(), count as u16))
+    Ok((keys, chunks.len() as u16))
 }
 
-/// Read back a picture kept in a DHT record.
-async fn dht_get(rc: &RoutingContext, key: &str, count: u16) -> AnyResult<Vec<u8>> {
-    if count == 0 || count as usize > MEDIA_CHUNKS {
+/// Read back a picture kept in DHT records.
+async fn dht_get(rc: &RoutingContext, keys: &str, count: u16) -> AnyResult<Vec<u8>> {
+    let keys: Vec<&str> = keys.split(',').collect();
+    let count = count as usize;
+    if count == 0
+        || count > MAX_MEDIA as usize / MEDIA_CHUNK + 1
+        || keys.len() != count.div_ceil(MEDIA_CHUNKS)
+    {
         return Err("unexpected number of parts".into());
     }
-    let key = RecordKey::from_str(key)?;
-    let _ = retry("open picture", || async { rc.open_dht_record(key.clone(), None, None).await }).await?;
-    let mut jobs = Vec::new();
-    for subkey in 0..count as ValueSubkey {
-        let (rc, key) = (rc.clone(), key.clone());
-        jobs.push(tokio::spawn(async move {
-            retry("read picture", || async { rc.get_dht_value(key.clone(), subkey, true).await })
-                .await
-        }));
-    }
     let mut body = Vec::new();
-    let mut missing = None;
-    for (i, job) in jobs.into_iter().enumerate() {
-        match job.await?? {
-            Some(value) => body.extend_from_slice(value.data()),
-            None => missing = missing.or(Some(i)),
+    for (r, key) in keys.iter().enumerate() {
+        let parts = (count - r * MEDIA_CHUNKS).min(MEDIA_CHUNKS);
+        let key = RecordKey::from_str(key)?;
+        let _ = retry("open picture", || async {
+            rc.open_dht_record(key.clone(), None, None).await
+        })
+        .await?;
+        let mut jobs = Vec::new();
+        for subkey in 0..parts as ValueSubkey {
+            let (rc, key) = (rc.clone(), key.clone());
+            jobs.push(tokio::spawn(async move {
+                retry("read picture", || async {
+                    rc.get_dht_value(key.clone(), subkey, true).await
+                })
+                .await
+            }));
+        }
+        let mut missing = None;
+        for (i, job) in jobs.into_iter().enumerate() {
+            match job.await?? {
+                Some(value) => body.extend_from_slice(value.data()),
+                None => missing = missing.or(Some(i)),
+            }
+        }
+        let _ = rc.close_dht_record(key).await;
+        if let Some(i) = missing {
+            return Err(format!(
+                "part {} of {count} is not on the network",
+                r * MEDIA_CHUNKS + i + 1
+            )
+            .into());
         }
     }
-    let _ = rc.close_dht_record(key).await;
-    match missing {
-        Some(i) => Err(format!("part {} of {count} is not on the network", i + 1).into()),
-        None => Ok(body),
-    }
+    Ok(body)
 }
 
 /// Encrypt a file with a fresh key and leave it with the store server, or
@@ -563,13 +584,13 @@ async fn upload_picture(
         Some(h) => h,
         None => {
             let started = Instant::now();
-            let (key, count) = dht_put(&node.rc, &body).await?;
+            let (keys, count) = dht_put(&node.rc, &body).await?;
             status(format!(
                 "picture stored in the DHT: {} bytes in {count} parts, {:.1}s",
                 body.len(),
                 started.elapsed().as_secs_f32()
             ));
-            (format!("{IN_DHT}{key}"), count)
+            (format!("{IN_DHT}{}", keys.join(",")), count)
         }
     };
     Ok(Media { t: "img".into(), u, k, n, s: plain.len() as u64, c })
@@ -613,7 +634,7 @@ async fn fetch_picture(node: &Node, m: &Media) -> AnyResult<PathBuf> {
     // Named by us, never by the sender
     let name: String = m
         .u
-        .rsplit(['/', ':'])
+        .rsplit(['/', ':', ','])
         .find(|part| part.len() >= 16)
         .unwrap_or("picture")
         .chars()
