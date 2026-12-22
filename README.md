@@ -92,6 +92,8 @@ cargo build
 ./target/debug/kast -p alice chat team         # groups are opened by name, like contacts
 ./target/debug/kast -p alice send bob --picture cat.jpg --store http://localhost:8787
 ./target/debug/kast -p alice send bob --picture cat.jpg   # no server: over Veilid, slower
+./target/debug/kast -p alice send bob --file report.pdf   # any file up to 8 MiB, under its own name
+./target/debug/kast -p alice unsend bob 12                # ask bob's client to remove your message #12
 ```
 
 Received pictures are saved under `.kast/<profile>/media/`. `--store` can also
@@ -221,7 +223,30 @@ contacts always see "Away" and cannot deliver directly: messages then arrive
 through the DHT a few seconds later, and senders get one tick, not two. Read
 confirmations are also held back until the next message is sent.
 
-A conversation's menu → **Extra encryption** adds a second layer for that
+In a conversation, the **info** button, or a tap on the name or picture, opens
+the **contact details**: the name with a pencil to change it, the status, the
+safety code, when the contact was added, how the conversation is encrypted, the
+public keys of both sides and the record's address (tap to copy), and the
+archive and delete actions. A group has the same page with its members, from
+which the creator adds members or sends an invitation again.
+
+Tapping a message opens a menu: **Copy**, **Message details** (exact time,
+number, status, how it travelled and which encryption protected it), **Delete
+for me**, and for your own messages **Delete for everyone**. The last one
+removes the message here and sends a signed request that the other side's app
+removes it too; it cannot undo what was already read, and a client that does
+not know the request ignores it.
+
+Public keys for extra encryption and invitations to groups appear as centred
+notices, not as messages. Pictures keep their own proportions, within a maximum
+width and height.
+
+The paperclip beside the message field sends a **picture** or a **file**. A
+file of up to 8 MB travels like a picture, encrypted under a key of its own, and
+is shown with its name and size; tapping a received file saves it to
+Downloads/Kast.
+
+Contact details → **Extra encryption** adds a second layer for that
 contact: a shared secret, post-quantum keys (ML-KEM-768) or OpenPGP keys. The
 page shows your public key and its fingerprint, sends or copies it, and takes
 the contact's key from a message they sent or from the clipboard. Messages

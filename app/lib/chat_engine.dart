@@ -26,6 +26,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -118,7 +119,39 @@ class ChatMessage {
   /// What stands for the message in a list or a notification
   String get summary => broken
       ? 'Message that could not be read'
-      : keyLabel ?? (text.isNotEmpty || media == null ? text : 'Picture');
+      : keyLabel ??
+            (text.isNotEmpty || media == null
+                ? text
+                : isFile
+                ? 'File: $fileName'
+                : 'Picture');
+
+  /// A picture's width divided by its height, once known: from the sender,
+  /// or measured on this phone
+  double? get aspect {
+    final w = (media?['w'] as num?)?.toDouble() ?? 0;
+    final h = (media?['h'] as num?)?.toDouble() ?? 0;
+    return w > 0 && h > 0 ? w / h : null;
+  }
+
+  /// Set while the picture is being measured, so that it happens once
+  bool measuring = false;
+
+  /// Whether the attachment is a file to save, not a picture to show
+  bool get isFile => media?['t'] == 'file';
+
+  /// The attachment's name as the sender gave it, without any path
+  String get fileName {
+    final name = ((media?['f'] as String?) ?? '')
+        .split(RegExp(r'[/\\]'))
+        .last
+        .replaceAll(RegExp(r'[\x00-\x1f]'), '')
+        .trim();
+    return name.isEmpty || name == '.' || name == '..' ? 'file' : name;
+  }
+
+  /// The attachment's size in bytes, as the sender stated it
+  int get mediaSize => (media?['s'] as int?) ?? 0;
 
   /// What to show in place of the text when the message is a public key for
   /// the extra layer
@@ -309,6 +342,7 @@ class Conversation {
     c.seenExtra.addAll(((j['seen_extra'] as List?) ?? []).cast<int>());
     c.unread = (j['unread'] as int?) ?? 0;
     c.archived = (j['archived'] as bool?) ?? false;
+    c.created = j['created'] as int?;
     final x = j['extra'] as Map<String, dynamic>?;
     if (x != null) {
       c.extraKind = x['kind'] as String?;
@@ -397,6 +431,9 @@ class Conversation {
   /// Kept out of the main list until a new message arrives
   bool archived = false;
 
+  /// When the conversation was added on this device; unknown for old ones
+  int? created;
+
   /// The second layer of encryption agreed with the contact: 'psk' (a shared
   /// secret), 'mlkem' (ML-KEM-768 keys), 'pgp' (OpenPGP keys) or none
   String? extraKind;
@@ -460,6 +497,7 @@ class Conversation {
         '${e.key}': {'key': e.value.key, 'owner': e.value.owner},
     },
     'acked_floor': ackedFloor,
+    if (created != null) 'created': created,
     if (extraKind != null || kemSeed != null)
       'extra': {
         'kind': extraKind,
@@ -1990,6 +2028,7 @@ class ChatEngine extends ChangeNotifier {
       invite: invite,
       slots: _sideSubkeys,
     )..open = true;
+    c.created = _nowMs();
     conversations.add(c);
     await _saveProfile();
     notifyListeners();
@@ -2048,6 +2087,7 @@ class ChatEngine extends ChangeNotifier {
     c.peerIdentity =
         (jsonDecode(utf8.decode(header.data)) as Map<String, dynamic>)['id']
             as String;
+    c.created = _nowMs();
     conversations.add(c);
     await _saveProfile();
     notifyListeners();
@@ -2135,6 +2175,12 @@ class ChatEngine extends ChangeNotifier {
     }
     c.markSeen(seq);
     _scheduleAck(c);
+    if (msg['d'] case final int del) {
+      _forgetTheirs(c, del, null);
+      await _saveProfile();
+      notifyListeners();
+      return;
+    }
     final ts = msg['ts'] as int;
     final lag = _nowMs() - ts;
     final ctl = msg['g'] as Map<String, dynamic>?;
@@ -2263,6 +2309,7 @@ class ChatEngine extends ChangeNotifier {
           slots: slots,
           group: group,
         )..open = true;
+        g.created = _nowMs();
         conversations.add(g);
         await _saveProfile();
         notifyListeners();
@@ -2331,6 +2378,7 @@ class ChatEngine extends ChangeNotifier {
       slots: _groupSlots,
       group: GroupState(title: name, admin: desc.key.toString()),
     )..open = true;
+    g.created = _nowMs();
     conversations.add(g);
     await _saveProfile();
     notifyListeners();
@@ -2380,6 +2428,12 @@ class ChatEngine extends ChangeNotifier {
       return;
     }
     m.markSeen(seq);
+    if (msg['d'] case final int del) {
+      _forgetTheirs(c, del, m.name);
+      await _saveProfile();
+      notifyListeners();
+      return;
+    }
     final ts = msg['ts'] as int;
     final lag = _nowMs() - ts;
     final text = msg['text'] as String;
@@ -2832,6 +2886,103 @@ class ChatEngine extends ChangeNotifier {
 
   /// Fetch a received picture straight away only from a server we chose: a
   /// server named by the sender would learn this phone's network address.
+  /// Copy a received file to the phone's Downloads, under Kast.
+  Future<bool> saveFile(ChatMessage m) async {
+    final path = m.file;
+    if (path == null) return false;
+    try {
+      return (await _native.invokeMethod<bool>('saveFile', {
+            'path': path,
+            'name': m.fileName,
+          })) ??
+          false;
+    } on Object catch (e) {
+      _log('file not saved: $e');
+      return false;
+    }
+  }
+
+  /// Let the user choose a file. Returns a copy of it and its name, null if
+  /// nothing was chosen, or throws when it is too large.
+  Future<(String path, String name)?> pickFile() async {
+    final picked = await _native.invokeMapMethod<String, dynamic>('pickFile', {
+      'max': maxMediaBytes,
+    });
+    if (picked == null) return null;
+    if (picked['error'] != null) {
+      throw FormatException(picked['error'] as String);
+    }
+    return (picked['path'] as String, picked['name'] as String);
+  }
+
+  // -------------------------------------------------------- deleting messages
+  /// Remove a message from this phone. With [forBoth], also ask the other
+  /// side to remove it: possible for our own messages only, and it is a
+  /// request, which their app honours but nothing can force.
+  Future<void> deleteMessage(
+    Conversation c,
+    ChatMessage m, {
+    bool forBoth = false,
+  }) async {
+    _forget(c, m);
+    await _saveProfile();
+    notifyListeners();
+    if (forBoth && m.mine) {
+      await _post(c, '', del: m.seq);
+    }
+  }
+
+  void _forget(Conversation c, ChatMessage m) {
+    c.messages.remove(m);
+    final f = m.file;
+    if (f != null) {
+      unawaited(File(f).delete().then((_) {}, onError: (Object _) {}));
+    }
+  }
+
+  /// The other side asked for one of its messages to be removed.
+  void _forgetTheirs(Conversation c, int seq, String? from) {
+    final m = c.messages
+        .where((m) => !m.mine && m.seq == seq && m.from == from)
+        .firstOrNull;
+    if (m != null) {
+      _forget(c, m);
+      _log('${c.name}: ${from ?? c.name} deleted message #$seq');
+    }
+  }
+
+  /// The width and height of an encoded picture, or null if it is not one
+  static Future<(int, int)?> _dimensions(Uint8List bytes) async {
+    try {
+      final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+      final descriptor = await ui.ImageDescriptor.encoded(buffer);
+      final size = (descriptor.width, descriptor.height);
+      descriptor.dispose();
+      buffer.dispose();
+      return size;
+    } on Object {
+      return null;
+    }
+  }
+
+  /// Measure a picture whose proportions are not known yet: one from before
+  /// they were recorded, or from a sender that did not state them.
+  Future<void> measure(ChatMessage m) async {
+    final path = m.file;
+    final media = m.media;
+    if (path == null || media == null || m.isFile || m.measuring) return;
+    m.measuring = true;
+    try {
+      final size = await _dimensions(await File(path).readAsBytes());
+      if (size != null) {
+        media['w'] = size.$1;
+        media['h'] = size.$2;
+        await _saveProfile();
+        notifyListeners();
+      }
+    } on Object catch (_) {}
+  }
+
   void _autoFetch(ChatMessage m) {
     // One kept in the DHT shows our address to nobody in particular
     if (m.media != null &&
@@ -2907,7 +3058,9 @@ class ChatEngine extends ChangeNotifier {
     Conversation c,
     String path, {
     void Function(String)? progress,
+    String? fileName,
   }) async {
+    final what = fileName == null ? 'picture' : 'file';
     if (!c.open || !c.peerJoined || offline || meteredHold) {
       return 'Not connected';
     }
@@ -2918,11 +3071,12 @@ class ChatEngine extends ChangeNotifier {
     try {
       plain = await File(path).readAsBytes();
     } on Object {
-      return 'Could not read the picture';
+      return 'Could not read the $what';
     }
     if (plain.length > maxMediaBytes) {
-      return 'That picture is too large';
+      return 'That $what is too large: 8 MB at most';
     }
+    final size = fileName == null ? await _dimensions(plain) : null;
     final key = await _cs.randomSharedSecret();
     final nonce = await _cs.randomNonce();
     final body = await _cs.encryptAead(plain, nonce, key, null);
@@ -2959,7 +3113,7 @@ class ChatEngine extends ChangeNotifier {
     } else {
       // No server, or none that answers: through Veilid itself
       if (!await connected()) {
-        return 'Not connected: the picture was not sent';
+        return 'Not connected: the $what was not sent';
       }
       progress?.call('Sending over Veilid, which is slow…');
       try {
@@ -2968,7 +3122,7 @@ class ChatEngine extends ChangeNotifier {
         url = '$inDht${records.join(',')}';
       } on Object catch (e) {
         _log('picture not stored in the DHT: $e');
-        return 'The picture could not be sent';
+        return 'The $what could not be sent';
       }
       _log(
         'picture stored in the DHT: ${body.length} bytes in $count parts, '
@@ -2982,17 +3136,20 @@ class ChatEngine extends ChangeNotifier {
     await file.writeAsBytes(plain, flush: true);
     if (!await connected()) {
       unawaited(file.delete().then((_) {}, onError: (Object _) {}));
-      return 'Not connected: the picture was not sent';
+      return 'Not connected: the $what was not sent';
     }
     await _post(
       c,
       '',
       media: {
-        't': 'img',
+        't': fileName == null ? 'img' : 'file',
+        'f': ?fileName,
         'u': url,
         'k': base64.encode(key.value.toBytes()),
         'n': base64.encode(nonce.toBytes()),
         's': plain.length,
+        if (size != null) 'w': size.$1,
+        if (size != null) 'h': size.$2,
         if (count > 0) 'c': count,
       },
       file: file.path,
@@ -3031,6 +3188,7 @@ class ChatEngine extends ChangeNotifier {
     Map<String, dynamic>? media,
     String? file,
     bool outsideExtra = false,
+    int? del,
   }) async {
     if (!c.open || !c.peerJoined || offline || meteredHold) {
       return;
@@ -3038,7 +3196,7 @@ class ChatEngine extends ChangeNotifier {
     final seq = c.nextSeq++;
     final ts = _nowMs();
     ChatMessage? entry;
-    if (ctl == null || shown != null) {
+    if (del == null && (ctl == null || shown != null)) {
       entry = ChatMessage(
         mine: true,
         seq: seq,
@@ -3058,10 +3216,15 @@ class ChatEngine extends ChangeNotifier {
       'text': text,
       'g': ?ctl,
       'm': ?media,
+      'd': ?del,
     };
     // Group invitations stay outside the extra layer: they carry no text,
     // and the other side must be able to act on them
-    if (ctl == null && c.extraKind != null && !c.isGroup && !outsideExtra) {
+    if (ctl == null &&
+        del == null &&
+        c.extraKind != null &&
+        !c.isGroup &&
+        !outsideExtra) {
       // If the layer fails, an empty message takes this one's place in the
       // sequence: it must never go out without the layer
       final empty = <String, dynamic>{'seq': seq, 'ts': ts, 'text': ''};

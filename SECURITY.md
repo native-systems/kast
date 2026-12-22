@@ -161,6 +161,28 @@ stored either:
 The app re-encodes pictures before sending, which removes most metadata.
 Whether location data is always removed has not been verified.
 
+Files are sent the same way, unchanged, with their name inside the message.
+The receiving side never uses that name as a path: the app keeps the file
+under a name of its own and applies the sender's name, stripped of
+directories, only when the user saves it to Downloads; the Linux client
+reduces it to a plain file name inside its media directory. A file is not
+opened or scanned by Kast. Treat a received file as you would an email
+attachment.
+
+## Deleting messages
+
+"Delete for me" removes a message and its attachment from the device. It does
+not overwrite the storage, and it does not remove the message from the
+network if the contact has not fetched it yet.
+
+"Delete for everyone" also sends a request naming the message's number. In a
+one-to-one conversation the request is signed and encrypted like any message,
+and a sender can only name messages of their own. It is a request: the other
+side's app removes its copy, but nothing can force that, and the text may
+already have been read, copied or shown in a notification. An encrypted
+attachment already stored in the DHT or on a store server stays there until it
+expires, unreadable without the key that was in the deleted message.
+
 ## Extra encryption
 
 A conversation can carry a second layer, chosen per contact and turned on by

@@ -47,6 +47,12 @@ class MainActivity : FlutterActivity() {
         const val ASK_ID = 999
         private var current = WeakReference<MainActivity>(null)
 
+        private const val PICK_FILE = 4711
+
+        // The Dart call waiting for the user to choose a file
+        private var pendingPick: MethodChannel.Result? = null
+        private var pickMax = 0L
+
         // Whether screenshots and the preview in recent apps are blocked;
         // remembered here because the activity can be created again
         private var secure = false
@@ -141,6 +147,61 @@ class MainActivity : FlutterActivity() {
                             result.success(null)
                         }
                         // Copy a picture into the phone's gallery, under Pictures/Kast
+                        // Let the user choose any file; a copy of it is handed
+                        // to the Dart side
+                        "pickFile" -> {
+                            val activity = current.get()
+                            if (activity == null || pendingPick != null) {
+                                result.success(null)
+                            } else {
+                                pendingPick = result
+                                pickMax = (call.argument<Number>("max") ?: 0).toLong()
+                                try {
+                                    activity.startActivityForResult(
+                                        Intent(Intent.ACTION_OPEN_DOCUMENT)
+                                            .addCategory(Intent.CATEGORY_OPENABLE)
+                                            .setType("*/*"),
+                                        PICK_FILE,
+                                    )
+                                } catch (e: Exception) {
+                                    pendingPick = null
+                                    result.success(null)
+                                }
+                            }
+                        }
+                        // Copy a received file into Downloads/Kast
+                        "saveFile" -> {
+                            val path = call.argument<String>("path")
+                            val name = call.argument<String>("name") ?: "file"
+                            if (path == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                                result.success(false)
+                            } else {
+                                val resolver = app.contentResolver
+                                Thread {
+                                    val ok = try {
+                                        val ext = name.substringAfterLast('.', "").lowercase()
+                                        val mime = android.webkit.MimeTypeMap.getSingleton()
+                                            .getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+                                        val values = android.content.ContentValues()
+                                        values.put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                                        values.put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                                        values.put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/Kast")
+                                        values.put(MediaStore.MediaColumns.IS_PENDING, 1)
+                                        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)!!
+                                        resolver.openOutputStream(uri)!!.use { out ->
+                                            java.io.File(path).inputStream().use { it.copyTo(out) }
+                                        }
+                                        values.clear()
+                                        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                                        resolver.update(uri, values, null, null)
+                                        true
+                                    } catch (e: Exception) {
+                                        false
+                                    }
+                                    Handler(Looper.getMainLooper()).post { result.success(ok) }
+                                }.start()
+                            }
+                        }
                         "saveImage" -> {
                             val path = call.argument<String>("path")
                             if (path == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -294,6 +355,60 @@ class MainActivity : FlutterActivity() {
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != PICK_FILE) {
+            super.onActivityResult(requestCode, resultCode, data)
+            return
+        }
+        val result = pendingPick ?: return
+        pendingPick = null
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) {
+            result.success(null)
+            return
+        }
+        val max = pickMax
+        val resolver = applicationContext.contentResolver
+        val dir = java.io.File(cacheDir, "picked")
+        Thread {
+            val answer: Map<String, Any>? = try {
+                var name = "file"
+                resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { c -> if (c.moveToFirst()) c.getString(0)?.let { name = it } }
+                dir.deleteRecursively()
+                dir.mkdirs()
+                val copy = java.io.File(dir, "upload")
+                var total = 0L
+                var tooLarge = false
+                resolver.openInputStream(uri)!!.use { input ->
+                    copy.outputStream().use { out ->
+                        val buffer = ByteArray(65536)
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            total += n
+                            if (max > 0 && total > max) {
+                                tooLarge = true
+                                break
+                            }
+                            out.write(buffer, 0, n)
+                        }
+                    }
+                }
+                if (tooLarge) {
+                    copy.delete()
+                    mapOf("error" to "That file is too large: 8 MB at most")
+                } else {
+                    mapOf("path" to copy.path, "name" to name)
+                }
+            } catch (e: Exception) {
+                mapOf("error" to "That file could not be read")
+            }
+            Handler(Looper.getMainLooper()).post { result.success(answer) }
+        }.start()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

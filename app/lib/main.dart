@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import 'package:veilid/veilid.dart' show KeyPair;
 
 import 'chat_engine.dart';
 import 'extra_pages.dart';
@@ -1385,27 +1386,6 @@ class _GroupSheetState extends State<_GroupSheet> {
   );
 }
 
-/// An icon and a label, for popup menu entries
-class _MenuRow extends StatelessWidget {
-  const _MenuRow(this.icon, this.label);
-
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) => Row(
-    children: [
-      Icon(
-        icon,
-        size: 22,
-        color: Theme.of(context).colorScheme.onSurfaceVariant,
-      ),
-      const SizedBox(width: 14),
-      Text(label),
-    ],
-  );
-}
-
 class _EmptyState extends StatelessWidget {
   const _EmptyState();
 
@@ -2324,13 +2304,87 @@ class _ChatPageState extends State<ChatPage> {
       ),
     );
     if (send != true || !mounted) return;
+    await _sendAttachment(path);
+  }
+
+  /// Offer the two kinds of attachment
+  Future<void> _attach() async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.image_outlined),
+              title: const Text('Picture'),
+              subtitle: const Text('Scaled down, shown in the conversation'),
+              onTap: () => Navigator.of(context).pop('picture'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.insert_drive_file_outlined),
+              title: const Text('File'),
+              subtitle: const Text('Any file up to 8 MB, sent as it is'),
+              onTap: () => Navigator.of(context).pop('file'),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (choice == 'picture') await _pickPicture();
+    if (choice == 'file') await _pickFile();
+  }
+
+  Future<void> _pickFile() async {
+    final (String, String)? picked;
+    try {
+      picked = await engine.pickFile();
+    } on FormatException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.message)));
+      }
+      return;
+    } on PlatformException {
+      return;
+    }
+    if (picked == null || !mounted) return;
+    final (path, name) = picked;
+    final size = File(path).lengthSync();
+    final send = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        icon: const Icon(Icons.insert_drive_file_outlined),
+        title: Text('Send to ${conv.name}?'),
+        content: Text('$name\n${_size(size)}', textAlign: TextAlign.center),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Send'),
+          ),
+        ],
+      ),
+    );
+    if (send != true || !mounted) return;
+    await _sendAttachment(path, fileName: name);
+  }
+
+  Future<void> _sendAttachment(String path, {String? fileName}) async {
     setState(() {
       _sendingPicture = true;
-      _pictureNote = 'Sending picture…';
+      _pictureNote = fileName == null ? 'Sending picture…' : 'Sending file…';
     });
     final error = await engine.sendPicture(
       conv,
       path,
+      fileName: fileName,
       progress: (note) {
         if (mounted) setState(() => _pictureNote = note);
       },
@@ -2343,6 +2397,16 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  /// The page about the contact or the group; it can delete the conversation
+  Future<void> _details() async {
+    final deleted = await Navigator.of(context).push(
+      MaterialPageRoute<bool>(
+        builder: (_) => DetailsPage(engine: engine, conv: conv),
+      ),
+    );
+    if ((deleted ?? false) && mounted) Navigator.of(context).pop();
+  }
+
   void _showInvite() {
     unawaited(
       Navigator.of(context).push(
@@ -2353,202 +2417,7 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
-  void _verify() {
-    final text = Theme.of(context).textTheme;
-    unawaited(
-      showDialog<void>(
-        context: context,
-        builder: (context) => AlertDialog(
-          icon: const Icon(Icons.verified_user_outlined),
-          title: const Text('Safety code'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                conv.safetyCode ?? '',
-                textAlign: TextAlign.center,
-                style: text.headlineSmall?.copyWith(
-                  fontFamily: 'monospace',
-                  letterSpacing: 1.5,
-                ),
-              ),
-              const SizedBox(height: 16),
-              Text(
-                'Compare this with the code ${conv.name} sees, in person or '
-                'on a call. If they match, nobody is sitting between you.',
-                textAlign: TextAlign.center,
-              ),
-            ],
-          ),
-          actions: [
-            FilledButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Done'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Future<void> _menu(String choice) async {
-    switch (choice) {
-      case 'verify':
-        _verify();
-      case 'invite':
-        _showInvite();
-      case 'members':
-        await _members();
-      case 'extra':
-        await Navigator.of(context).push(
-          MaterialPageRoute<void>(
-            builder: (_) => ExtraPage(engine: engine, conv: conv),
-          ),
-        );
-      case 'rename':
-        await _rename(context, engine, conv);
-      case 'delete':
-        final navigator = Navigator.of(context);
-        if (await _delete(context, engine, conv)) {
-          navigator.pop();
-        }
-    }
-  }
-
-  /// Who is in the group; its creator can invite more contacts from here.
-  Future<void> _members() async {
-    final group = conv.group!;
-    final isAdmin = group.admin == conv.record;
-    // true to add members, a conversation id to invite that contact again
-    final add = await showDialog<Object>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Members'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.person_outline),
-                title: const Text('You'),
-                subtitle: isAdmin ? const Text('Created the group') : null,
-              ),
-              for (final m in group.members.values)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.person_outline),
-                  title: Text(m.name),
-                  subtitle: m.head == group.admin
-                      ? const Text('Created the group')
-                      : null,
-                ),
-              for (final e in group.invited.entries)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.schedule),
-                  title: Text(e.value),
-                  subtitle: const Text('Invited, not joined yet'),
-                  trailing: TextButton(
-                    onPressed: () => Navigator.of(context).pop(e.key),
-                    child: const Text('Send again'),
-                  ),
-                ),
-            ],
-          ),
-        ),
-        actions: [
-          if (isAdmin)
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(true),
-              child: const Text('Add members'),
-            ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Done'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted) return;
-    if (add is String) {
-      final contact = engine.conversations
-          .where((c) => c.id == add)
-          .firstOrNull;
-      try {
-        if (contact == null) {
-          throw const FormatException('That contact was deleted');
-        }
-        await engine.inviteToGroup(conv, contact);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Invitation sent again to ${contact.name}')),
-          );
-        }
-      } on Object catch (e) {
-        if (mounted) _showError(context, e);
-      }
-      return;
-    }
-    if (add != true) return;
-    final names = group.members.values.map((m) => m.name).toSet();
-    final contacts = engine.conversations
-        .where(
-          (c) =>
-              !c.isGroup &&
-              c.peerJoined &&
-              !group.invited.containsKey(c.id) &&
-              !names.contains(c.name),
-        )
-        .toList();
-    if (contacts.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('All your contacts are already in this group'),
-        ),
-      );
-      return;
-    }
-    final result = await _showFormSheet<(String, List<Conversation>)>(
-      context,
-      _GroupSheet(
-        contacts: contacts,
-        title: 'Add members',
-        hint: 'They join the next time they are connected.',
-        action: 'Invite',
-        askName: false,
-      ),
-    );
-    if (result == null || !mounted) return;
-    try {
-      for (final c in result.$2) {
-        await engine.inviteToGroup(conv, c);
-      }
-    } on Object catch (e) {
-      if (mounted) _showError(context, e);
-    }
-  }
-
-  /// One line about the contact, and whether they can be reached right now.
-  (String, bool) _presence() {
-    final group = conv.group;
-    if (group != null) {
-      final waiting = group.invited.length;
-      final count = group.members.length + 1;
-      return (
-        '$count ${count == 1 ? 'member' : 'members'}'
-            '${waiting > 0 ? ' · $waiting invited' : ''}',
-        false,
-      );
-    }
-    if (conv.identityChanged) {
-      return ('Identity changed · new messages are blocked', false);
-    }
-    if (!conv.peerJoined) return ('Invite not accepted yet', false);
-    if (engine.link != Link.online) return ('Waiting for network', false);
-    if (conv.peerRoute != null) return ('Online', true);
-    return ('Away · messages will wait for them', false);
-  }
+  (String, bool) _presence() => _presenceOf(engine, conv);
 
   Widget _waitingCard(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -2627,6 +2496,8 @@ class _ChatPageState extends State<ChatPage> {
       // Messages from one sender within the same minute form a run: they
       // sit closer together, and only the last one shows the time
       bool together(ChatMessage a, ChatMessage b) =>
+          _noticeOf(conv, a) == null &&
+          _noticeOf(conv, b) == null &&
           a.mine == b.mine &&
           a.from == b.from &&
           a.ts ~/ 60000 == b.ts ~/ 60000;
@@ -2638,9 +2509,24 @@ class _ChatPageState extends State<ChatPage> {
           lastDay = day;
           items.add(_DayChip(_dayLabel(context, day)));
         }
+        // Keys and invitations are events, not things someone said
+        final notice = _noticeOf(conv, m);
+        if (notice != null) {
+          items.add(
+            _Notice(
+              icon: m.keyLabel != null
+                  ? Icons.key_outlined
+                  : Icons.group_add_outlined,
+              label: '$notice · ${_time(context, m.ts)}',
+              onTap: () => _messageMenu(context, engine, conv, m),
+            ),
+          );
+          continue;
+        }
         items.add(
           _Bubble(
             engine: engine,
+            conv: conv,
             message: m,
             showDetails: engine.showDetails,
             first: i == 0 || !together(all[i - 1], m),
@@ -2652,34 +2538,38 @@ class _ChatPageState extends State<ChatPage> {
       return Scaffold(
         appBar: AppBar(
           titleSpacing: 0,
-          title: Row(
-            children: [
-              _Avatar(conv, radius: 20),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      conv.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: text.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
+          title: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: _details,
+            child: Row(
+              children: [
+                _Avatar(conv, radius: 20),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        conv.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: text.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                    ),
-                    Text(
-                      presence,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: text.bodySmall?.copyWith(
-                        color: online ? _green : scheme.onSurfaceVariant,
+                      Text(
+                        presence,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: text.bodySmall?.copyWith(
+                          color: online ? _green : scheme.onSurfaceVariant,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
           actions: [
             if (conv.extraKind != null)
@@ -2689,46 +2579,16 @@ class _ChatPageState extends State<ChatPage> {
                   Icons.enhanced_encryption,
                   color: engine.extraReady(conv) ? _green : scheme.error,
                 ),
-                onPressed: () => _menu('extra'),
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => ExtraPage(engine: engine, conv: conv),
+                  ),
+                ),
               ),
-            PopupMenuButton<String>(
-              onSelected: _menu,
-              itemBuilder: (context) => [
-                if (conv.isGroup)
-                  const PopupMenuItem(
-                    value: 'members',
-                    child: _MenuRow(Icons.group_outlined, 'Members'),
-                  ),
-                if (conv.safetyCode != null)
-                  const PopupMenuItem(
-                    value: 'verify',
-                    child: _MenuRow(
-                      Icons.verified_user_outlined,
-                      'Verify safety code',
-                    ),
-                  ),
-                if (conv.invite != null && !conv.peerJoined)
-                  const PopupMenuItem(
-                    value: 'invite',
-                    child: _MenuRow(Icons.qr_code_2, 'Show invite'),
-                  ),
-                if (!conv.isGroup && conv.peerJoined)
-                  const PopupMenuItem(
-                    value: 'extra',
-                    child: _MenuRow(
-                      Icons.enhanced_encryption_outlined,
-                      'Extra encryption',
-                    ),
-                  ),
-                const PopupMenuItem(
-                  value: 'rename',
-                  child: _MenuRow(Icons.edit_outlined, 'Rename'),
-                ),
-                const PopupMenuItem(
-                  value: 'delete',
-                  child: _MenuRow(Icons.delete_outline, 'Delete'),
-                ),
-              ],
+            IconButton(
+              tooltip: conv.isGroup ? 'Group details' : 'Contact details',
+              icon: const Icon(Icons.info_outline),
+              onPressed: _details,
             ),
           ],
         ),
@@ -2767,15 +2627,15 @@ class _ChatPageState extends State<ChatPage> {
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     IconButton(
-                      tooltip: 'Send a picture',
-                      icon: const Icon(Icons.image_outlined),
+                      tooltip: 'Attach a picture or a file',
+                      icon: const Icon(Icons.attach_file),
                       // Stays enabled while reconnecting after the picker
                       onPressed:
                           conv.open &&
                               conv.peerJoined &&
                               extraReady &&
                               !_sendingPicture
-                          ? _pickPicture
+                          ? _attach
                           : null,
                     ),
                     Expanded(
@@ -2851,9 +2711,78 @@ class _DayChip extends StatelessWidget {
   }
 }
 
+/// What to say about a message that is an event and not something said: a
+/// public key for the extra encryption, or an invitation to a group
+String? _noticeOf(Conversation conv, ChatMessage m) {
+  if (m.broken) return null;
+  final key = m.keyLabel;
+  if (key != null) {
+    final kind = key.startsWith('OpenPGP')
+        ? 'OpenPGP public key'
+        : 'post-quantum public key';
+    return m.mine
+        ? 'You sent your $kind'
+        : '${m.from ?? conv.name} sent you '
+              '${kind.startsWith('O') ? 'an' : 'a'} $kind';
+  }
+  const invited = 'Invited to the group ';
+  const added = 'Added you to the group ';
+  if (m.mine && m.text.startsWith(invited)) {
+    return 'You invited ${conv.name} to the group '
+        '${m.text.substring(invited.length)}';
+  }
+  if (!m.mine && m.text.startsWith(added)) {
+    return '${conv.name} added you to the group '
+        '${m.text.substring(added.length)}';
+  }
+  return null;
+}
+
+/// An event in the conversation, centred between the messages
+class _Notice extends StatelessWidget {
+  const _Notice({required this.icon, required this.label, this.onTap});
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 24),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 15, color: scheme.onSurfaceVariant),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    label,
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.labelMedium
+                        ?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _Bubble extends StatelessWidget {
   const _Bubble({
     required this.engine,
+    required this.conv,
     required this.message,
     required this.showDetails,
     required this.first,
@@ -2861,6 +2790,7 @@ class _Bubble extends StatelessWidget {
   });
 
   final ChatEngine engine;
+  final Conversation conv;
   final ChatMessage message;
   final bool showDetails;
 
@@ -2947,20 +2877,25 @@ class _Bubble extends StatelessWidget {
             ),
           ),
         if (picture)
-          _Picture(
-            engine: engine,
-            message: message,
-            shape: _shape(top: first, bottom: last && !words),
+          GestureDetector(
+            onLongPress: () => _messageMenu(context, engine, conv, message),
+            child: message.isFile
+                ? _FileTile(
+                    engine: engine,
+                    message: message,
+                    shape: _shape(top: first, bottom: last && !words),
+                  )
+                : _Picture(
+                    engine: engine,
+                    message: message,
+                    shape: _shape(top: first, bottom: last && !words),
+                  ),
           ),
         if (picture && words) const SizedBox(height: 2),
         if (words || !picture)
           GestureDetector(
-            onLongPress: () {
-              unawaited(Clipboard.setData(ClipboardData(text: message.text)));
-              ScaffoldMessenger.of(
-                context,
-              ).showSnackBar(const SnackBar(content: Text('Message copied')));
-            },
+            onTap: () => _messageMenu(context, engine, conv, message),
+            onLongPress: () => _messageMenu(context, engine, conv, message),
             child: Container(
               constraints: BoxConstraints(
                 maxWidth: MediaQuery.sizeOf(context).width * 0.78,
@@ -3087,11 +3022,21 @@ class _Picture extends StatelessWidget {
   final ChatMessage message;
   final BorderRadius shape;
 
-  static const _side = 240.0;
+  /// The frame of a picture: its own proportions, within limits. One that
+  /// is very wide or very tall is cropped to the nearest allowed shape.
+  static const _maxWidth = 260.0;
+  static const _maxHeight = 340.0;
+
+  Size get _frame {
+    final aspect = (message.aspect ?? 1).clamp(0.5, 2.2);
+    return aspect >= _maxWidth / _maxHeight
+        ? Size(_maxWidth, _maxWidth / aspect)
+        : Size(_maxHeight * aspect, _maxHeight);
+  }
 
   Widget _note(BuildContext context, Widget mark, String label) => SizedBox(
-    width: _side,
-    height: 120,
+    width: _frame.width.clamp(200.0, _maxWidth),
+    height: _frame.height.clamp(120.0, _maxHeight),
     child: Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
@@ -3113,8 +3058,12 @@ class _Picture extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final path = message.file;
+    final frame = _frame;
     final Widget child;
     if (path != null) {
+      if (message.aspect == null) {
+        unawaited(engine.measure(message));
+      }
       child = GestureDetector(
         onTap: () => Navigator.of(context).push(
           MaterialPageRoute<void>(
@@ -3123,8 +3072,8 @@ class _Picture extends StatelessWidget {
         ),
         child: Image.file(
           File(path),
-          width: _side,
-          height: _side,
+          width: frame.width,
+          height: frame.height,
           fit: BoxFit.cover,
           // Decoded at the size shown, not at the picture's own
           cacheWidth: 720,
@@ -3338,6 +3287,726 @@ class _StoresPageState extends State<StoresPage> {
               ),
             ),
           ],
+        ),
+      );
+    },
+  );
+}
+
+(String, bool) _presenceOf(ChatEngine engine, Conversation conv) {
+  final group = conv.group;
+  if (group != null) {
+    final waiting = group.invited.length;
+    final count = group.members.length + 1;
+    return (
+      '$count ${count == 1 ? 'member' : 'members'}'
+          '${waiting > 0 ? ' · $waiting invited' : ''}',
+      false,
+    );
+  }
+  if (conv.identityChanged) {
+    return ('Identity changed · new messages are blocked', false);
+  }
+  if (!conv.peerJoined) return ('Invite not accepted yet', false);
+  if (engine.link != Link.online) return ('Waiting for network', false);
+  if (conv.peerRoute != null) return ('Online', true);
+  return ('Away · messages will wait for them', false);
+}
+
+String _size(int bytes) => bytes < 1000
+    ? '$bytes bytes'
+    : bytes < 1000000
+    ? '${(bytes / 1000).toStringAsFixed(bytes < 10000 ? 1 : 0)} kB'
+    : '${(bytes / 1000000).toStringAsFixed(1)} MB';
+
+/// A date and time to the second
+String _exactWhen(BuildContext context, int ts) {
+  final t = DateTime.fromMillisecondsSinceEpoch(ts);
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${MaterialLocalizations.of(context).formatFullDate(t)}, '
+      '${two(t.hour)}:${two(t.minute)}:${two(t.second)}';
+}
+
+String _extraName(String? kind) => switch (kind) {
+  'psk' => 'Shared secret',
+  'mlkem' => 'Post-quantum keys (ML-KEM-768)',
+  'pgp' => 'OpenPGP keys',
+  _ => 'Off',
+};
+
+/// A file sent or received: its name and size, fetched and saved on tap
+class _FileTile extends StatelessWidget {
+  const _FileTile({
+    required this.engine,
+    required this.message,
+    required this.shape,
+  });
+
+  final ChatEngine engine;
+  final ChatMessage message;
+  final BorderRadius shape;
+
+  Future<void> _tap(BuildContext context) async {
+    if (message.file == null) {
+      await engine.fetchMedia(message);
+      return;
+    }
+    final saved = await engine.saveFile(message);
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            saved ? 'Saved to Downloads/Kast' : 'The file could not be saved',
+          ),
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final mine = message.mine;
+    final fg = mine ? scheme.onPrimary : scheme.onSurface;
+    final state = message.file != null
+        ? (mine ? 'Sent' : 'Tap to save')
+        : message.fetching
+        ? 'Fetching…'
+        : message.fetchFailed
+        ? 'Could not fetch. Tap to try again.'
+        : message.overVeilid
+        ? 'Tap to fetch'
+        : 'Held by ${message.mediaHost}. Tap to fetch.';
+    return ClipRRect(
+      borderRadius: shape,
+      child: Material(
+        color: mine ? scheme.primary : scheme.surfaceContainerHigh,
+        child: InkWell(
+          onTap: message.fetching ? null : () => _tap(context),
+          child: Container(
+            width: 260,
+            padding: const EdgeInsets.fromLTRB(12, 10, 14, 10),
+            child: Row(
+              children: [
+                message.fetching
+                    ? SizedBox(
+                        width: 28,
+                        height: 28,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.5,
+                          color: fg,
+                        ),
+                      )
+                    : Icon(
+                        message.file != null
+                            ? Icons.insert_drive_file_outlined
+                            : Icons.download_outlined,
+                        size: 28,
+                        color: fg,
+                      ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        message.fileName,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: text.bodyLarge?.copyWith(color: fg),
+                      ),
+                      Text(
+                        '${_size(message.mediaSize)} · $state',
+                        style: text.labelSmall?.copyWith(
+                          color: fg.withValues(alpha: 0.8),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// What can be done with one message: copy, details, delete
+Future<void> _messageMenu(
+  BuildContext context,
+  ChatEngine engine,
+  Conversation conv,
+  ChatMessage message,
+) async {
+  final choice = await showModalBottomSheet<String>(
+    context: context,
+    showDragHandle: true,
+    builder: (context) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (message.text.isNotEmpty && !message.broken)
+            ListTile(
+              leading: const Icon(Icons.copy_outlined),
+              title: const Text('Copy'),
+              onTap: () => Navigator.of(context).pop('copy'),
+            ),
+          ListTile(
+            leading: const Icon(Icons.info_outline),
+            title: const Text('Message details'),
+            onTap: () => Navigator.of(context).pop('details'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.delete_outline),
+            title: const Text('Delete for me'),
+            subtitle: const Text('Removes it from this phone only'),
+            onTap: () => Navigator.of(context).pop('local'),
+          ),
+          if (message.mine && message.extra != 'failed')
+            ListTile(
+              leading: const Icon(Icons.delete_sweep_outlined),
+              title: const Text('Delete for everyone'),
+              subtitle: Text(
+                conv.isGroup
+                    ? 'Also asks the members’ apps to remove it'
+                    : 'Also asks ${conv.name}’s app to remove it',
+              ),
+              onTap: () => Navigator.of(context).pop('both'),
+            ),
+          const SizedBox(height: 8),
+        ],
+      ),
+    ),
+  );
+  if (choice == null || !context.mounted) return;
+  switch (choice) {
+    case 'copy':
+      await Clipboard.setData(ClipboardData(text: message.text));
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Message copied')));
+      }
+    case 'details':
+      await _messageDetails(context, engine, conv, message);
+    case 'local':
+      await engine.deleteMessage(conv, message);
+    case 'both':
+      final sure = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Delete for everyone?'),
+          content: Text(
+            'The message is removed here, and a request to remove it is '
+            'sent. ${conv.isGroup ? 'The members' : conv.name} may already '
+            'have read or copied it, and an app that is not Kast, or an '
+            'older Kast, may ignore the request.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Delete'),
+            ),
+          ],
+        ),
+      );
+      if (sure ?? false) {
+        if (engine.link != Link.online) {
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Connect first to delete it for everyone'),
+              ),
+            );
+          }
+          return;
+        }
+        unawaited(engine.deleteMessage(conv, message, forBoth: true));
+      }
+  }
+}
+
+Future<void> _messageDetails(
+  BuildContext context,
+  ChatEngine engine,
+  Conversation conv,
+  ChatMessage m,
+) {
+  final rows = <(String, String)>[
+    (
+      m.mine ? 'Sent' : 'Sent by ${m.from ?? conv.name}',
+      _exactWhen(context, m.ts),
+    ),
+    ('Number in the conversation', '#${m.seq}'),
+    if (m.mine)
+      (
+        'Status',
+        m.extra == 'failed'
+            ? 'Not sent'
+            : m.delivered
+            ? 'Read by their app'
+            : m.stored
+            ? 'Stored on the network, waiting for them'
+            : 'Being sent',
+      ),
+    if (m.info.isNotEmpty) ('How it travelled', m.info),
+    (
+      'Encryption',
+      conv.isGroup
+          ? 'Protected by the group’s record keys (XChaCha20-Poly1305); '
+                'not signed per message'
+          : 'End-to-end: X25519 key agreement, XChaCha20-Poly1305, signed '
+                'with Ed25519',
+    ),
+    if (!conv.isGroup)
+      (
+        'Extra encryption',
+        switch (m.extra) {
+          'psk' || 'mlkem' || 'pgp' => _extraName(m.extra),
+          'missing' => 'None, although it was expected',
+          'failed' => 'Failed',
+          _ => 'None',
+        },
+      ),
+    if (m.media != null) ...[
+      (
+        m.isFile ? 'File' : 'Picture',
+        '${m.isFile ? '${m.fileName}, ' : ''}${_size(m.mediaSize)}',
+      ),
+      (
+        'Held',
+        m.overVeilid
+            ? 'On the Veilid network, encrypted with its own key'
+            : 'By ${m.mediaHost}, encrypted with its own key',
+      ),
+    ],
+  ];
+  final text = Theme.of(context).textTheme;
+  final faint = Theme.of(context).colorScheme.onSurfaceVariant;
+  return showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Message details'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final (label, value) in rows) ...[
+              Text(label, style: text.labelMedium?.copyWith(color: faint)),
+              Text(value, style: text.bodyMedium),
+              const SizedBox(height: 12),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Done'),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Everything about one contact or one group: who they are, how the
+/// conversation is protected, and what can be done with it. Pops with true
+/// when the conversation was deleted.
+class DetailsPage extends StatefulWidget {
+  const DetailsPage({required this.engine, required this.conv, super.key});
+
+  final ChatEngine engine;
+  final Conversation conv;
+
+  @override
+  State<DetailsPage> createState() => _DetailsPageState();
+}
+
+class _DetailsPageState extends State<DetailsPage> {
+  ChatEngine get engine => widget.engine;
+  Conversation get conv => widget.conv;
+
+  static const _pad = EdgeInsets.symmetric(horizontal: 20);
+
+  void _copy(String value, String what) {
+    unawaited(Clipboard.setData(ClipboardData(text: value)));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('$what copied')));
+  }
+
+  Widget _section(String title) => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 24, 20, 8),
+    child: Text(
+      title,
+      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+        color: Theme.of(context).colorScheme.primary,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+  );
+
+  Widget _row(IconData icon, String label, String value, {bool mono = false}) =>
+      ListTile(
+        contentPadding: _pad,
+        leading: Icon(icon),
+        title: Text(label),
+        subtitle: Text(
+          value,
+          style: mono
+              ? const TextStyle(fontFamily: 'monospace', fontSize: 12.5)
+              : null,
+        ),
+      );
+
+  /// A key or an identifier: shown whole, copied on tap
+  Widget _key(String label, String value) => ListTile(
+    contentPadding: _pad,
+    leading: const Icon(Icons.fingerprint),
+    title: Text(label),
+    subtitle: Text(
+      value,
+      style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+    ),
+    trailing: const Icon(Icons.copy_outlined, size: 18),
+    onTap: () => _copy(value, label),
+  );
+
+  /// The public part of a record key: without the key that decrypts it
+  String _public(String record) => record.split(':').take(2).join(':');
+
+  Future<void> _inviteAgain(String id, String name) async {
+    final contact = engine.conversations.where((c) => c.id == id).firstOrNull;
+    try {
+      if (contact == null) {
+        throw const FormatException('That contact was deleted');
+      }
+      await engine.inviteToGroup(conv, contact);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Invitation sent again to $name')),
+        );
+      }
+    } on Object catch (e) {
+      if (mounted) _showError(context, e);
+    }
+  }
+
+  Future<void> _addMembers() async {
+    final group = conv.group!;
+    final names = group.members.values.map((m) => m.name).toSet();
+    final contacts = engine.conversations
+        .where(
+          (c) =>
+              !c.isGroup &&
+              c.peerJoined &&
+              !group.invited.containsKey(c.id) &&
+              !names.contains(c.name),
+        )
+        .toList();
+    if (contacts.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('All your contacts are already in this group'),
+        ),
+      );
+      return;
+    }
+    final result = await _showFormSheet<(String, List<Conversation>)>(
+      context,
+      _GroupSheet(
+        contacts: contacts,
+        title: 'Add members',
+        hint: 'They join the next time they are connected.',
+        action: 'Invite',
+        askName: false,
+      ),
+    );
+    if (result == null || !mounted) return;
+    try {
+      for (final c in result.$2) {
+        await engine.inviteToGroup(conv, c);
+      }
+    } on Object catch (e) {
+      if (mounted) _showError(context, e);
+    }
+  }
+
+  List<Widget> _contact() {
+    final text = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    final code = conv.safetyCode;
+    final sent = conv.messages.where((m) => m.mine).length;
+    final own = KeyPair.fromString(conv.identity).key.toString();
+    return [
+      _section('Safety code'),
+      Padding(
+        padding: _pad,
+        child: Card.filled(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              children: [
+                Text(
+                  // Eight groups, four to a line
+                  code?.replaceFirstMapped(
+                        RegExp(r'^((?:\S+ ){3}\S+) '),
+                        (m) => '${m[1]}\n',
+                      ) ??
+                      'Available once ${conv.name} has accepted',
+                  textAlign: TextAlign.center,
+                  style: code == null
+                      ? text.bodyMedium
+                      : text.titleMedium?.copyWith(
+                          fontFamily: 'monospace',
+                          letterSpacing: 1,
+                        ),
+                ),
+                if (code != null) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    'Compare this with the code ${conv.name} sees, in person '
+                    'or on a call. If they match, nobody is sitting between '
+                    'you.',
+                    textAlign: TextAlign.center,
+                    style: text.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+      _section('Conversation'),
+      _row(
+        Icons.event_outlined,
+        'Added',
+        conv.created == null
+            ? 'Before this was recorded'
+            : _exactWhen(context, conv.created!),
+      ),
+      _row(
+        Icons.forum_outlined,
+        'Messages on this phone',
+        '$sent sent, ${conv.messages.length - sent} received',
+      ),
+      if (conv.invite != null && !conv.peerJoined)
+        ListTile(
+          contentPadding: _pad,
+          leading: const Icon(Icons.qr_code_2),
+          title: const Text('Show invite'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => InvitePage(engine: engine, conversation: conv),
+            ),
+          ),
+        ),
+      _section('Encryption'),
+      _row(
+        Icons.lock_outline,
+        'End-to-end encryption',
+        'X25519 key agreement, XChaCha20-Poly1305, each message signed with '
+            'Ed25519',
+      ),
+      ListTile(
+        contentPadding: _pad,
+        leading: Icon(
+          conv.extraKind == null
+              ? Icons.enhanced_encryption_outlined
+              : Icons.enhanced_encryption,
+          color: conv.extraKind == null
+              ? null
+              : engine.extraReady(conv)
+              ? _green
+              : scheme.error,
+        ),
+        title: const Text('Extra encryption'),
+        subtitle: Text(
+          conv.extraKind == null
+              ? 'Off'
+              : '${_extraName(conv.extraKind)}'
+                    '${engine.extraReady(conv) ? '' : ' · not fully set up'}',
+        ),
+        trailing: const Icon(Icons.chevron_right),
+        enabled: conv.peerJoined,
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => ExtraPage(engine: engine, conv: conv),
+          ),
+        ),
+      ),
+      _key('Your public key in this conversation', own),
+      if (conv.peerIdentity != null)
+        _key('${conv.name}’s public key', conv.peerIdentity!),
+      _key('Conversation record', _public(conv.record)),
+    ];
+  }
+
+  List<Widget> _group() {
+    final group = conv.group!;
+    final isAdmin = group.admin == conv.record;
+    final sent = conv.messages.where((m) => m.mine).length;
+    return [
+      _section('Members'),
+      ListTile(
+        contentPadding: _pad,
+        leading: const CircleAvatar(
+          radius: 18,
+          child: Icon(Icons.person, size: 20),
+        ),
+        title: const Text('You'),
+        subtitle: isAdmin ? const Text('Created the group') : null,
+      ),
+      for (final m in group.members.values)
+        ListTile(
+          contentPadding: _pad,
+          leading: _MemberAvatar(engine, m.name),
+          title: Text(m.name),
+          subtitle: m.head == group.admin
+              ? const Text('Created the group')
+              : null,
+        ),
+      for (final e in group.invited.entries)
+        ListTile(
+          contentPadding: _pad,
+          leading: const CircleAvatar(
+            radius: 18,
+            child: Icon(Icons.schedule, size: 20),
+          ),
+          title: Text(e.value),
+          subtitle: const Text('Invited, not joined yet'),
+          trailing: TextButton(
+            onPressed: () => _inviteAgain(e.key, e.value),
+            child: const Text('Send again'),
+          ),
+        ),
+      if (isAdmin)
+        ListTile(
+          contentPadding: _pad,
+          leading: const Icon(Icons.person_add_alt_1_outlined),
+          title: const Text('Add members'),
+          onTap: _addMembers,
+        ),
+      _section('Group'),
+      _row(
+        Icons.event_outlined,
+        isAdmin ? 'Created' : 'Joined',
+        conv.created == null
+            ? 'Before this was recorded'
+            : _exactWhen(context, conv.created!),
+      ),
+      _row(
+        Icons.forum_outlined,
+        'Messages on this phone',
+        '$sent sent, ${conv.messages.length - sent} received',
+      ),
+      _section('Encryption'),
+      _row(
+        Icons.lock_outline,
+        'Protected by record keys',
+        'Each member writes to a record of their own, which only the '
+            'members can read. Messages are not signed one by one, a member '
+            'cannot be removed, and extra encryption does not apply.',
+      ),
+      _key('Your record in this group', _public(conv.record)),
+      for (final m in group.members.values)
+        _key('${m.name}’s record', _public(m.head)),
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: engine,
+    builder: (context, _) {
+      final text = Theme.of(context).textTheme;
+      final scheme = Theme.of(context).colorScheme;
+      final (presence, online) = _presenceOf(engine, conv);
+      return Scaffold(
+        appBar: AppBar(
+          title: Text(conv.isGroup ? 'Group details' : 'Contact details'),
+        ),
+        body: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.only(bottom: 32),
+            children: [
+              const SizedBox(height: 16),
+              Center(child: _Avatar(conv, radius: 52)),
+              const SizedBox(height: 14),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  // Balances the button, so that the name stays centred
+                  const SizedBox(width: 36),
+                  Flexible(
+                    child: Text(
+                      conv.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: text.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  SizedBox(
+                    width: 36,
+                    height: 36,
+                    child: IconButton(
+                      tooltip: 'Rename',
+                      padding: EdgeInsets.zero,
+                      iconSize: 18,
+                      icon: const Icon(Icons.edit_outlined),
+                      onPressed: () => _rename(context, engine, conv),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 2),
+              Text(
+                presence,
+                textAlign: TextAlign.center,
+                style: text.bodyMedium?.copyWith(
+                  color: online ? _green : scheme.onSurfaceVariant,
+                ),
+              ),
+              ...(conv.isGroup ? _group() : _contact()),
+              const SizedBox(height: 16),
+              const Divider(),
+              ListTile(
+                contentPadding: _pad,
+                leading: Icon(
+                  conv.archived
+                      ? Icons.unarchive_outlined
+                      : Icons.archive_outlined,
+                ),
+                title: Text(conv.archived ? 'Unarchive' : 'Archive'),
+                onTap: () => engine.setArchived(conv, !conv.archived),
+              ),
+              ListTile(
+                contentPadding: _pad,
+                leading: Icon(Icons.delete_outline, color: scheme.error),
+                title: Text(
+                  conv.isGroup ? 'Delete group' : 'Delete contact',
+                  style: TextStyle(color: scheme.error),
+                ),
+                onTap: () async {
+                  final navigator = Navigator.of(context);
+                  if (await _delete(context, engine, conv)) {
+                    navigator.pop(true);
+                  }
+                },
+              ),
+            ],
+          ),
         ),
       );
     },

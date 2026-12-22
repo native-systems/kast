@@ -117,9 +117,19 @@ enum Command {
         /// without one over Veilid, which is slower
         #[arg(long)]
         picture: Option<PathBuf>,
+        /// Send this file as it is, under its own name
+        #[arg(long, conflicts_with = "picture")]
+        file: Option<PathBuf>,
         /// Store server that holds the encrypted picture until it is fetched
         #[arg(long, env = "KAST_STORE")]
         store: Option<String>,
+    },
+    /// Ask a contact's client to remove a message you sent, by its number
+    Unsend {
+        /// The contact
+        name: String,
+        /// The message's number, as shown when it was sent (#n)
+        seq: u64,
     },
     /// Show or set a second layer of encryption for a contact. Both sides
     /// must set the same kind.
@@ -438,6 +448,9 @@ struct Message {
     /// With extra encryption: the text and picture, encrypted once more
     #[serde(default, skip_serializing_if = "Option::is_none")]
     x: Option<Extra>,
+    /// A request to remove the sender's earlier message with this number
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    d: Option<u64>,
 }
 
 /// The text and picture of a message under a second layer of encryption that
@@ -670,8 +683,11 @@ fn open_extra(
 /// A picture held by a store server, encrypted with a key of its own.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct Media {
-    /// Kind; only "img" so far
+    /// Kind: "img" for a picture, "file" for any other file
     t: String,
+    /// For a file: its name, as the sender gave it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    f: Option<String>,
     /// Where to fetch the encrypted blob
     u: String,
     /// Key and nonce it is encrypted with, base64
@@ -847,7 +863,7 @@ async fn upload_picture(
             (format!("{IN_DHT}{}", keys.join(",")), count)
         }
     };
-    Ok(Media { t: "img".into(), u, k, n, s: plain.len() as u64, c })
+    Ok(Media { t: "img".into(), f: None, u, k, n, s: plain.len() as u64, c })
 }
 
 /// Fetch and decrypt a picture into the profile's media directory; returns
@@ -896,12 +912,40 @@ async fn fetch_picture(node: &Node, m: &Media) -> AnyResult<PathBuf> {
         .take(32)
         .collect();
     std::fs::create_dir_all(&node.media_dir)?;
-    let path = node.media_dir.join(format!("{name}.{ext}"));
+    let path = match (m.t.as_str(), &m.f) {
+        // A file keeps its name, after ours and stripped of anything that
+        // could place it elsewhere
+        ("file", Some(given)) => node.media_dir.join(format!("{}-{}", &name[..name.len().min(8)], safe_name(given))),
+        _ => node.media_dir.join(format!("{name}.{ext}")),
+    };
     std::fs::write(&path, plain)?;
     Ok(path)
 }
 
 /// What to print for a message: its text, and for a picture where it was saved.
+/// A file name from the other side, reduced to what cannot leave a directory.
+fn safe_name(given: &str) -> String {
+    let last = given.rsplit(['/', '\\']).next().unwrap_or("");
+    let clean: String = last
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| if c.is_alphanumeric() || "._- ()".contains(c) { c } else { '_' })
+        .take(100)
+        .collect();
+    let clean = clean.trim_start_matches('.').trim().to_owned();
+    if clean.is_empty() { "file".to_owned() } else { clean }
+}
+
+/// Whether there is nothing to print: a deletion request, which is
+/// announced, or a message sent in place of one that could not be protected.
+fn silent(msg: &Message, from: &str) -> bool {
+    if let Some(seq) = msg.d {
+        status(format!("{from} deleted their message #{seq}"));
+        return true;
+    }
+    msg.text.is_empty() && msg.m.is_none() && msg.x.is_none() && msg.g.is_none()
+}
+
 fn shown(node: &Node, msg: &Message) -> String {
     let Some(m) = &msg.m else {
         return msg.text.clone();
@@ -910,9 +954,10 @@ fn shown(node: &Node, msg: &Message) -> String {
     let fetched = tokio::task::block_in_place(|| {
         tokio::runtime::Handle::current().block_on(fetch_picture(node, m))
     });
+    let what = if m.t == "file" { "file" } else { "picture" };
     let picture = match fetched {
-        Ok(path) => format!("[picture saved to {}]", path.display()),
-        Err(e) => format!("[picture could not be fetched: {e}]"),
+        Ok(path) => format!("[{what} saved to {}]", path.display()),
+        Err(e) => format!("[{what} could not be fetched: {e}]"),
     };
     if msg.text.is_empty() { picture } else { format!("{picture} {}", msg.text) }
 }
@@ -1658,8 +1703,10 @@ impl Chat {
                     }
                     (None, None) => (msg.clone(), String::new()),
                 };
-                let text = shown(&self.node, &msg);
-                println!("< {mark}{text}    [#{} via {}, {} ms after sending]", msg.seq, path, lag)
+                if !silent(&msg, "the contact") {
+                    let text = shown(&self.node, &msg);
+                    println!("< {mark}{text}    [#{} via {}, {} ms after sending]", msg.seq, path, lag)
+                }
             }
         }
         self.save()
@@ -1763,6 +1810,24 @@ impl Chat {
     }
 
     async fn send_msg(&mut self, text: &str, g: Option<GroupCtl>, m: Option<Media>) -> AnyResult<()> {
+        self.send_full(text, g, m, None).await
+    }
+
+    /// Ask the contact's client to remove our earlier message `target`.
+    async fn unsend(&mut self, target: u64) -> AnyResult<()> {
+        if target == 0 || target >= self.contact.next_seq {
+            return Err(format!("you have not sent a message #{target}").into());
+        }
+        self.send_full("", None, None, Some(target)).await
+    }
+
+    async fn send_full(
+        &mut self,
+        text: &str,
+        g: Option<GroupCtl>,
+        m: Option<Media>,
+        d: Option<u64>,
+    ) -> AnyResult<()> {
         if text.len() > MAX_TEXT {
             return Err(format!("message longer than {MAX_TEXT} bytes").into());
         }
@@ -1770,11 +1835,13 @@ impl Chat {
         // Invitations to groups stay outside the extra layer: they carry no
         // text, and the other side must be able to act on them
         let msg = match (&self.contact.extra, &g) {
+            // A request to delete carries nothing to protect
+            _ if d.is_some() => Message { seq, ts: now_ms(), text: String::new(), g: None, m: None, x: None, d },
             (Some(conf), None) => {
                 let x = seal_extra(&self.node.api, &self.contact, conf, seq, text, m)?;
-                Message { seq, ts: now_ms(), text: String::new(), g, m: None, x: Some(x) }
+                Message { seq, ts: now_ms(), text: String::new(), g, m: None, x: Some(x), d: None }
             }
-            _ => Message { seq, ts: now_ms(), text: text.to_owned(), g, m, x: None },
+            _ => Message { seq, ts: now_ms(), text: text.to_owned(), g, m, x: None, d: None },
         };
         let env = seal(&self.node.api, &self.contact, &serde_json::to_vec(&msg)?)?;
         let bytes = serde_json::to_vec(&env)?;
@@ -2048,10 +2115,12 @@ impl GroupChat {
                                 Ok(msg) if msg.seq == seq => {
                                     member.seen.insert(seq);
                                     let lag = now_ms().saturating_sub(msg.ts);
-                                    let text = shown(&self.node, &msg);
-                                    println!(
-                                        "< {name}: {text}    [#{seq} via dht, {lag} ms after sending]"
-                                    );
+                                    if !silent(&msg, &name) {
+                                        let text = shown(&self.node, &msg);
+                                        println!(
+                                            "< {name}: {text}    [#{seq} via dht, {lag} ms after sending]"
+                                        );
+                                    }
                                 }
                                 Ok(_) => {}
                                 Err(e) => status(format!("unreadable message #{seq}: {e}")),
@@ -2078,7 +2147,7 @@ impl GroupChat {
     async fn send_msg(&mut self, text: &str, m: Option<Media>) -> AnyResult<()> {
         let seq = self.group.next_seq;
         let slots = self.group.slots;
-        let msg = Message { seq, ts: now_ms(), text: text.to_owned(), g: None, m, x: None };
+        let msg = Message { seq, ts: now_ms(), text: text.to_owned(), g: None, m, x: None, d: None };
         let bytes = serde_json::to_vec(&msg)?;
         if bytes.len() > max_value_single(slots) {
             return Err("message too long for a group".into());
@@ -2224,10 +2293,10 @@ async fn run() -> AnyResult<()> {
                 Err(e) => Err(e),
             }
         }
-        Command::Send { name, text, picture, store } if node.profile.groups.contains_key(name) => {
+        Command::Send { name, text, picture, file, store } if node.profile.groups.contains_key(name) => {
             match GroupChat::open(node, name).await {
                 Ok(mut chat) => {
-                    let r = match attach(&chat.node, picture, store).await {
+                    let r = match attach(&chat.node, picture, file, store).await {
                         Ok(m) => chat.send_msg(text, m).await,
                         Err(e) => Err(e),
                     };
@@ -2246,12 +2315,20 @@ async fn run() -> AnyResult<()> {
             }
             Err(e) => Err(e),
         },
-        Command::Send { name, text, picture, store } => match Chat::open(node, name).await {
+        Command::Send { name, text, picture, file, store } => match Chat::open(node, name).await {
             Ok(mut chat) => {
-                let r = match attach(&chat.node, picture, store).await {
+                let r = match attach(&chat.node, picture, file, store).await {
                     Ok(m) => chat.send_msg(text, None, m).await,
                     Err(e) => Err(e),
                 };
+                chat.close().await.shutdown().await;
+                r
+            }
+            Err(e) => Err(e),
+        },
+        Command::Unsend { name, seq } => match Chat::open(node, name).await {
+            Ok(mut chat) => {
+                let r = chat.unsend(*seq).await;
                 chat.close().await.shutdown().await;
                 r
             }
@@ -2368,12 +2445,17 @@ fn set_extra(
 async fn attach(
     node: &Node,
     picture: &Option<PathBuf>,
+    file: &Option<PathBuf>,
     store: &Option<String>,
 ) -> AnyResult<Option<Media>> {
-    let Some(path) = picture else {
+    let Some(path) = picture.as_ref().or(file.as_ref()) else {
         return Ok(None);
     };
-    let m = upload_picture(node, store.as_deref(), path).await?;
+    let mut m = upload_picture(node, store.as_deref(), path).await?;
+    if file.is_some() {
+        m.t = "file".into();
+        m.f = Some(safe_name(&path.file_name().unwrap_or_default().to_string_lossy()));
+    }
     if !m.u.starts_with(IN_DHT) {
         status(format!("picture uploaded to {}", m.u));
     }
@@ -2495,6 +2577,16 @@ mod tests {
     fn a_key_fingerprint_is_sixteen_bytes_of_sha256() {
         // SHA-256 of the empty input starts e3b0c442 98fc1c14 9afbf4c8 996fb924
         assert_eq!(kem_fingerprint(b""), "E3B0 C442 98FC 1C14 9AFB F4C8 996F B924");
+    }
+
+    #[test]
+    fn a_received_file_name_cannot_leave_its_directory() {
+        assert_eq!(safe_name("../../etc/passwd"), "passwd");
+        assert_eq!(safe_name("C:\\Users\\x\\report.pdf"), "report.pdf");
+        assert_eq!(safe_name(".bashrc"), "bashrc");
+        assert_eq!(safe_name("a\u{0}b;c.txt"), "ab_c.txt");
+        assert_eq!(safe_name(".."), "file");
+        assert_eq!(safe_name(""), "file");
     }
 
     #[test]
