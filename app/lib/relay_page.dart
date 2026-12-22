@@ -1,21 +1,21 @@
-// The screen where a private relay is proposed to a contact, answered, or
-// stopped.
+// The screens for relays: the personal relay that carries this phone's
+// connection, and what goes through a relay with one contact.
 
 import 'package:flutter/material.dart';
 
 import 'chat_engine.dart';
 
-class RelayPage extends StatefulWidget {
-  const RelayPage({required this.engine, required this.conv, super.key});
+/// Settings → Personal relay: set one up, see how it is doing, or leave it.
+class HomeRelayPage extends StatefulWidget {
+  const HomeRelayPage({required this.engine, super.key});
 
   final ChatEngine engine;
-  final Conversation conv;
 
   @override
-  State<RelayPage> createState() => _RelayPageState();
+  State<HomeRelayPage> createState() => _HomeRelayPageState();
 }
 
-class _RelayPageState extends State<RelayPage> {
+class _HomeRelayPageState extends State<HomeRelayPage> {
   final _address = TextEditingController();
   final _setupKey = TextEditingController();
   bool _busy = false;
@@ -28,15 +28,14 @@ class _RelayPageState extends State<RelayPage> {
     super.dispose();
   }
 
-  Future<void> _propose() async {
+  Future<void> _use() async {
     setState(() {
       _busy = true;
       _error = null;
     });
-    final error = await widget.engine.proposeRelay(
-      widget.conv,
+    final error = await widget.engine.setHomeRelay(
       _address.text,
-      setupKey: _setupKey.text,
+      _setupKey.text,
     );
     if (!mounted) return;
     setState(() {
@@ -49,19 +48,207 @@ class _RelayPageState extends State<RelayPage> {
     }
   }
 
+  Future<void> _remove() async {
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Stop using your relay?'),
+        content: const Text(
+          'This phone will join the Veilid network itself again, which uses '
+          'more data and battery. Contacts who use your relay for pictures, '
+          'files and calls are told it has stopped.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Stop'),
+          ),
+        ],
+      ),
+    );
+    if (!(sure ?? false) || !mounted) return;
+    setState(() => _busy = true);
+    await widget.engine.removeHomeRelay();
+    if (mounted) setState(() => _busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.engine,
+    builder: (context, _) {
+      final engine = widget.engine;
+      final scheme = Theme.of(context).colorScheme;
+      final text = Theme.of(context).textTheme;
+      final faint = text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant);
+      final online = engine.link == Link.online;
+      return Scaffold(
+        appBar: AppBar(title: const Text('Personal relay')),
+        body: ListView(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+          children: [
+            Text(
+              'A personal relay is a server of yours that stays on the '
+              'Veilid network in this phone’s place. The phone keeps one '
+              'light connection to it, which uses far less data and '
+              'battery, and messages arrive at once even in the background. '
+              'It also carries your pictures, files and calls.',
+              style: faint,
+            ),
+            const SizedBox(height: 16),
+            Text('What it can and cannot see', style: text.titleSmall),
+            const SizedBox(height: 6),
+            Text(
+              'It cannot read messages, pictures, files or calls with one '
+              'contact: those are sealed on this phone with keys the relay '
+              'never gets.\n\n'
+              'It can read what is written in groups, and the names of their '
+              'members. It sees who you talk to, when and how much, and it '
+              'could hold back or delay what passes through it. Use a relay '
+              'you run yourself, or one run by someone you would trust with '
+              'that.',
+              style: faint,
+            ),
+            const SizedBox(height: 20),
+            if (engine.viaRelay) ...[
+              if ((engine.homeRelayUrl ?? '').startsWith('http://')) ...[
+                Text(
+                  'This relay’s address is not HTTPS. Someone on the network '
+                  'path could take over your account on it.',
+                  style: text.bodyMedium?.copyWith(color: scheme.error),
+                ),
+                const SizedBox(height: 12),
+              ],
+              _Card(
+                icon: online ? Icons.check_circle_outline : Icons.sync_problem,
+                title: online
+                    ? 'In use: ${engine.homeRelayHost}'
+                    : engine.offline || engine.meteredHold
+                    ? 'Set: ${engine.homeRelayHost}'
+                    : 'Not answering: ${engine.homeRelayHost}',
+                body: online
+                    ? 'This phone reaches the network through '
+                          '${engine.homeRelayUrl}.'
+                    : engine.offline || engine.meteredHold
+                    ? 'The app is not connecting right now.'
+                    : 'The app keeps trying. Until the relay answers, '
+                          'nothing can be sent or received.'
+                          '${engine.homeRelayProblem == null ? '' : '\n\n${engine.homeRelayProblem}'}',
+                actions: [
+                  OutlinedButton(
+                    onPressed: _busy ? null : _remove,
+                    child: const Text('Stop using it'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Offer it to every contact'),
+                subtitle: const Text(
+                  'For pictures, files and calls. Each contact is told your '
+                  'relay’s address and asked whether they accept. Off, you '
+                  'offer it one contact at a time, from their details.',
+                ),
+                value: engine.offerRelayToAll,
+                onChanged: engine.setOfferRelayToAll,
+              ),
+            ] else
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: _address,
+                    enabled: !_busy,
+                    keyboardType: TextInputType.url,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    decoration: InputDecoration(
+                      labelText: 'Relay address',
+                      hintText: 'relay.example.org',
+                      errorText: _error,
+                      errorMaxLines: 3,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _setupKey,
+                    enabled: !_busy,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    decoration: const InputDecoration(labelText: 'Setup key'),
+                    onSubmitted: (_) => _use(),
+                  ),
+                  const SizedBox(height: 16),
+                  FilledButton(
+                    onPressed: _busy ? null : _use,
+                    child: Text(
+                      _busy ? 'Contacting the relay…' : 'Use this relay',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'The relay must be started with --node and a setup key. '
+                    'The key is used once, to open your account; it is not '
+                    'kept on this phone.',
+                    style: text.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+          ],
+        ),
+      );
+    },
+  );
+}
+
+/// Contact details → Relay: what goes through a relay with this contact.
+class RelayPage extends StatefulWidget {
+  const RelayPage({required this.engine, required this.conv, super.key});
+
+  final ChatEngine engine;
+  final Conversation conv;
+
+  @override
+  State<RelayPage> createState() => _RelayPageState();
+}
+
+class _RelayPageState extends State<RelayPage> {
+  bool _busy = false;
+  String? _error;
+
+  Future<void> _offer() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final error = await widget.engine.offerHomeRelay(widget.conv);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _error = error;
+    });
+  }
+
   Future<void> _stop() async {
     final conv = widget.conv;
     final sure = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(
-          conv.relayOn ? 'Stop using this relay?' : 'Withdraw the proposal?',
+          conv.relayOn ? 'Stop using this relay?' : 'Withdraw the offer?',
         ),
         content: Text(
           conv.relayOn
               ? 'Pictures and files still held by the relay and not fetched '
                     'yet will be lost. New ones will go over Veilid, more '
-                    'slowly.'
+                    'slowly, and calls with ${conv.name} will not be '
+                    'possible.'
               : '${conv.name} will no longer be asked.',
         ),
         actions: [
@@ -88,23 +275,25 @@ class _RelayPageState extends State<RelayPage> {
       final scheme = Theme.of(context).colorScheme;
       final text = Theme.of(context).textTheme;
       final faint = text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant);
+      final mine = engine.viaRelay && conv.relayUrl == engine.homeRelayUrl;
+      // Whether this phone talks to the relay itself, and so shows it its
+      // network address
+      final direct = !engine.viaRelay || mine;
       return Scaffold(
-        appBar: AppBar(title: const Text('Private relay')),
+        appBar: AppBar(title: const Text('Relay')),
         body: ListView(
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
           children: [
             Text(
-              'Pictures and files are large for the Veilid network. A private '
-              'relay is a small server that you or ${conv.name} run, or that '
-              'one of you trusts. It holds what you send each other until it '
-              'is fetched, which is much faster. It also carries voice calls '
-              'between the two of you.\n\n'
-              'Everything is encrypted on the phone first and the key travels '
-              'in the conversation, so the relay cannot see what it holds or '
-              'hear a call. It does see the network addresses of both phones, '
-              'the sizes and the times, and when you are in a call. Only the '
-              'two of you can use your channel on it.\n\n'
-              'Messages themselves never go through the relay.',
+              'Pictures and files are large for the Veilid network, and it '
+              'cannot carry a call. With a relay between you and '
+              '${conv.name} they travel much faster, and you can call each '
+              'other.\n\n'
+              'Everything is encrypted on the phone first and the key '
+              'travels in the conversation, so the relay cannot see what it '
+              'holds or hear a call. It does see the sizes and the times, '
+              'and when you are in a call. Only the two of you can use your '
+              'channel on it.',
               style: faint,
             ),
             const SizedBox(height: 20),
@@ -120,12 +309,17 @@ class _RelayPageState extends State<RelayPage> {
             switch (conv.relayState) {
               'on' => _Card(
                 icon: Icons.check_circle_outline,
-                title: 'In use: ${conv.relayHost}',
+                title: mine
+                    ? 'In use: your relay'
+                    : 'In use: ${conv.relayHost}',
                 body:
-                    'Pictures, files and calls in this conversation go '
-                    'through ${conv.relayUrl}. If it cannot be reached, '
-                    'pictures and files go over Veilid instead, and calls '
-                    'are not possible.',
+                    '${mine
+                        ? 'Pictures, files and calls with ${conv.name} go through your relay at ${conv.relayHost}.'
+                        : direct
+                        ? 'Pictures, files and calls with ${conv.name} go through ${conv.relayUrl}. That relay sees this phone’s network address.'
+                        : 'Pictures, files and calls with ${conv.name} go from your relay to ${conv.relayHost}. That relay sees your relay’s address, not this phone’s.'} '
+                    'If it cannot be reached, pictures and files go over '
+                    'Veilid instead, and calls are not possible.',
                 actions: [
                   OutlinedButton(
                     onPressed: _stop,
@@ -137,8 +331,8 @@ class _RelayPageState extends State<RelayPage> {
                 icon: Icons.hourglass_empty,
                 title: 'Waiting for ${conv.name}',
                 body:
-                    'You proposed ${conv.relayUrl}. It will be used once '
-                    '${conv.name} accepts.',
+                    'You offered ${mine ? 'your relay' : conv.relayUrl}. It '
+                    'will be used once ${conv.name} accepts.',
                 actions: [
                   OutlinedButton(
                     onPressed: _stop,
@@ -148,7 +342,7 @@ class _RelayPageState extends State<RelayPage> {
               ),
               'asked' => _Card(
                 icon: Icons.help_outline,
-                title: '${conv.name} proposes a relay',
+                title: '${conv.name} offers a relay',
                 body:
                     '${conv.relayUrl}\n\nIf you accept, this phone will '
                     'contact that server for pictures, files and calls '
@@ -166,52 +360,30 @@ class _RelayPageState extends State<RelayPage> {
                   ),
                 ],
               ),
-              _ => Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  TextField(
-                    controller: _address,
-                    enabled: !_busy,
-                    keyboardType: TextInputType.url,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    decoration: InputDecoration(
-                      labelText: 'Relay address',
-                      hintText: 'relay.example.org',
-                      errorText: _error,
-                      errorMaxLines: 3,
-                    ),
-                    onSubmitted: (_) => _propose(),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: _setupKey,
-                    enabled: !_busy,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    decoration: const InputDecoration(
-                      labelText: 'Setup key (if the relay asks for one)',
-                    ),
-                    onSubmitted: (_) => _propose(),
-                  ),
-                  const SizedBox(height: 16),
+              _ when engine.viaRelay => _Card(
+                icon: Icons.dns_outlined,
+                title: 'No relay with ${conv.name}',
+                body:
+                    'You can offer ${conv.name} your relay at '
+                    '${engine.homeRelayHost}. They are told its address and '
+                    'asked whether they accept.'
+                    '${_error == null ? '' : '\n\n$_error'}',
+                actions: [
                   FilledButton(
-                    onPressed: _busy ? null : _propose,
-                    child: Text(
-                      _busy
-                          ? 'Contacting the relay…'
-                          : 'Propose to ${conv.name}',
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    '${conv.name} will be asked to accept. The setup key stays '
-                    'on this phone: it is not sent to them.',
-                    style: text.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
+                    onPressed: _busy ? null : _offer,
+                    child: Text(_busy ? 'Offering…' : 'Offer your relay'),
                   ),
                 ],
+              ),
+              _ => _Card(
+                icon: Icons.dns_outlined,
+                title: 'No relay with ${conv.name}',
+                body:
+                    'Neither of you has offered a relay. With a personal '
+                    'relay, set up under Settings → Personal relay, you can '
+                    'offer yours here; if ${conv.name} offers theirs, you '
+                    'are asked here.',
+                actions: const [],
               ),
             },
           ],

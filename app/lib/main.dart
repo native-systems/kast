@@ -13,6 +13,9 @@ import 'call.dart';
 import 'chat_engine.dart';
 import 'extra_pages.dart';
 import 'relay_page.dart';
+import 'search.dart';
+import 'usage.dart';
+import 'usage_page.dart';
 
 /// Kept equal to the version in pubspec.yaml by a test
 const kastVersion = '1.0.0';
@@ -54,6 +57,9 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
   final _navigator = GlobalKey<NavigatorState>();
   bool _callShown = false;
 
+  /// The call whose page was opened without being asked
+  String? _callOpened;
+
   @override
   void initState() {
     super.initState();
@@ -68,13 +74,22 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  /// A call takes the whole screen, whatever page was open
+  /// A new call takes the whole screen, whatever page was open. Its page
+  /// can be left for the rest of the app; it is not opened again by itself.
   void _showCall() {
+    final call = engine.call;
+    if (call == null || call.id == _callOpened) return;
+    _callOpened = call.id;
+    _openCall();
+  }
+
+  /// Opens the page of the call in progress, from a new call or from the bar
+  void _openCall() {
     final navigator = _navigator.currentState;
     if (engine.call == null || _callShown || navigator == null) {
       return;
     }
-    _callShown = true;
+    setState(() => _callShown = true);
     navigator
         .push(
           MaterialPageRoute<void>(
@@ -82,7 +97,9 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
             builder: (_) => CallPage(engine: engine),
           ),
         )
-        .whenComplete(() => _callShown = false);
+        .whenComplete(() {
+          if (mounted) setState(() => _callShown = false);
+        });
   }
 
   @override
@@ -135,6 +152,26 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
     debugShowCheckedModeBanner: false,
     theme: _theme(Brightness.light),
     darkTheme: _theme(Brightness.dark),
+    // Above every page: the way back to a call whose page was left
+    builder: (context, child) => ListenableBuilder(
+      listenable: engine,
+      builder: (context, _) {
+        final call = engine.call;
+        if (call == null || _callShown) return child!;
+        return Column(
+          children: [
+            _CallBar(call: call, onTap: _openCall),
+            Expanded(
+              child: MediaQuery.removePadding(
+                context: context,
+                removeTop: true,
+                child: child!,
+              ),
+            ),
+          ],
+        );
+      },
+    ),
     home: ContactsPage(engine: engine),
   );
 }
@@ -931,10 +968,158 @@ class ArchivedPage extends StatelessWidget {
   );
 }
 
-class ContactsPage extends StatelessWidget {
+class ContactsPage extends StatefulWidget {
   const ContactsPage({required this.engine, super.key});
 
   final ChatEngine engine;
+
+  @override
+  State<ContactsPage> createState() => _ContactsPageState();
+}
+
+class _ContactsPageState extends State<ContactsPage> {
+  ChatEngine get engine => widget.engine;
+
+  final _search = TextEditingController();
+  final _searchFocus = FocusNode();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    _searchFocus.dispose();
+    super.dispose();
+  }
+
+  /// The field that looks through names and messages
+  Widget _searchField(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      child: SearchBar(
+        controller: _search,
+        focusNode: _searchFocus,
+        hintText: 'Search',
+        elevation: const WidgetStatePropertyAll(0),
+        backgroundColor: WidgetStatePropertyAll(scheme.surfaceContainerHigh),
+        constraints: const BoxConstraints(minHeight: 46, maxHeight: 46),
+        padding: const WidgetStatePropertyAll(
+          EdgeInsets.symmetric(horizontal: 14),
+        ),
+        leading: Icon(Icons.search, color: scheme.onSurfaceVariant),
+        trailing: [
+          if (_search.text.isNotEmpty)
+            IconButton(
+              tooltip: 'Clear the search',
+              icon: const Icon(Icons.close),
+              onPressed: () {
+                _search.clear();
+                _searchFocus.unfocus();
+                setState(() {});
+              },
+            ),
+        ],
+        onChanged: (_) => setState(() {}),
+        onTapOutside: (_) => _searchFocus.unfocus(),
+      ),
+    );
+  }
+
+  /// What the search found: conversations by name, then messages
+  Widget _results(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final words = searchWords(_search.text);
+    final found = search(engine.conversations, _search.text);
+    if (found.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Text(
+            'Nothing found for “${_search.text.trim()}”',
+            textAlign: TextAlign.center,
+            style: text.bodyLarge?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+        ),
+      );
+    }
+    Widget heading(String label) => Padding(
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+      child: Text(
+        label,
+        style: text.labelLarge?.copyWith(color: scheme.primary),
+      ),
+    );
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 16),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      children: [
+        if (found.conversations.isNotEmpty) heading('Conversations'),
+        for (final c in found.conversations)
+          _conversationTile(context, engine, c),
+        if (found.messages.isNotEmpty) heading('Messages'),
+        for (final hit in found.messages) _hitTile(context, hit, words),
+        if (found.more)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+            child: Text(
+              'Only the $searchMost most recent messages are listed; '
+              'add a word to narrow the search.',
+              style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// One message found, with the words it was found by in bold
+  Widget _hitTile(BuildContext context, MessageHit hit, List<String> words) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final m = hit.message;
+    final who = m.mine
+        ? 'You: '
+        : m.from != null
+        ? '${m.from}: '
+        : '';
+    final (piece, at) = searchSnippet(hit.text, words);
+    final plain = text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant);
+    final bold = plain?.copyWith(
+      color: scheme.onSurface,
+      fontWeight: FontWeight.w700,
+    );
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+      leading: _Avatar(hit.conv),
+      title: Text(
+        hit.conv.name,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: text.titleMedium?.copyWith(fontWeight: FontWeight.w500),
+      ),
+      subtitle: Text.rich(
+        TextSpan(
+          style: plain,
+          children: [
+            TextSpan(text: who),
+            if (at == null)
+              TextSpan(text: piece)
+            else ...[
+              TextSpan(text: piece.substring(0, at.$1)),
+              TextSpan(text: piece.substring(at.$1, at.$2), style: bold),
+              TextSpan(text: piece.substring(at.$2)),
+            ],
+          ],
+        ),
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
+      trailing: Text(
+        _shortWhen(context, m.ts),
+        style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+      ),
+      onTap: () => _openChat(context, engine, hit.conv),
+    );
+  }
 
   Future<void> _invite(BuildContext context) async {
     final name = await _askName(
@@ -1152,9 +1337,12 @@ class ContactsPage extends StatelessWidget {
           child: Column(
             children: [
               _LinkBanner(engine: engine),
+              if (engine.conversations.isNotEmpty) _searchField(context),
               Expanded(
                 child: engine.conversations.isEmpty
                     ? const _EmptyState()
+                    : searchWords(_search.text).isNotEmpty
+                    ? _results(context)
                     : ListView.builder(
                         padding: const EdgeInsets.only(top: 4, bottom: 16),
                         itemCount: contacts.length + (archived > 0 ? 1 : 0),
@@ -1198,8 +1386,18 @@ class _LinkLine extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final (color, label) = switch (engine.link) {
-      Link.online => (_green, 'Connected'),
-      Link.connecting => (const Color(0xFFE0A100), 'Connecting…'),
+      Link.online => (
+        _green,
+        engine.viaRelay ? 'Connected via your relay' : 'Connected',
+      ),
+      Link.connecting when engine.relayDown => (
+        scheme.error,
+        'Relay not reachable',
+      ),
+      Link.connecting => (
+        const Color(0xFFE0A100),
+        engine.viaRelay ? 'Connecting to your relay…' : 'Connecting…',
+      ),
       Link.offline => (scheme.outline, 'Offline'),
       Link.metered => (scheme.outline, 'Paused'),
       Link.failed => (scheme.error, 'Could not start'),
@@ -1213,10 +1411,14 @@ class _LinkLine extends StatelessWidget {
           decoration: BoxDecoration(color: color, shape: BoxShape.circle),
         ),
         const SizedBox(width: 6),
-        Text(
-          label,
-          style: Theme.of(context).textTheme.bodySmall
-              ?.copyWith(color: scheme.onSurfaceVariant),
+        Flexible(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: scheme.onSurfaceVariant),
+          ),
         ),
         _Rate(engine: engine),
       ],
@@ -1329,6 +1531,17 @@ class _LinkBanner extends StatelessWidget {
       case Link.failed:
         icon = Icons.error_outline;
         message = engine.status;
+      case Link.connecting when engine.relayDown:
+        icon = Icons.dns_outlined;
+        message =
+            'Your relay at ${engine.homeRelayHost} is not answering. Nothing '
+            'is sent or received until it does; Kast keeps trying.';
+        action = 'Relay';
+        onAction = () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => HomeRelayPage(engine: engine),
+          ),
+        );
       case Link.online when engine.metered:
         icon = Icons.data_usage;
         message = 'Connected on a metered network.';
@@ -1390,6 +1603,8 @@ class _ChatLinkStrip extends StatelessWidget {
       case Link.metered:
         message = 'Not connected · metered network';
         action = 'Connect';
+      case Link.connecting when engine.relayDown:
+        message = 'Not connected · your relay is not answering';
       default:
         return const SizedBox.shrink();
     }
@@ -1923,6 +2138,7 @@ class SettingsPage extends StatelessWidget {
     if (choice == null || !context.mounted) return;
     if (choice == MeteredPolicy.use &&
         engine.backgroundReceive &&
+        !engine.viaRelay &&
         engine.meteredPolicy != MeteredPolicy.use) {
       final ok = await showDialog<bool>(
         context: context,
@@ -2021,7 +2237,11 @@ class SettingsPage extends StatelessWidget {
               context,
               'always',
               'Stay connected',
-              'Messages arrive at once. Uses hundreds of megabytes per hour.',
+              engine.viaRelay
+                  ? 'Messages arrive at once. Through your relay this uses '
+                        'little data.'
+                  : 'Messages arrive at once. Uses hundreds of megabytes per '
+                        'hour.',
             ),
             const SizedBox(height: 8),
           ],
@@ -2042,11 +2262,18 @@ class SettingsPage extends StatelessWidget {
             ? const Icon(Icons.warning_amber_rounded)
             : null,
         content: Text(
-          'Messages will arrive and notify you at once while the app is '
-          'closed. Staying connected uses a lot of data, hundreds of '
-          'megabytes per hour, and more battery, so it is best kept for Wi-Fi.'
-          '${engine.meteredPolicy == MeteredPolicy.use ? '\n\nMetered networks are set to "Use like any network", so this '
-                    'will also apply on mobile data and phone hotspots.' : ''}',
+          engine.viaRelay
+              ? 'Messages will arrive and notify you at once while the app is '
+                    'closed. Through your relay this takes one light '
+                    'connection: little data, and a little more battery. '
+                    'Without the relay it would use hundreds of megabytes per '
+                    'hour.'
+              : 'Messages will arrive and notify you at once while the app is '
+                    'closed. Staying connected uses a lot of data, hundreds of '
+                    'megabytes per hour, and more battery, so it is best kept '
+                    'for Wi-Fi.'
+                    '${engine.meteredPolicy == MeteredPolicy.use ? '\n\nMetered networks are set to "Use like any network", so this '
+                              'will also apply on mobile data and phone hotspots.' : ''}',
         ),
         actions: [
           TextButton(
@@ -2108,7 +2335,10 @@ class SettingsPage extends StatelessWidget {
                 secondary: const Icon(Icons.cloud_outlined),
                 title: const Text('Online'),
                 subtitle: Text(switch (engine.link) {
-                  Link.online => 'Connected to the network',
+                  Link.online =>
+                    engine.viaRelay
+                        ? 'Connected through your relay'
+                        : 'Connected to the network',
                   Link.connecting => 'Connecting…',
                   Link.offline => 'Off: nothing is sent or received',
                   Link.metered => switch (engine.meteredPolicy) {
@@ -2168,6 +2398,40 @@ class SettingsPage extends StatelessWidget {
                 ),
                 value: engine.hidePresence,
                 onChanged: engine.setHidePresence,
+              ),
+              ListTile(
+                contentPadding: pad,
+                leading: const Icon(Icons.dns_outlined),
+                title: const Text('Personal relay'),
+                subtitle: Text(
+                  !engine.viaRelay
+                      ? 'None: this phone joins the network itself'
+                      : engine.link == Link.online
+                      ? 'In use: ${engine.homeRelayHost}'
+                      : engine.offline || engine.meteredHold
+                      ? 'Set: ${engine.homeRelayHost}'
+                      : 'Not answering: ${engine.homeRelayHost}',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => HomeRelayPage(engine: engine),
+                  ),
+                ),
+              ),
+              ListTile(
+                contentPadding: pad,
+                leading: const Icon(Icons.data_usage),
+                title: const Text('Data usage'),
+                subtitle: Text(
+                  'Today: ${usageBytes(engine.usage.last(1, DateTime.now()).total)}',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => UsagePage(engine: engine),
+                  ),
+                ),
               ),
               _section(context, 'Privacy and security'),
               SwitchListTile(
@@ -2235,12 +2499,12 @@ class SettingsPage extends StatelessWidget {
               const ListTile(
                 contentPadding: pad,
                 leading: Icon(Icons.dns_outlined),
-                title: Text('Private relays'),
+                title: Text('How they travel'),
                 subtitle: Text(
-                  'Pictures and files go over Veilid, up to 8 MB each. To '
-                  'make them faster with one contact, the two of you can '
-                  'share a private relay: set it up from the contact’s '
-                  'details.',
+                  'Pictures and files go over Veilid, up to 8 MB each. With '
+                  'a contact who uses a relay of yours or theirs, they go '
+                  'through it instead, much faster. See Personal relay '
+                  'above, and the contact’s details.',
                 ),
               ),
               _section(context, 'Advanced'),
@@ -2373,11 +2637,19 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  Timer? _presenceTimer;
+
   @override
   void initState() {
     super.initState();
     engine.viewing = conv;
     WidgetsBinding.instance.addPostFrameCallback((_) => engine.markRead(conv));
+    // Whether the contact's phone is there, or only their relay
+    engine.probePresence(conv);
+    _presenceTimer = Timer.periodic(
+      const Duration(seconds: 45),
+      (_) => engine.probePresence(conv),
+    );
   }
 
   @override
@@ -2385,6 +2657,7 @@ class _ChatPageState extends State<ChatPage> {
     if (identical(engine.viewing, conv)) {
       engine.viewing = null;
     }
+    _presenceTimer?.cancel();
     _textController.dispose();
     _messageFocus.dispose();
     super.dispose();
@@ -2660,11 +2933,6 @@ class _ChatPageState extends State<ChatPage> {
         if (notice != null) {
           items.add(
             _Notice(
-              icon: m.keyLabel != null
-                  ? Icons.key_outlined
-                  : m.event
-                  ? Icons.info_outline
-                  : Icons.group_add_outlined,
               label: '$notice · ${_time(context, m.ts)}',
               onTap: () => _messageMenu(context, engine, conv, m),
             ),
@@ -2921,9 +3189,8 @@ String? _noticeOf(Conversation conv, ChatMessage m) {
 
 /// An event in the conversation, centred between the messages
 class _Notice extends StatelessWidget {
-  const _Notice({required this.icon, required this.label, this.onTap});
+  const _Notice({required this.label, this.onTap});
 
-  final IconData icon;
   final String label;
   final VoidCallback? onTap;
 
@@ -2938,20 +3205,11 @@ class _Notice extends StatelessWidget {
           onTap: onTap,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, size: 15, color: scheme.onSurfaceVariant),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    label,
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.labelMedium
-                        ?.copyWith(color: scheme.onSurfaceVariant),
-                  ),
-                ),
-              ],
+            child: Text(
+              label,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.labelMedium
+                  ?.copyWith(color: scheme.onSurfaceVariant),
             ),
           ),
         ),
@@ -3379,7 +3637,12 @@ class _PictureViewState extends State<_PictureView> {
   }
   if (!conv.peerJoined) return ('Invite not accepted yet', false);
   if (engine.link != Link.online) return ('Waiting for network', false);
-  if (conv.peerRoute != null) return ('Online', true);
+  if (conv.peerRoute != null) {
+    // A relay answers for a phone that is away, and says so
+    return conv.peerHeld
+        ? ('Away · their relay keeps messages for them', false)
+        : ('Online', true);
+  }
   return ('Away · messages will wait for them', false);
 }
 
@@ -3939,12 +4202,15 @@ class _DetailsPageState extends State<DetailsPage> {
           Icons.dns_outlined,
           color: conv.relayState == 'asked' ? scheme.primary : null,
         ),
-        title: const Text('Private relay'),
+        title: const Text('Relay'),
         subtitle: Text(switch (conv.relayState) {
-          'on' => 'In use: ${conv.relayHost}',
-          'offered' => 'Proposed, waiting for ${conv.name}',
-          'asked' => '${conv.name} proposes ${conv.relayHost}: tap to answer',
-          _ => 'None: pictures and files go over Veilid',
+          'on' =>
+            engine.viaRelay && conv.relayUrl == engine.homeRelayUrl
+                ? 'In use: your relay'
+                : 'In use: ${conv.relayHost}',
+          'offered' => 'Offered, waiting for ${conv.name}',
+          'asked' => '${conv.name} offers ${conv.relayHost}: tap to answer',
+          _ => 'None: pictures and files go over Veilid, and no calls',
         }),
         trailing: const Icon(Icons.chevron_right),
         enabled: conv.peerJoined,
@@ -4464,6 +4730,13 @@ class _CallPageState extends State<CallPage> {
     }
   }
 
+  /// Leaves the page and keeps the call; a bar at the top leads back
+  void _leave() {
+    if (_closed) return;
+    _closed = true;
+    Navigator.of(context).pop();
+  }
+
   Future<void> _answer() async {
     final problem = await engine.answerCall();
     if (problem != null && mounted) {
@@ -4490,14 +4763,28 @@ class _CallPageState extends State<CallPage> {
     final active = call?.phase == CallPhase.active;
     final muted = call?.muted ?? false;
     return PopScope(
-      // The call ends with its buttons, not with the back gesture
-      canPop: call == null,
+      // Going back leaves the page, not the call: that ends with its buttons
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _closed = true;
+      },
       child: Scaffold(
         body: SafeArea(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(24, 48, 24, 40),
+            padding: const EdgeInsets.fromLTRB(24, 4, 24, 40),
             child: Column(
               children: [
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Transform.translate(
+                    offset: const Offset(-12, 0),
+                    child: IconButton(
+                      tooltip: 'Back to conversations',
+                      icon: const Icon(Icons.keyboard_arrow_down, size: 30),
+                      onPressed: call == null ? null : _leave,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 4),
                 _Avatar(_conv, radius: 64),
                 const SizedBox(height: 24),
                 Text(
@@ -4586,6 +4873,84 @@ class _CallPageState extends State<CallPage> {
                       ),
                     ],
                   ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A strip above every page while a call goes on and its page is not open
+class _CallBar extends StatefulWidget {
+  const _CallBar({required this.call, required this.onTap});
+
+  final Call call;
+  final VoidCallback onTap;
+
+  @override
+  State<_CallBar> createState() => _CallBarState();
+}
+
+class _CallBarState extends State<_CallBar> {
+  late final Timer _tick;
+
+  @override
+  void initState() {
+    super.initState();
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _tick.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final call = widget.call;
+    final name = call.conv.name;
+    final label = switch (call.phase) {
+      CallPhase.outgoing => 'Calling $name…',
+      CallPhase.incoming => 'Incoming call from $name',
+      CallPhase.connecting => 'Connecting to $name…',
+      CallPhase.active =>
+        '$name · ${call.weak ? 'reconnecting…' : callClock(DateTime.now().difference(call.answered!))}',
+    };
+    final style = Theme.of(context).textTheme.labelLarge?.copyWith(
+      color: Colors.white,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    return Semantics(
+      container: true,
+      button: true,
+      label: 'Return to call',
+      child: Material(
+        color: _green,
+        child: InkWell(
+          onTap: widget.onTap,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              MediaQuery.paddingOf(context).top + 6,
+              16,
+              8,
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.call, size: 18, color: Colors.white),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: style,
+                  ),
+                ),
+                ExcludeSemantics(child: Text('Return to call', style: style)),
               ],
             ),
           ),

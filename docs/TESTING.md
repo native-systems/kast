@@ -138,3 +138,49 @@ encrypted, carried, decoded and played, not what a voice sounds like. Not
 tested: speech quality and echo, a headset or Bluetooth, a call left to ring
 out, a call arriving while the app is in the background or during another
 call, a relay behind HTTPS, a poor network, and calls longer than a minute.
+
+### Personal relay
+
+Single runs. The relay ran on a development machine with `--node`, and the
+emulator (Android 14, x86_64) was its only account holder, reaching it over
+plain HTTP through a forwarded port. The phone (Android 17, arm64) stayed on
+Veilid directly and played the contact; a Linux client played a second
+contact with a relay of its own.
+
+| Scenario | Result |
+|---|---|
+| Relay's node alone, driven by a script | Account refused without the setup key (403) and with a wrong secret (403); a record created, written, read back and watched; a route made; heartbeats arrived |
+| Relay to relay, three relays driven by a script | A 300 kB blob put through one relay was identical when fetched from the other; wrong secrets refused (403); a relay without `--allow-private-relays` refused a private address (403); 200 call frames each way arrived in order |
+| "Use this relay" in the app | Account opened; the list said "Connected via your relay"; conversations opened through it in about a second |
+| A message each way with the phone | Shown on the other side within a few seconds; two ticks |
+| The emulator's app off the screen, "Only when Kast is open" | The phone showed "Away · their relay keeps messages for them"; the message was there when the app was opened again |
+| The same with "Stay connected" | Notified on the emulator within seconds while the app was closed |
+| Relay stopped, then started again | Red "Relay not reachable" and the banner within a minute; "Connected via your relay" again 22 s after the restart, conversations reopened |
+| Offer to one contact, accepted on the phone | A 270 kB file went through the relay; a call rang, was answered, and ran for a minute and a half |
+| A contact on Linux proposes a channel on its own relay | Accepted without asking; a 200 kB file arrived through both relays (the emulator had no other path to the second one) |
+| A new contact joined from a pasted invite while on the relay | Joined; the safety code appeared on the Linux side |
+| "Stop using it" | Back on Veilid in about 15 s; the account was gone from the relay; the phone showed "Emu stopped using the private relay" and lost its call button |
+
+These runs found that the relay and the app disagreed on the spelling of
+field names, so that no conversation opened through a relay, and that the
+notice of a stopped relay was sent through the relay as its account was being
+closed and never arrived. Both are fixed, and the rows above are from after.
+
+Not tested: a phone's long-lived profile on a relay (the phone here stayed on
+Veilid throughout); a call or picture between two phones that both use a
+relay, which is covered only by the script; a relay behind HTTPS and on a
+real server; the systemd unit with `--node`; more than one account on a
+relay; several days of use, and a phone away for more than an hour; groups
+through a relay beyond opening them; the 20-minute background check through
+a relay; "Offer it to every contact".
+
+### Search, the call bar, data usage
+
+On the emulator. Search for part of a name listed the conversation; a word
+listed four messages with the word in bold; a word nobody wrote said so.
+During a call, "Back to conversations" left the call running under a green
+bar with the name and the clock; conversations and settings opened under it,
+and tapping it returned to the call. Settings → Data usage showed 3.7 MB for
+the day after a few minutes of use, split into received and sent, with one
+bar in the week; the accounting itself is covered by unit tests, and no run
+has yet spanned a midnight or a restart of the phone.

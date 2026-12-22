@@ -15,7 +15,7 @@ Build it with `cargo build`, then:
 ./target/debug/kast -p alice chat team         # groups are opened by name, like contacts
 ./target/debug/kast -p alice group-remove team carol       # take carol out; the group moves to new keys
 ./target/debug/kast -p alice send bob --picture cat.jpg   # over Veilid, or through the relay shared with bob
-./target/debug/kast -p alice relay bob https://relay.example.org   # propose a private relay to bob
+./target/debug/kast -p alice relay bob https://relay.example.org   # propose a relay to bob
 ./target/debug/kast -p bob relay alice accept             # or decline; `off` stops it, no argument shows it
 ./target/debug/kast -p alice send bob --file report.pdf   # any file up to 8 MiB, under its own name
 ./target/debug/kast -p alice unsend bob 12                # ask bob's client to remove your message #12

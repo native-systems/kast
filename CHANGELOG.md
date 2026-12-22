@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- Personal relay: a server of yours that joins the Veilid network in your
+  phone's place (Settings → Personal relay; the relay needs `--node`). The
+  phone keeps one light connection to it. It cannot read one-to-one
+  messages, pictures, files or calls; it can read groups.
+- Offer your relay to a contact for pictures, files and calls, from their
+  details, or to every contact with one switch. This replaces typing a relay
+  address per contact. Between two people who both have a relay, these
+  travel from relay to relay, and neither relay sees the other person's
+  phone.
+- A message that reached a contact's relay while their phone was away is
+  shown as held, with one tick; their conversation says they are away.
+- The list says when the phone is connected through its relay, and warns in
+  red, with a banner, when the relay cannot be reached.
+- Settings → Data usage: what Kast sent and received today, over the last
+  7, 30 and 90 days and day by day, with the part on metered networks and
+  the part while using a relay.
+- Notices in a conversation (keys, relays, calls, group changes) no longer
+  carry an icon.
+- Search across conversations and messages from the list.
+- Leave the call screen during a call to read and write; a bar at the top
+  leads back.
 - Voice calls between two contacts who share a private relay. The sound is
   encrypted end to end with a key made for each call; the relay forwards it
   and cannot listen. Relays gain `--max-calls`.

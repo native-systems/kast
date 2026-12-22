@@ -1,0 +1,85 @@
+// Searching names and messages from the home page.
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kast_app/chat_engine.dart';
+import 'package:kast_app/search.dart';
+
+const _k = 'KOLgabi9_VOROD-TZ1C1YCEc1mYPMCinPYf-ghFt7GM';
+const _s = '1oaPUWhgifBbNLFtCuh1mdSO0UPOlgjFf6IJKeP2eII';
+
+Conversation _conv(String name, List<ChatMessage> messages) => Conversation(
+  name: name,
+  id: name,
+  record: 'VLD0:$_k:$_s',
+  writer: 'VLD0:$_k:$_s',
+  side: 0,
+  identity: 'VLD0:$_k:$_s',
+)..messages.addAll(messages);
+
+ChatMessage _m(int ts, String text, {bool event = false}) =>
+    ChatMessage(mine: false, seq: ts, ts: ts, text: text, event: event);
+
+void main() {
+  final all = [
+    _conv('Ana Lima', [_m(10, 'See you at the station'), _m(30, 'Train at 9')]),
+    _conv('Station crew', [
+      _m(20, 'Who brings the keys?'),
+      _m(40, 'Ana left the group', event: true),
+    ]),
+  ];
+
+  test('an empty query finds nothing', () {
+    expect(search(all, '  ').isEmpty, isTrue);
+  });
+
+  test('names and messages, whatever the case', () {
+    final r = search(all, 'STATION');
+    expect(r.conversations.map((c) => c.name), ['Station crew']);
+    expect(r.messages.map((h) => h.message.text), ['See you at the station']);
+  });
+
+  test('every word must be there, in any order', () {
+    expect(search(all, 'keys who').messages.single.conv.name, 'Station crew');
+    expect(search(all, 'keys train').isEmpty, isTrue);
+  });
+
+  test('notes are not searched', () {
+    expect(search(all, 'left the group').isEmpty, isTrue);
+  });
+
+  test('newest message first', () {
+    final r = search(all, 'a');
+    expect(r.messages.first.message.ts, 30);
+  });
+
+  test('a file is found by its name', () {
+    final c = _conv('Bo', [
+      ChatMessage(
+        mine: true,
+        seq: 1,
+        ts: 1,
+        text: '',
+        media: {'t': 'file', 'f': 'invoice-march.pdf'},
+      ),
+    ]);
+    expect(search([c], 'invoice').messages.single.text, 'invoice-march.pdf');
+  });
+
+  test('the list is cut and says so', () {
+    final c = _conv('Many', [for (var i = 0; i < 80; i++) _m(i, 'word $i')]);
+    final r = search([c], 'word');
+    expect(r.messages.length, searchMost);
+    expect(r.more, isTrue);
+    expect(r.messages.first.message.ts, 79);
+  });
+
+  test('the snippet starts near the match', () {
+    final long = '${'x' * 60} needle and more';
+    final (piece, at) = searchSnippet(long, ['needle']);
+    expect(piece.startsWith('…'), isTrue);
+    expect(piece.substring(at!.$1, at.$2), 'needle');
+    final (short, here) = searchSnippet('a needle', ['needle']);
+    expect(short, 'a needle');
+    expect(short.substring(here!.$1, here.$2), 'needle');
+  });
+}

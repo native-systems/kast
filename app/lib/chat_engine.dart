@@ -37,6 +37,8 @@ import 'call.dart';
 import 'extra_layer.dart';
 import 'group_move.dart';
 import 'relay.dart';
+import 'relay_net.dart';
+import 'usage.dart';
 
 /// Subkeys per side in new conversations. Veilid limits each value to 1 MiB
 /// divided by the record's subkey count, so more subkeys keep more messages
@@ -419,11 +421,13 @@ class Conversation {
     c.unread = (j['unread'] as int?) ?? 0;
     c.archived = (j['archived'] as bool?) ?? false;
     c.created = j['created'] as int?;
+    c.relayRefused = (j['relay_refused'] as bool?) ?? false;
     final relay = j['relay'] as Map<String, dynamic>?;
     if (relay != null) {
       c.relayUrl = relay['url'] as String?;
       c.relaySecret = relay['secret'] as String?;
       c.relayState = relay['state'] as String?;
+      c.relayHome = (relay['home'] as bool?) ?? false;
     }
     c.profileSent = (j['profile_sent'] as int?) ?? 0;
     c.peerName = j['peer_name'] as String?;
@@ -550,6 +554,14 @@ class Conversation {
   String? relaySecret;
   String? relayState;
 
+  /// Whether that relay is the personal relay of one of the two, offered
+  /// without being asked for
+  bool relayHome = false;
+
+  /// Whether one of the two said no to a relay, or stopped one: ours is
+  /// then not offered again unless we ask for it
+  bool relayRefused = false;
+
   bool get relayOn => relayState == 'on';
 
   /// The relay's host, for showing
@@ -599,6 +611,10 @@ class Conversation {
   String? peerRouteB64;
   RouteId? peerRoute;
 
+  /// Whether the contact's relay last answered for them: they have a relay
+  /// and their phone was not connected to it
+  bool peerHeld = false;
+
   int get peerSide => 1 - side;
 
   /// When the conversation last saw a message, for sorting
@@ -635,7 +651,13 @@ class Conversation {
     if (created != null) 'created': created,
     'profile_sent': profileSent,
     if (relayState != null)
-      'relay': {'url': relayUrl, 'secret': relaySecret, 'state': relayState},
+      'relay': {
+        'url': relayUrl,
+        'secret': relaySecret,
+        'state': relayState,
+        if (relayHome) 'home': true,
+      },
+    if (relayRefused) 'relay_refused': true,
     if (peerName != null) 'peer_name': peerName,
     if (avatar != null) 'avatar': avatar,
     if (chosenAvatar != null) 'chosen_avatar': chosenAvatar,
@@ -829,6 +851,14 @@ class ChatEngine extends ChangeNotifier {
   static const _mediaChunks = 32;
   static const _mediaChunk = 32768 - _valueOverhead;
 
+  /// Whether the personal relay is set, wanted, and not answering
+  bool get relayDown =>
+      viaRelay &&
+      homeRelayProblem != null &&
+      !offline &&
+      !meteredHold &&
+      phase != EnginePhase.ready;
+
   Link get link => offline
       ? Link.offline
       : meteredHold
@@ -856,8 +886,34 @@ class ChatEngine extends ChangeNotifier {
   Timer? _routeRetry;
 
   late File _profileFile;
+
+  /// Where network operations go: Veilid on this phone, or the node of the
+  /// personal relay
   late VeilidRoutingContext _rc;
+  late VeilidRoutingContext _localRc;
   late VeilidCryptoSystem _cs;
+
+  /// The personal relay, if one is set: its address and the secret of our
+  /// account on it. With one, this phone never joins Veilid itself.
+  String? homeRelayUrl;
+  String? homeRelaySecret;
+  bool get viaRelay => homeRelayUrl != null && homeRelaySecret != null;
+  String get homeRelayHost => Uri.tryParse(homeRelayUrl ?? '')?.host ?? '';
+  RelayNet? _relay;
+
+  /// Which run of the relay's node we last talked to: a new one has
+  /// forgotten everything we had open
+  String? _relayBoot;
+  Timer? _relayRetry;
+  int _relayFails = 0;
+
+  /// Why the relay could not be reached last time, for the settings page
+  String? homeRelayProblem;
+
+  /// Whether our relay is offered to every contact without being asked
+  /// for. Off, it is offered one contact at a time, from their details:
+  /// an offer tells the contact the relay's address.
+  bool offerRelayToAll = false;
   RouteBlob? _ownRoute;
   Timer? _pollTimer;
   StreamSubscription<VeilidUpdate>? _updates;
@@ -922,6 +978,7 @@ class ChatEngine extends ChangeNotifier {
     _profileFile = File('${dir.path}/kast_profile_v3.json');
     _sealedFile = File('${dir.path}/kast_profile_v4.bin');
     _mediaDir = Directory('${dir.path}/media');
+    unawaited(_loadUsage(dir));
     final String text;
     if (_sealedFile.existsSync()) {
       try {
@@ -963,6 +1020,11 @@ class ChatEngine extends ChangeNotifier {
     _askedMetered = (j['metered_asked'] as bool?) ?? false;
     showDetails = (j['show_details'] as bool?) ?? false;
     hidePresence = (j['hide_presence'] as bool?) ?? false;
+    if (j['home_relay'] case final Map<String, dynamic> home) {
+      homeRelayUrl = home['url'] as String?;
+      homeRelaySecret = home['secret'] as String?;
+      offerRelayToAll = (home['offer_all'] as bool?) ?? false;
+    }
     unarchiveOnMessage = (j['unarchive_on_message'] as bool?) ?? true;
 
     conversations.addAll(
@@ -1007,6 +1069,12 @@ class ChatEngine extends ChangeNotifier {
         'show_details': showDetails,
         'hide_presence': hidePresence,
         'unarchive_on_message': unarchiveOnMessage,
+        if (viaRelay)
+          'home_relay': {
+            'url': homeRelayUrl,
+            'secret': homeRelaySecret,
+            if (offerRelayToAll) 'offer_all': true,
+          },
 
         'contacts': conversations.map((c) => c.toJson()).toList(),
       }),
@@ -1122,8 +1190,9 @@ class ChatEngine extends ChangeNotifier {
       final started = Stopwatch()..start();
       final stream = await Veilid.instance.startupVeilidCore(config);
       _updates = stream.listen(_onUpdate);
-      _rc = await Veilid.instance.routingContext();
+      _localRc = await Veilid.instance.routingContext();
       _cs = await Veilid.instance.getCryptoSystem(cryptoKindVLD0);
+      _useNet();
       await _refreshMetered();
       if (backgroundReceive && !offline) {
         await _setService(running: true);
@@ -1139,18 +1208,23 @@ class ChatEngine extends ChangeNotifier {
         );
         return;
       }
-      await Veilid.instance.attach();
-      _setStatus(EnginePhase.starting, 'Attaching to the Veilid network…');
-      final state = await Veilid.instance.waitForAttachmentCondition(
-        condition: const VeilidStateAttachmentCondition(
-          optMinState: AttachmentState.attachedWeak,
-          optPublicInternetReady: true,
-        ),
-        timeout: const Duration(seconds: 180),
+      _setStatus(
+        EnginePhase.starting,
+        viaRelay
+            ? 'Connecting to your relay…'
+            : 'Attaching to the Veilid network…',
       );
+      if (viaRelay) {
+        // A relay that is down must not keep the app from starting: go on
+        // without the network and keep trying
+        _suspended = true;
+        await _relayResume();
+        return;
+      }
+      final how = await _attach();
       _log(
         'attached in ${(started.elapsedMilliseconds / 1000).toStringAsFixed(1)}s '
-        '(${state.state.name})',
+        '($how)',
       );
       unawaited(_logNodeInfo());
 
@@ -1159,8 +1233,7 @@ class ChatEngine extends ChangeNotifier {
       for (final c in conversations) {
         await _open(c);
       }
-      // Watches are best-effort, so poll as a fallback
-      _pollTimer = Timer.periodic(_pollInterval, (_) => _syncAll());
+      _startPolling();
       _setStatus(EnginePhase.ready, 'Ready');
       // In case the network became metered or the app left the screen meanwhile
       unawaited(_serial('disconnect', _suspend));
@@ -1168,6 +1241,243 @@ class ChatEngine extends ChangeNotifier {
       _setStatus(EnginePhase.failed, 'Startup failed: $e');
     } finally {
       _startup.complete();
+    }
+  }
+
+  // ------------------------------------------------- one network or the other
+
+  /// Point network operations at the relay if one is set, or at Veilid here
+  void _useNet() {
+    final url = homeRelayUrl;
+    final secret = homeRelaySecret;
+    if (url == null || secret == null) {
+      _relay = null;
+      _rc = _localRc;
+      return;
+    }
+    final net = RelayNet(
+      url: url,
+      secret: secret,
+      onUpdate: _onUpdate,
+      onAttached: (attached) => _log(
+        attached
+            ? 'the relay is back on the network'
+            : 'the relay lost the network',
+      ),
+      onLost: _relayLost,
+    );
+    _relay = net;
+    _rc = net;
+  }
+
+  /// How often the relay writes to an idle connection, in seconds: often
+  /// while someone is looking, rarely in the background, where each write
+  /// wakes the phone's radio
+  int get _relayBeat => inForeground ? 30 : 240;
+
+  /// Join the network: Veilid itself, or the connection to the relay.
+  /// Returns a word on how it went, for the log.
+  Future<String> _attach({
+    Duration timeout = const Duration(seconds: 180),
+  }) async {
+    if (_relay != null) {
+      throw StateError('with a relay, _relayConnect joins the network');
+    }
+    await Veilid.instance.attach();
+    final state = await Veilid.instance.waitForAttachmentCondition(
+      condition: const VeilidStateAttachmentCondition(
+        optMinState: AttachmentState.attachedWeak,
+        optPublicInternetReady: true,
+      ),
+      timeout: timeout,
+    );
+    return state.state.name;
+  }
+
+  /// Leave the network. A relay keeps everything open for our return.
+  Future<void> _detach() async {
+    final relay = _relay;
+    if (relay != null) {
+      await relay.disconnect();
+    } else {
+      await Veilid.instance.detach();
+    }
+  }
+
+  Future<RouteBlob> _netNewRoute() =>
+      _relay?.newPrivateRoute() ?? Veilid.instance.newPrivateRoute();
+
+  Future<void> _netReleaseRoute(RouteId route) =>
+      _relay?.releasePrivateRoute(route) ??
+      Veilid.instance.releasePrivateRoute(route);
+
+  Future<RouteId> _netImportRoute(Uint8List blob) =>
+      _relay?.importRemotePrivateRoute(blob) ??
+      Veilid.instance.importRemotePrivateRoute(blob);
+
+  /// Write a value. Veilid hands back a value when the network already
+  /// holds a newer one than this node knew of, which happens after the
+  /// writing moved between this phone and a relay: the node has then caught
+  /// up, and the write is made again on top.
+  Future<void> _setValue(RecordKey key, int subkey, Uint8List data) async {
+    for (var attempt = 0; attempt < 4; attempt++) {
+      final newer = await _rc.setDHTValue(key, subkey, data);
+      if (newer == null || listEquals(newer.data, data)) return;
+    }
+    throw StateError('the network keeps a newer value at subkey $subkey');
+  }
+
+  /// Watches are best-effort, so poll as a fallback. A relay does that
+  /// itself, on its own connection, and only says what changed.
+  void _startPolling() {
+    _pollTimer?.cancel();
+    if (_relay == null) {
+      _pollTimer = Timer.periodic(_pollInterval, (_) => _syncAll());
+    }
+  }
+
+  /// Connect to the relay and bring every conversation up to date: all of
+  /// them if the relay's node has forgotten us, or else only what it says
+  /// changed while we were away.
+  Future<void> _relayConnect() async {
+    final relay = _relay!;
+    final sw = Stopwatch()..start();
+    final hello = await relay.connect(beat: _relayBeat);
+    if (!hello.attached) {
+      // Its node is still joining the network; operations would only fail
+      for (var i = 0; i < 90 && !await relay.attached(); i++) {
+        await Future<void>.delayed(const Duration(seconds: 2));
+      }
+    }
+    final known = hello.boot == _relayBoot && hello.records > 0;
+    _relayBoot = hello.boot;
+    _log(
+      'relay connected in ${sw.elapsedMilliseconds} ms '
+      '(${known ? '${hello.dirty.length} changed while away' : 'starting afresh'})',
+    );
+    if (!known) {
+      // Nothing of ours is open there: start over
+      _ownRoute = null;
+      _opened.clear();
+      for (final c in conversations) {
+        c
+          ..open = false
+          ..peerRoute = null
+          ..peerRouteB64 = null;
+      }
+      await _newRoute();
+      for (final c in List.of(conversations)) {
+        await _open(c);
+      }
+      return;
+    }
+    final own = _ownRoute;
+    final routeGone =
+        own == null || !hello.routes.contains(own.routeId.toString());
+    if (routeGone) {
+      _ownRoute = null;
+      await _newRoute();
+    }
+    for (final c in List.of(conversations)) {
+      if (!c.open) {
+        await _open(c);
+        continue;
+      }
+      try {
+        final peer = c.peerRoute?.toString();
+        final peerGone = peer != null && hello.deadRemotes.contains(peer);
+        if (peerGone) {
+          c
+            ..peerRoute = null
+            ..peerRouteB64 = null;
+        }
+        if (routeGone) await _writeHeader(c);
+        final keys = c.isGroup ? c.group!.members.keys : [c.key.toString()];
+        final changed = hello.dirty.any(
+          (d) => keys.any((k) => _sameRecord(k, d)),
+        );
+        if (changed || peerGone || c.isGroup && hello.dirty.isNotEmpty) {
+          await _sync(c);
+        }
+      } on Object catch (e) {
+        _log('${c.name}: could not refresh: $e');
+      }
+    }
+  }
+
+  /// Ask over the contact's route whether their phone is there. A phone
+  /// answers itself; a relay answers "held" for one that is away. Nothing
+  /// is asked of a contact who publishes no route.
+  void probePresence(Conversation c) {
+    final route = c.peerRoute;
+    if (route == null || c.isGroup || link != Link.online) return;
+    unawaited(
+      _rc
+          .appCall(
+            TargetRouteId(routeId: route),
+            utf8.encode(jsonEncode({'c': c.id, 'ping': 1})),
+          )
+          .then((answer) {
+            final held = utf8.decode(answer, allowMalformed: true) == 'held';
+            if (c.peerHeld != held) {
+              c.peerHeld = held;
+              notifyListeners();
+            }
+          }, onError: (Object _) {}),
+    );
+  }
+
+  /// Open the listening connection again with the heartbeat that suits
+  /// where the app is now: on screen or in the background.
+  Future<void> _relayRebeat() async {
+    final relay = _relay;
+    if (relay == null || _suspended || !relay.connected) return;
+    if (relay.beat == _relayBeat) return;
+    try {
+      await _relayConnect();
+    } on Object catch (e) {
+      _log('relay: could not reconnect: $e');
+      _suspended = true;
+      await _relayResume();
+    }
+  }
+
+  /// The connection to the relay died. Try again, less and less often.
+  void _relayLost() {
+    if (_suspended || _relay == null) return;
+    _log('connection to the relay lost');
+    _suspended = true;
+    _setStatus(EnginePhase.starting, 'Reconnecting to your relay…');
+    _serial('reconnect', _relayResume);
+  }
+
+  /// Like [_resume] for a relay, and it keeps trying if the relay is not
+  /// there
+  Future<void> _relayResume() async {
+    _relayRetry?.cancel();
+    if (!_suspended || _wantDetached || _relay == null) {
+      return;
+    }
+    try {
+      await _relayConnect();
+      _suspended = false;
+      _relayFails = 0;
+      homeRelayProblem = null;
+      _setStatus(EnginePhase.ready, 'Ready');
+      _offerHomeRelay();
+      // In case the app left the screen meanwhile
+      unawaited(_serial('disconnect', _suspend));
+    } on Object catch (e) {
+      await _relay?.disconnect();
+      _relayFails++;
+      homeRelayProblem = '$e';
+      final wait = min(5 * (1 << min(_relayFails, 4)), 60);
+      _log('relay not reached ($e); trying again in $wait s');
+      _setStatus(EnginePhase.starting, 'Your relay is not answering…');
+      _relayRetry = Timer(
+        Duration(seconds: wait),
+        () => _serial('reconnect', _relayResume),
+      );
     }
   }
 
@@ -1321,6 +1631,19 @@ class ChatEngine extends ChangeNotifier {
     if (backgroundReceive || !_suspended) return 'skipped: already connected';
     final sw = Stopwatch()..start();
     final before = conversations.fold(0, (n, c) => n + c.unread);
+    final relay = _relay;
+    if (relay != null) {
+      // The relay says what changed since last time: a short visit
+      try {
+        await _relayConnect();
+      } on Object catch (e) {
+        return 'failed: relay not reached ($e)';
+      } finally {
+        await relay.disconnect();
+      }
+      final fresh = conversations.fold(0, (n, c) => n + c.unread) - before;
+      return '$fresh new in ${sw.elapsedMilliseconds} ms, through the relay';
+    }
     await Veilid.instance.attach();
     RouteBlob? probe;
     try {
@@ -1833,6 +2156,71 @@ class ChatEngine extends ChangeNotifier {
     }
   }
 
+  // ------------------------------------------------------------ data usage
+
+  /// What the app has sent and received, per day
+  Usage usage = Usage();
+  File? _usageFile;
+  Timer? _usageTimer;
+  int _usageSaved = 0;
+
+  Future<void> _loadUsage(Directory dir) async {
+    _usageFile = File('${dir.path}/usage.json');
+    try {
+      if (_usageFile!.existsSync()) {
+        usage = Usage.fromJson(
+          jsonDecode(await _usageFile!.readAsString()) as Map<String, dynamic>,
+        );
+      }
+    } on Object catch (e) {
+      _log('data usage not read, starting afresh: $e');
+    }
+    _usageTimer?.cancel();
+    _usageTimer = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) => sampleUsage(),
+    );
+    await sampleUsage();
+  }
+
+  /// Read Android's counters into today's total. Saved at most once a minute
+  /// unless [save] asks for it now.
+  Future<void> sampleUsage({bool save = false}) async {
+    final file = _usageFile;
+    if (file == null) return;
+    try {
+      final split = await _native.invokeListMethod<int>('trafficSplit');
+      if (split == null || split.length != 2) return;
+      final now = DateTime.now();
+      final changed = usage.sample(
+        split[0],
+        split[1],
+        now,
+        metered: metered,
+        relay: viaRelay,
+      );
+      final ms = now.millisecondsSinceEpoch;
+      if (changed && (save || ms - _usageSaved > 60000)) {
+        _usageSaved = ms;
+        await file.writeAsString(jsonEncode(usage.toJson()), flush: true);
+      }
+    } on Object {
+      // Not worth a word in the log every half minute
+    }
+  }
+
+  Future<void> resetUsage() async {
+    await sampleUsage();
+    usage.reset(DateTime.now());
+    _usageSaved = DateTime.now().millisecondsSinceEpoch;
+    try {
+      await _usageFile?.writeAsString(jsonEncode(usage.toJson()), flush: true);
+    } on Object catch (e) {
+      _log('data usage not saved: $e');
+    }
+    notifyListeners();
+  }
+
   /// Called when the app moves on or off the screen.
   void setForeground(bool foreground) {
     if (inForeground == foreground) {
@@ -1840,6 +2228,8 @@ class ChatEngine extends ChangeNotifier {
     }
     inForeground = foreground;
     _log(foreground ? 'app on screen' : 'app left the screen');
+    // Android may stop the app at any time once it is off the screen
+    unawaited(sampleUsage(save: !foreground));
     if (foreground) {
       // The banner in the app takes over from the notification
       unawaited(
@@ -1852,6 +2242,7 @@ class ChatEngine extends ChangeNotifier {
       // Always queued: it runs after any disconnect still in progress, and
       // does nothing if the node is connected
       _serial('reconnect', _resume);
+      _serial('relay beat', _relayRebeat);
     } else {
       if (meteredPolicy == MeteredPolicy.manual && allowMetered) {
         // A connection made by hand ends when the app leaves the screen
@@ -1862,6 +2253,8 @@ class ChatEngine extends ChangeNotifier {
       if (!backgroundReceive || meteredHold) {
         // No grace period: Android may freeze the app within seconds
         _serial('disconnect', _suspend);
+      } else {
+        _serial('relay beat', _relayRebeat);
       }
     }
   }
@@ -1874,8 +2267,9 @@ class ChatEngine extends ChangeNotifier {
     _suspended = true;
     _pollTimer?.cancel();
     _routeRetry?.cancel();
+    _relayRetry?.cancel();
     final sw = Stopwatch()..start();
-    await Veilid.instance.detach();
+    await _detach();
     _setStatus(
       EnginePhase.starting,
       offline || meteredHold
@@ -1890,15 +2284,14 @@ class ChatEngine extends ChangeNotifier {
       return;
     }
     final sw = Stopwatch()..start();
-    _setStatus(EnginePhase.starting, 'Reconnecting…');
-    await Veilid.instance.attach();
-    await Veilid.instance.waitForAttachmentCondition(
-      condition: const VeilidStateAttachmentCondition(
-        optMinState: AttachmentState.attachedWeak,
-        optPublicInternetReady: true,
-      ),
-      timeout: const Duration(seconds: 180),
+    _setStatus(
+      EnginePhase.starting,
+      viaRelay ? 'Connecting to your relay…' : 'Reconnecting…',
     );
+    if (_relay != null) {
+      return _relayResume();
+    }
+    await _attach();
     _suspended = false;
     _log('reattached in ${sw.elapsedMilliseconds} ms');
     // Routes and watches do not survive a detach
@@ -1925,8 +2318,7 @@ class ChatEngine extends ChangeNotifier {
         _log('${c.name}: could not refresh: $e');
       }
     }
-    _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(_pollInterval, (_) => _syncAll());
+    _startPolling();
     _setStatus(EnginePhase.ready, 'Ready');
     _log('caught up in ${sw.elapsedMilliseconds} ms');
   }
@@ -1949,16 +2341,12 @@ class ChatEngine extends ChangeNotifier {
     _ownRoute = null;
     if (old != null) {
       try {
-        await Veilid.instance.releasePrivateRoute(old.routeId);
+        await _netReleaseRoute(old.routeId);
       } on Object catch (_) {}
     }
     final sw = Stopwatch()..start();
     try {
-      _ownRoute = await _retry(
-        'create route',
-        Veilid.instance.newPrivateRoute,
-        attempts: 5,
-      );
+      _ownRoute = await _retry('create route', _netNewRoute, attempts: 5);
       _log('route created in ${sw.elapsedMilliseconds} ms');
     } on Object catch (_) {
       _log('no route yet; receiving through the DHT until one can be built');
@@ -2123,7 +2511,7 @@ class ChatEngine extends ChangeNotifier {
       }
       await _retry(
         'publish group header',
-        () => _rc.setDHTValue(c.key, 0, Uint8List.fromList(bytes)),
+        () => _setValue(c.key, 0, Uint8List.fromList(bytes)),
       );
       g.acksSent = acks;
       return;
@@ -2149,11 +2537,7 @@ class ChatEngine extends ChangeNotifier {
     }
     await _retry(
       'publish header',
-      () => _rc.setDHTValue(
-        c.key,
-        c.headerSlot(c.side),
-        Uint8List.fromList(bytes),
-      ),
+      () => _setValue(c.key, c.headerSlot(c.side), Uint8List.fromList(bytes)),
     );
     c.ackSent = ack;
   }
@@ -3074,6 +3458,7 @@ class ChatEngine extends ChangeNotifier {
       _log('${c.name}: accepted the invite');
       await _saveProfile();
       notifyListeners();
+      _offerHomeRelay();
     } else if (c.peerIdentity != peerId) {
       if (!c.identityChanged) {
         c.identityChanged = true;
@@ -3088,9 +3473,7 @@ class ChatEngine extends ChangeNotifier {
       c.peerRoute = null;
     } else if (route != c.peerRouteB64) {
       try {
-        c.peerRoute = await Veilid.instance.importRemotePrivateRoute(
-          base64.decode(route),
-        );
+        c.peerRoute = await _netImportRoute(base64.decode(route));
         c.peerRouteB64 = route;
         _log('${c.name}: route found; direct delivery available');
       } on Object catch (e) {
@@ -3275,12 +3658,206 @@ class ChatEngine extends ChangeNotifier {
   bool _fetchUnasked(ChatMessage m) =>
       m.overVeilid || (m.overRelay && (_convOf(m)?.relayOn ?? false));
 
-  Uri _relayUri(Conversation c, [String rest = '']) =>
-      Uri.parse('${c.relayUrl}/c/${relayChannel(c.relaySecret!)}$rest');
+  /// Whether requests to the conversation's relay go through our own: so
+  /// that a contact's relay sees our relay's address, never this phone's
+  bool _viaHome(Conversation c) => viaRelay && c.relayUrl != homeRelayUrl;
 
-  Map<String, String> _relayAuth(Conversation c) => {
-    'Authorization': 'Bearer ${c.relaySecret}',
-  };
+  Uri _relayUri(Conversation c, [String rest = '']) {
+    final direct = Uri.parse(
+      '${c.relayUrl}/c/${relayChannel(c.relaySecret!)}$rest',
+    );
+    return _viaHome(c)
+        ? relayVia(homeRelayUrl!, relayChannel(homeRelaySecret!)!, direct)
+        : direct;
+  }
+
+  Map<String, String> _relayAuth(Conversation c) => _viaHome(c)
+      ? {
+          'Authorization': 'Bearer $homeRelaySecret',
+          'X-Kast-Auth': 'Bearer ${c.relaySecret}',
+        }
+      : {'Authorization': 'Bearer ${c.relaySecret}'};
+
+  // -------------------------------------------------------- personal relay
+
+  /// Start using a personal relay: open an account on it, then move this
+  /// phone's network connection there. Returns what went wrong, or null.
+  Future<String?> setHomeRelay(String address, String setupKey) async {
+    final url = relayAddress(address);
+    if (url == null) return 'That is not a valid address';
+    try {
+      final info = jsonDecode(
+        utf8.decode(await _http('GET', Uri.parse('$url/'))),
+      );
+      if (info is! Map || info['kast_relay'] != 1) {
+        return 'That address is not a Kast relay';
+      }
+      if (info['node'] != true) {
+        return 'That relay does not run a node: start it with --node';
+      }
+    } on Object catch (e) {
+      _log('relay $url: $e');
+      return 'Could not reach that relay';
+    }
+    final secret = hexOf(await _cs.randomBytes(32));
+    try {
+      await _http(
+        'PUT',
+        Uri.parse('$url/a/${relayChannel(secret)}'),
+        headers: {
+          'Authorization': 'Bearer $secret',
+          'X-Kast-Setup': setupKey.trim(),
+        },
+      );
+    } on Object catch (e) {
+      _log('relay $url: account not opened: $e');
+      return '$e'.contains('403')
+          ? 'The relay refused: check its setup key'
+          : '$e'.contains('507')
+          ? 'That relay has no room for another account'
+          : 'The relay did not open an account';
+    }
+    final left = viaRelay ? _leaveHomeRelay() : null;
+    homeRelayUrl = url;
+    homeRelaySecret = secret;
+    offerRelayToAll = false;
+    await _saveProfile();
+    _log('personal relay set: ${Uri.parse(url).host}');
+    await _switchNet();
+    await left?.call();
+    return null;
+  }
+
+  /// Stop using the personal relay and join Veilid from this phone again.
+  Future<void> removeHomeRelay() async {
+    if (!viaRelay) return;
+    final left = _leaveHomeRelay();
+    homeRelayUrl = null;
+    homeRelaySecret = null;
+    homeRelayProblem = null;
+    await _saveProfile();
+    _log('personal relay removed');
+    await _switchNet();
+    await left();
+  }
+
+  /// What must be settled when our relay is no longer ours. Returns the part
+  /// to run once the network has been switched: telling contacts needs a
+  /// network, and the one we are leaving forgets us as its account goes.
+  Future<void> Function() _leaveHomeRelay() {
+    final url = homeRelayUrl!;
+    final secret = homeRelaySecret!;
+    final ours = <Conversation>[];
+    for (final c in List.of(conversations)) {
+      if (c.relayState == null) continue;
+      if (c.relayUrl == url) {
+        // The channel is on the relay we are leaving
+        ours.add(c);
+      } else if (c.relayOn) {
+        // Reached through our relay until now. Directly, that relay would
+        // see this phone's address: that is for the user to decide.
+        c.relayState = 'asked';
+        _event(
+          c,
+          'Without your relay, ${c.relayHost} would see your network '
+          'address. Answer in the contact details.',
+        );
+      }
+    }
+    return () async {
+      for (final c in ours) {
+        await stopRelay(c);
+      }
+      // Best effort: the relay closes what it held open for us
+      unawaited(
+        _http(
+          'DELETE',
+          Uri.parse('$url/a/${relayChannel(secret)}'),
+          headers: {'Authorization': 'Bearer $secret'},
+        ).then((_) {}, onError: (Object _) {}),
+      );
+    };
+  }
+
+  /// Leave one network and join the other, opening every conversation
+  /// again there.
+  Future<void> _switchNet() => _serial('switch network', () async {
+    _pollTimer?.cancel();
+    _routeRetry?.cancel();
+    _relayRetry?.cancel();
+    if (!_suspended) {
+      try {
+        await _detach();
+      } on Object catch (e) {
+        _log('leaving the network: $e');
+      }
+    }
+    _ownRoute = null;
+    _relayBoot = null;
+    _relayFails = 0;
+    _opened.clear();
+    for (final c in conversations) {
+      c
+        ..open = false
+        ..peerRoute = null
+        ..peerRouteB64 = null
+        ..peerHeld = false;
+    }
+    _useNet();
+    _suspended = true;
+    _setStatus(
+      EnginePhase.starting,
+      offline || meteredHold
+          ? _detachedStatus
+          : _wantDetached
+          ? 'Disconnected in background'
+          : 'Connecting…',
+    );
+    await _resume();
+  });
+
+  final Set<String> _offering = {};
+
+  Future<void> setOfferRelayToAll(bool value) async {
+    offerRelayToAll = value;
+    await _saveProfile();
+    notifyListeners();
+    _offerHomeRelay();
+  }
+
+  /// If the user chose so, offer our relay to every contact who has none
+  /// with us yet, for pictures, files and calls. Each is asked once; a no
+  /// is remembered.
+  void _offerHomeRelay() {
+    final url = homeRelayUrl;
+    if (url == null || !offerRelayToAll || link != Link.online) return;
+    for (final c in List.of(conversations)) {
+      if (c.isGroup ||
+          !c.open ||
+          !c.peerJoined ||
+          c.relayState != null ||
+          c.relayRefused ||
+          _offering.contains(c.id)) {
+        continue;
+      }
+      _offering.add(c.id);
+      unawaited(
+        proposeRelay(c, url, home: true).then((problem) {
+          _offering.remove(c.id);
+          if (problem != null) _log('${c.name}: relay not offered: $problem');
+        }),
+      );
+    }
+  }
+
+  /// Offer our relay to a contact who said no before, or whose relay we
+  /// stopped. Returns what went wrong, or null.
+  Future<String?> offerHomeRelay(Conversation c) async {
+    final url = homeRelayUrl;
+    if (url == null) return 'Set up a personal relay first';
+    c.relayRefused = false;
+    return proposeRelay(c, url, home: true);
+  }
 
   /// Propose a relay to a contact: open a channel on it, then tell them its
   /// address and secret. Returns what went wrong, or null.
@@ -3288,9 +3865,11 @@ class ChatEngine extends ChangeNotifier {
     Conversation c,
     String address, {
     String setupKey = '',
+    bool home = false,
   }) async {
     if (c.isGroup) return 'Relays are for one contact at a time';
     if (link != Link.online) return 'Connect first to propose a relay';
+    if (c.relayState != null) return 'There is already a relay with them';
     final url = relayAddress(address);
     if (url == null) return 'That is not a valid address';
     try {
@@ -3312,6 +3891,8 @@ class ChatEngine extends ChangeNotifier {
         headers: {
           'Authorization': 'Bearer $secret',
           if (setupKey.trim().isNotEmpty) 'X-Kast-Setup': setupKey.trim(),
+          // Our account on our own relay opens channels without its key
+          if (home) 'X-Kast-Account': homeRelaySecret!,
         },
       );
     } on Object catch (e) {
@@ -3320,14 +3901,37 @@ class ChatEngine extends ChangeNotifier {
           ? 'The relay refused: check its setup key'
           : 'The relay did not open a channel';
     }
+    if (c.relayState != null) {
+      // Their offer arrived while ours was being prepared: theirs stands
+      unawaited(
+        _http(
+          'DELETE',
+          Uri.parse('$url/c/${relayChannel(secret)}'),
+          headers: {'Authorization': 'Bearer $secret'},
+        ).then((_) {}, onError: (Object _) {}),
+      );
+      return null;
+    }
     c
       ..relayUrl = url
       ..relaySecret = secret
-      ..relayState = 'offered';
-    _event(c, 'You proposed a private relay at ${c.relayHost}');
+      ..relayState = 'offered'
+      ..relayHome = home;
+    _event(
+      c,
+      home
+          ? 'You offered ${c.name} your relay at ${c.relayHost}'
+          : 'You proposed a private relay at ${c.relayHost}',
+    );
     await _saveProfile();
     notifyListeners();
-    unawaited(_post(c, '', relay: {'t': 'offer', 'u': url, 's': secret}));
+    unawaited(
+      _post(
+        c,
+        '',
+        relay: {'t': 'offer', 'u': url, 's': secret, if (home) 'h': 1},
+      ),
+    );
     return null;
   }
 
@@ -3340,6 +3944,7 @@ class ChatEngine extends ChangeNotifier {
     } else {
       _event(c, 'You declined the private relay');
       _clearRelay(c);
+      c.relayRefused = true;
     }
     await _saveProfile();
     notifyListeners();
@@ -3357,6 +3962,7 @@ class ChatEngine extends ChangeNotifier {
     final auth = _relayAuth(c);
     _event(c, 'You stopped using the private relay');
     _clearRelay(c);
+    c.relayRefused = true;
     await _saveProfile();
     notifyListeners();
     unawaited(_post(c, '', relay: {'t': 'off'}));
@@ -3370,7 +3976,8 @@ class ChatEngine extends ChangeNotifier {
     c
       ..relayUrl = null
       ..relaySecret = null
-      ..relayState = null;
+      ..relayState = null
+      ..relayHome = false;
   }
 
   /// A contact said something about a private relay.
@@ -3380,23 +3987,59 @@ class ChatEngine extends ChangeNotifier {
         final url = relayAddress((ctl['u'] as String?) ?? '');
         final secret = (ctl['s'] as String?) ?? '';
         if (url == null || relayChannel(secret) == null) return;
+        final home = ctl['h'] == 1;
+        if (viaRelay && c.relayState == 'offered' && c.side == 0) {
+          // Both offered at once. The inviter's offer stands; they take it.
+          return;
+        }
+        if (c.relayState != null && c.relayUrl == homeRelayUrl && viaRelay) {
+          // Ours gives way: remove the channel we opened for it
+          unawaited(
+            _http(
+              'DELETE',
+              Uri.parse('${c.relayUrl}/c/${relayChannel(c.relaySecret!)}'),
+              headers: {'Authorization': 'Bearer ${c.relaySecret}'},
+            ).then((_) {}, onError: (Object _) {}),
+          );
+        }
         c
           ..relayUrl = url
           ..relaySecret = secret
-          ..relayState = 'asked';
-        _event(
-          c,
-          '${c.name} proposes a private relay at ${c.relayHost}. '
-          'Answer in the contact details.',
-        );
+          ..relayHome = home;
+        if (viaRelay) {
+          // Reached through our own relay, theirs never sees this phone:
+          // nothing to ask
+          c
+            ..relayState = 'on'
+            ..relayRefused = false;
+          _event(
+            c,
+            'Pictures, files and calls with ${c.name} now go from your '
+            'relay to theirs at ${c.relayHost}',
+          );
+          unawaited(_post(c, '', relay: {'t': 'accept'}));
+          c.messages.toList().forEach(_autoFetch);
+        } else {
+          c.relayState = 'asked';
+          _event(
+            c,
+            home
+                ? '${c.name} offers their relay at ${c.relayHost} for '
+                      'pictures, files and calls. Answer in the contact details.'
+                : '${c.name} proposes a private relay at ${c.relayHost}. '
+                      'Answer in the contact details.',
+          );
+        }
       case 'accept' when c.relayState == 'offered':
         c.relayState = 'on';
         _event(c, '${c.name} accepted the private relay');
       case 'decline' when c.relayState == 'offered':
         _clearRelay(c);
+        c.relayRefused = true;
         _event(c, '${c.name} declined the private relay');
       case 'off' when c.relayState != null:
         _clearRelay(c);
+        c.relayRefused = true;
         _event(c, '${c.name} stopped using the private relay');
       default:
         return;
@@ -3874,13 +4517,11 @@ class ChatEngine extends ChangeNotifier {
     _callSound('callSilence');
     notifyListeners();
     Future<WebSocket> open(bool up) async {
-      final uri = callUri(
-        conv.relayUrl!,
-        relayChannel(conv.relaySecret!)!,
-        c.id,
-        conv.side,
-        up,
+      final http = _relayUri(
+        conv,
+        '/call/${c.id}/${conv.side}/${up ? 'up' : 'down'}',
       );
+      final uri = http.replace(scheme: http.scheme == 'https' ? 'wss' : 'ws');
       Object? last;
       for (var i = 0; i < 4; i++) {
         try {
@@ -4202,8 +4843,10 @@ class ChatEngine extends ChangeNotifier {
       final address = media['u'] as String;
       final uri = Uri.parse(address);
       final Uint8List body;
+      var from = uri.host;
       final sw = Stopwatch()..start();
       if (m.overVeilid) {
+        from = 'the DHT';
         body = await _dhtGetMedia(
           address.substring(inDht.length),
           (media['c'] as int?) ?? 0,
@@ -4216,6 +4859,7 @@ class ChatEngine extends ChangeNotifier {
             'held by a private relay that is no longer set up',
           );
         }
+        from = _viaHome(c) ? '${c.relayHost}, through your relay' : c.relayHost;
         body = await _http(
           'GET',
           _relayUri(c, '/b/$id'),
@@ -4250,8 +4894,7 @@ class ChatEngine extends ChangeNotifier {
       await file.writeAsBytes(plain, flush: true);
       m.file = file.path;
       _log(
-        '${m.isFile ? 'file' : 'picture'} fetched from '
-        '${m.overVeilid ? 'the DHT' : uri.host}: '
+        '${m.isFile ? 'file' : 'picture'} fetched from $from: '
         '${plain.length} bytes in ${sw.elapsedMilliseconds} ms',
       );
     } on Object catch (e) {
@@ -4503,14 +5146,20 @@ class ChatEngine extends ChangeNotifier {
         unawaited(
           // Not counted as read: the peer replies before it has saved the
           // message, so only its header confirms that
-          _rc
-              .appCall(TargetRouteId(routeId: route), direct)
-              .then(
-                (_) => note(
-                  'acknowledged over route in ${sw.elapsedMilliseconds} ms',
-                ),
-                onError: (Object e) => note('route failed'),
-              ),
+          _rc.appCall(TargetRouteId(routeId: route), direct).then((answer) {
+            // Their relay answers "held" while their phone is away: the
+            // message waits for them, it has not reached them
+            final held = utf8.decode(answer, allowMalformed: true) == 'held';
+            if (c.peerHeld != held) {
+              c.peerHeld = held;
+              notifyListeners();
+            }
+            note(
+              held
+                  ? 'held by their relay'
+                  : 'acknowledged over route in ${sw.elapsedMilliseconds} ms',
+            );
+          }, onError: (Object e) => note('route failed')),
         );
       }
     }
@@ -4524,7 +5173,7 @@ class ChatEngine extends ChangeNotifier {
           ? c.ackedFloor
           : g.members.values.fold(1 << 62, (a, m) => min(a, m.acked));
       final (key, subkey) = await _place(c, seq, acked);
-      await _retry('store message', () => _rc.setDHTValue(key, subkey, stored));
+      await _retry('store message', () => _setValue(key, subkey, stored));
       await _writeHeader(c);
       if (key != c.key) {
         await _rc.flushDHTRecord(key, timeout: const Duration(seconds: 60));
@@ -4542,13 +5191,16 @@ class ChatEngine extends ChangeNotifier {
         }
       case VeilidAppCall(:final callId, :final message):
         // Acknowledge first so the sender is not kept waiting
+        final ok = utf8.encode('ok');
         unawaited(
-          Veilid.instance
-              .appCallReply(callId, utf8.encode('ok'))
+          (_relay?.appCallReply(callId, ok) ??
+                  Veilid.instance.appCallReply(callId, ok))
               .catchError((Object _) {}),
         );
         _serial('direct message', () async {
           final d = jsonDecode(utf8.decode(message)) as Map<String, dynamic>;
+          // Only asked whether we are there; the answer said so
+          if (d['ping'] == 1) return;
           final c = conversations.where((c) => c.id == d['c']).firstOrNull;
           if (c != null && c.peerJoined) {
             await _deliver(

@@ -32,15 +32,17 @@ credited in [docs/screenshots/CREDITS.md](docs/screenshots/CREDITS.md).
 - **Private by default on the device.** Conversations are encrypted at rest
   and left out of backups. Options hide notification text, block screenshots
   and hide whether you are online.
-- **Faster media between people who want it.** Two contacts can agree on a
-  small relay server that one of them runs. It holds their encrypted pictures
-  and files, never their messages, and cannot read what it holds.
-- **Voice calls** between two contacts who share such a relay, encrypted end
+- **A relay of your own, if you want one.** A small server you run can stay
+  on the network in your phone's place: far less data and battery, and
+  messages arrive at once. It cannot read your one-to-one messages. It also
+  carries pictures and files much faster than the network does.
+- **Voice calls** between two contacts who share a relay, encrypted end
   to end with a key made for each call.
+- **Search** across every conversation, on the device.
 
 <p>
   <img src="docs/screenshots/04-contact-details.png" width="24%" alt="Contact details with the safety code">
-  <img src="docs/screenshots/08-private-relay.png" width="24%" alt="A contact proposes a private relay">
+  <img src="docs/screenshots/08-private-relay.png" width="24%" alt="A contact offers a relay">
   <img src="docs/screenshots/09-settings.png" width="24%" alt="Settings">
   <img src="docs/screenshots/11-conversations-dark.png" width="24%" alt="The list of conversations in dark mode">
 </p>
@@ -144,9 +146,11 @@ client in `src/` (Rust) and the relay in `relay/` (Rust).
 - **Pictures and files over Veilid are slow**, and stay in the network until
   it drops them. Whether location data inside a photo is always removed
   before sending has not been checked.
-- **A private relay sees who uses it**: network addresses, sizes and times,
-  though not content. See [docs/RELAY.md](docs/RELAY.md).
-- **Voice calls need a private relay**, and ring only while the other phone
+- **A relay sees a lot.** One you share a channel on sees network addresses,
+  sizes and times. Your personal relay sees who you talk to and when, and it
+  can read your groups, though not your one-to-one messages, pictures, files
+  or calls. Run your own. See [docs/RELAY.md](docs/RELAY.md).
+- **Voice calls need a relay**, and ring only while the other phone
   is connected. No video and no group calls.
 - **Extra encryption is per contact and not for groups.** With post-quantum
   keys a message holds about 900 characters.

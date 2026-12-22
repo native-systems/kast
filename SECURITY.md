@@ -2,7 +2,7 @@
 
 This document says what Kast protects, with which algorithms, and where the
 protection stops. It describes the code in this repository: the Linux client
-(`src/main.rs`), the Android app (`app/`) and the optional private relay
+(`src/main.rs`), the Android app (`app/`) and the optional relay
 (`relay/`).
 
 Kast is new. Its protocol has not been reviewed by anyone outside the
@@ -17,7 +17,8 @@ anything that matters.
 | --- | --- |
 | Who can read a one-to-one message? | The two people in the conversation. |
 | Who can read a group message? | Anyone who holds the group's record keys: its members. See [Groups](#groups). |
-| Is there a server? | No. Messages are stored in Veilid's distributed hash table (DHT) and sent over Veilid routes. Two contacts can agree on a private relay for pictures and files; none is used otherwise. |
+| Is there a server? | Not unless you add one. Messages are stored in Veilid's distributed hash table (DHT) and sent over Veilid routes. You can set up a [personal relay](#personal-relay), a server of yours that joins Veilid in your phone's place and carries pictures, files and calls; none is used otherwise. |
+| What can a personal relay read? | Not your one-to-one messages, pictures, files or calls. It can read what is written in your groups, and it sees who you talk to and when. See [Personal relay](#personal-relay). |
 | What does the network see? | Encrypted values, their sizes and the times they change. Not names, not text. See [What others can observe](#what-others-can-observe). |
 | Does it resist a future quantum computer? | Not by default. A per-contact second layer adds that: see [Extra encryption](#extra-encryption). |
 | Is past traffic safe if a phone is seized later? | No. There is no forward secrecy: see [Known gaps](#known-gaps). |
@@ -194,9 +195,12 @@ stored either:
 
 - **in the DHT**, cut into parts of 32 kB across one or more records made for
   it, or
-- **on a private relay**, if the two contacts agreed on one. One side
-  proposes a relay's address; the other is shown it and must accept. The
-  proposer creates a channel named by the SHA-256 of a random 32-byte secret
+- **on a relay**, if the two contacts share a channel on one. One side
+  offers a relay: in the app, its owner's [personal relay](#personal-relay);
+  from the Linux client, any relay. The other is shown its address and must
+  accept, unless they reach it through a personal relay of their own, which
+  keeps their address from it. The
+  one who offers creates a channel named by the SHA-256 of a random 32-byte secret
   and sends the secret inside the conversation, signed and encrypted like any
   message. Each request to the channel presents the secret, which the relay
   hashes and compares in constant time; it keeps only the hash. So only the
@@ -222,8 +226,8 @@ attachment.
 
 ## Voice calls
 
-A call is possible only between two contacts who share a private relay, and
-only from the Android app.
+A call is possible only between two contacts who share a channel on a relay,
+and only from the Android app.
 
 **Signalling.** Ringing, answering, declining and hanging up are messages in
 the conversation, with a text that the apps recognise and do not show. They
@@ -259,6 +263,84 @@ same size. The relay can drop or delay frames, or end the call.
 - The phone does not ring unless Kast is connected when the call is made.
 - Android's echo canceller and noise filter process the sound on the device
   before it is encoded.
+
+## Personal relay
+
+A personal relay is a server that its owner sets up so that their phone no
+longer joins the Veilid network. The relay runs the Veilid node; the phone
+sends it each operation it would have done itself, and receives what the
+network sends over one connection it keeps open. The owner's contacts need
+do nothing and notice nothing, except that messages sent while the owner's
+phone is away are marked as held.
+
+**What stays on the phone.** Every key is still made on the phone, and every
+message is still signed and sealed there before anything is handed to the
+relay. Identity keys, the keys of the extra layer, picture keys and call
+keys never leave it.
+
+**What the relay is given.** To read and write the records of your
+conversations it needs their record keys, which contain Veilid's record
+encryption key, and the keypairs you write them with. It is given those,
+for every conversation and group you have. It also holds your route, the
+address at which your contacts reach you directly.
+
+**What follows from that.**
+
+| | A personal relay |
+| --- | --- |
+| One-to-one messages, pictures, files | cannot read: sealed with a key agreed between the two identities |
+| Anything under the extra layer | cannot read |
+| Calls | cannot hear: sealed with a key sent in the conversation |
+| Group messages, group pictures and files, member names | **can read**: a group's records are protected only by the record keys |
+| Conversation headers | can read: message counters, read confirmations, routes, public identity keys, the keys of extra pages |
+| Who you talk to, when, how much | sees all of it, for every conversation, and your phone's address |
+| Forging a one-to-one message from you | cannot: it lacks your identity key |
+| Posting in a group as you | **can**: a group message is authenticated by the writer key alone |
+| Withholding, delaying, dropping | can, in both directions, without either side being able to tell at once |
+| Damaging your records | can: it could overwrite a header or a message with rubbish; your contact's app would reject it, and the conversation would stall |
+
+A relay run by someone else is therefore someone who can read your groups
+and map your contacts. Kast's relay is built to be run by its user. The
+relay refuses to run a node without a setup key, so that nobody can open
+an account on it uninvited, and by default it takes four accounts.
+
+**The account.** The phone makes a random 32-byte secret; its SHA-256 names
+the account. Opening the account needs the relay's setup key, once, which
+the app does not keep. Every request after that presents the secret, which
+the relay hashes and compares in constant time. Whoever learns the secret
+can act as the phone towards the relay: read every header and group, and
+receive what arrives. Over plain HTTP anyone on the path can learn it, so a
+personal relay must be reached over HTTPS; the app warns about an `http://`
+address but does not refuse it. The secret is kept in the app's encrypted
+profile.
+
+**Several accounts on one relay** share its Veilid node. An account can only
+read or write a record it opened itself with the full key, and writes carry
+the account's own writer key, so two people on one relay who share a
+conversation do not get in each other's way. They are separated by the
+relay's bookkeeping, not by anything cryptographic: the relay's operator
+sees everything every account holds.
+
+**While the phone is away** the relay answers a message sent over your route
+with `held`, and the sender's app shows it as held by your relay, not as
+received. Read confirmations are still written by your phone only. Your
+contacts can tell that you use a relay, and, by asking over the route,
+whether your phone is connected to it right now: that is how the app shows
+"Online" truthfully for a contact behind a relay. "Hide when I'm online"
+publishes no route and so prevents both.
+
+**Reaching other relays.** A phone with a personal relay never connects to a
+contact's relay. Its own relay does, when asked for a channel there, so the
+contact's relay sees a server's address and not the phone's. The relay
+passes on only requests for a Kast relay's channels, with the secret of
+that channel, and refuses addresses inside its own network, so that an
+account cannot be used to reach what only the relay's machine can. Between
+two people who both have a relay, pictures, files and calls travel phone →
+relay → relay → phone, still sealed end to end.
+
+**If the relay is down** nothing is sent or received, and the app says so
+and keeps trying. It does not join Veilid by itself in the meantime.
+Messages sent to you meanwhile wait in the DHT as they always do.
 
 ## Your profile
 
@@ -394,8 +476,14 @@ Kast hides content, not all traffic patterns.
   independently, and Veilid does not claim to resist an adversary who can
   observe much of the network. Your internet provider can see that you use
   Veilid.
-- **A private relay**, if you agreed on one, sees addresses and timings as described
+- **A relay you share a channel on** sees addresses and timings as described
   under [Pictures](#pictures), and when you are in a [call](#voice-calls).
+  If you reach it through a personal relay of your own, the address it sees
+  is that relay's.
+- **Your personal relay**, if you set one up, sees all of your traffic
+  patterns, and more: see [Personal relay](#personal-relay). In exchange,
+  your phone's address is no longer seen by the Veilid network at all, only
+  by your relay.
 - **Whoever watches the network** between a phone and the relay sees the
   steady stream of a call, and so that a call is taking place.
 - **The QR scanner** in the app is Google's ML Kit, which reports usage
@@ -432,18 +520,26 @@ roughly in order of weight.
    long as the network keeps the record; how long that is while the sender
    stays offline has not been measured.
 9. **No app lock**, and pictures are stored unencrypted on the device.
-10. **The private relay speaks plain HTTP** unless it is put behind a proxy
+10. **The relay speaks plain HTTP** unless it is put behind a proxy
     that adds HTTPS, and the app does not refuse an `http://` address.
-11. **The Android app depends on Google's ML Kit** for scanning QR codes.
-12. **Voice calls have been tried only briefly**, in silence and over a test
+11. **A personal relay can read groups** and can post in them as its owner,
+    because group records are protected only by record keys, which it
+    holds. Sealing group messages with a key the relay never gets is a
+    change of protocol that has not been made.
+12. **The personal relay has been tried only briefly**: see
+    [docs/TESTING.md](docs/TESTING.md#personal-relay). The relay's HTTPS
+    side was never exercised, and neither was a relay under load or one
+    serving several people.
+13. **The Android app depends on Google's ML Kit** for scanning QR codes.
+14. **Voice calls have been tried only briefly**, in silence and over a test
     relay: see [docs/TESTING.md](docs/TESTING.md#voice-calls).
-13. **Only Android and Linux** exist. Nothing here has been built for iOS.
+15. **Only Android and Linux** exist. Nothing here has been built for iOS.
 
 ## What has been tested
 
 The repository's tests cover the pieces that can be checked without a
 network: sequence tracking, paging, value size limits, call messages, frame
-numbering and nonces, the binding of the
+numbering and nonces, which requests a relay passes on and to where, the binding of the
 second layer to its message, ML-KEM round trips, the agreement of both
 clients on an ML-KEM key's fingerprint, and OpenPGP sealing, signing and
 rejection of a wrong signer or recipient (`cargo test`, and `flutter test` in

@@ -86,7 +86,7 @@ sequence number:
 - *dht*: the message is written to the sender's side of the record. The peer
   reads it whenever it is next online.
 
-## Pictures, files and private relays
+## Pictures, files and relays
 
 A picture or file is encrypted with a fresh random key (Veilid's
 XChaCha20-Poly1305) before it leaves the device; the key and nonce travel in
@@ -97,8 +97,8 @@ values of 32 KB in DHT records of its own, 32 values (about 1 MB) to a record,
 and the message carries the records' keys. The limit is 8 MiB. This needs no
 server, but it is slow and uses a lot of data.
 
-Two contacts can make this faster by sharing a **private relay**: a small
-server that one of them runs or trusts.
+Two contacts can make this faster by sharing a channel on a **relay**: a
+small server that one of them runs or trusts.
 
 ```
 cargo run --release -p kast-relay -- --listen 0.0.0.0:8787 --dir kast-relay-data --setup-key <a secret of yours>
@@ -156,9 +156,48 @@ sender's side and that number. The Android app encodes and plays the sound
 in Kotlin (`CallAudio.kt`); the Dart side seals, opens and carries the
 frames. The Linux client answers a `ring` with `decline`.
 
-In the app, a relay is proposed, answered and stopped from the contact's
-details → **Private relay**. A picture is scaled to at most 1600 pixels a side
+In the app, the relay offered is the owner's personal relay (below), and an
+offer is answered or stopped from the contact's details → **Relay**. The
+offer is the message `{"r": {"t": "offer", "u": <address>, "s": <secret>,
+"h": 1}}`, answered with `accept` or `decline` and ended with `off`; `h`
+marks a personal relay. The Linux client can propose any relay. A picture is scaled to at most 1600 pixels a side
 before sending. A received picture is fetched automatically from the DHT or
 from the relay both sides agreed on.
 A tap on a picture opens it full screen, where it can be zoomed and saved to
 the phone's gallery under Pictures/Kast.
+
+## Personal relays
+
+Someone can move their phone's whole connection to a relay started with
+`--node`. The relay then runs the Veilid node, and the app sends it each
+operation it would have given its own Veilid library, as JSON over HTTPS,
+and listens on a WebSocket for what the network sends back:
+
+| Request | Meaning |
+| --- | --- |
+| `PUT /a/<account>` | open an account, named like a channel by the SHA-256 of a secret; needs the setup key |
+| `POST /a/<account>/node` with `{"op": ...}` | one operation: `open`, `create`, `get`, `set`, `watch`, `flush`, `close`, `delete`, `route_new`, `route_import`, `route_release`, `call`, `reply`, `state` |
+| `GET /a/<account>/node/down?beat=<seconds>` | WebSocket of text frames: `hello`, then updates as `{"ev": <Veilid update>}`, and `{"hb":1}` when idle |
+| `ANY /a/<account>/via/<base64url of https://host:port>/c/...` | the same request, made by the relay to another relay's channel, with `X-Kast-Auth` as its `Authorization` |
+
+Arguments and results are the JSON forms of Veilid's own types, the ones
+its Flutter plugin exchanges with the library, so in the app the relay
+stands in for Veilid's routing context without the protocol code knowing
+(`relay_net.dart`). Keys are still generated and everything is still sealed
+on the phone, with a Veilid library that is started but never attached.
+
+`hello` carries `boot` (new each time the node starts), the routes of this
+account that are still alive, and `dirty`: the records that changed while
+the phone was not listening. A phone that sees the `boot` it knew reads only
+those; otherwise it opens everything again. While no phone listens, the node
+answers a call over the account's route with `held`.
+
+Nothing in the conversation protocol changes: a contact cannot tell a relay
+from a phone except by the `held` answer. A client may ask over a route
+whether the phone is there with `{"c": <conversation>, "ping": 1}`, which a
+phone answers `ok` and ignores.
+
+Two people who both have a relay still share one channel, on the relay of
+whoever sent the invite if both offer at once. Each reaches it through their
+own relay (`via`), so a picture or a call travels phone → relay → relay →
+phone.

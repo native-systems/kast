@@ -6,7 +6,7 @@ Thank you for looking into Kast. It is a small codebase with three parts:
 | --- | --- | --- |
 | Android app | `app/` | Dart (Flutter), a little Kotlin |
 | Linux client | `src/main.rs` | Rust |
-| Private relay | `relay/` | Rust |
+| Relay | `relay/` | Rust |
 
 The two clients implement the same protocol, described in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). A change to what goes on the

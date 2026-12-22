@@ -18,6 +18,14 @@ past half the row's width archives on release, without tapping. Settings →
 **Unarchive on new message** (on by default) decides whether an archived
 conversation returns to the main list when a message arrives in it.
 
+The **search field** above the list looks through the names of your
+conversations and through what was said in them, archived ones included. Every
+word you type must be there, in any order and any case. Conversations whose
+name matches come first, then messages, newest first, with the words in bold;
+a file is found by its name. A tap opens the conversation. Only what is
+already on the phone is searched, and what a second encryption layer could
+not open is not.
+
 ## Staying connected
 
 By default the app is connected only while it is on screen. It leaves the
@@ -123,15 +131,60 @@ Wi-Fi that Android treats as metered, such as a phone hotspot:
 Each background check asks Android for the current state of the network before
 connecting, so a change that happened while the app was asleep is not missed.
 
-## Private relay
+## Data usage
 
-Contact details → **Private relay** proposes a relay to that contact, answers
-a proposal, or stops using one. See [RELAY.md](RELAY.md) for what a relay is
-and how to run one.
+Settings → **Data usage** shows what Kast has sent and received: today, the
+last 7, 30 and 90 days, and the last week day by day. Each total says how much
+was received and sent, how much went over a metered network, and how much
+went while a personal relay was in use.
+
+The figures are Android's own count for the app, so they cover everything:
+messages, pictures, files, calls and the traffic of the Veilid network itself,
+on Wi-Fi and on mobile data. The app reads the counters every half minute
+while it runs and keeps the difference per day, on the phone only. What the
+app used before this page existed is not in it. **Reset the count** starts
+again from zero.
+
+## Personal relay
+
+Settings → **Personal relay** moves the phone's connection to a server of
+yours. Enter the relay's address and its setup key; the app opens an account
+there and from then on reaches the Veilid network through it.
+
+- The phone keeps one light connection to the relay, where it used to run a
+  whole Veilid node. Connecting takes a second or two, where joining Veilid
+  took up to a minute.
+- With **Stay connected**, messages arrive at once in the background at the
+  price of a few bytes every four minutes. With **check every 20 minutes**
+  the app asks the relay what changed, which takes a moment.
+- While your phone is away, your relay answers for it. A contact who writes
+  to you sees one tick and, with delivery details on, "held by their relay".
+  A contact who opens your conversation sees "Away · their relay keeps
+  messages for them" until your phone is back.
+- The line under **Conversations** says "Connected via your relay" while it
+  is in use.
+- If the relay cannot be reached, that line turns red and says "Relay not
+  reachable", a banner on the list names the relay and leads to its page, and
+  a strip at the top of each chat says the same. The app keeps trying, at
+  most a minute apart. Nothing is sent or received meanwhile: the app does
+  not go back to Veilid by itself.
+- **Stop using it** on the same page returns the phone to Veilid.
+
+The page says what a relay can and cannot see. In short: not your messages,
+pictures, files or calls with one contact; but what is written in groups,
+and who you talk to and when. See [RELAY.md](RELAY.md) for more and for how
+to run one.
+
+Your relay can also carry pictures, files and calls with a contact, once
+you offer it to them: Contact details → **Relay** → **Offer your relay**.
+The same page shows where that stands, lets you answer a contact's offer,
+and stop using a relay with them. An offer tells the contact your relay's
+address, so it is not made for you; **Offer it to every contact** on the
+Personal relay page does it for all present and future contacts at once.
 
 ## Voice calls
 
-With a contact who shares a private relay with you, a phone button appears at
+With a contact who shares a relay with you, a phone button appears at
 the top of the conversation. Tapping it rings their phone for 45 seconds.
 The first time, Android asks whether Kast may use the microphone.
 
@@ -139,6 +192,10 @@ The first time, Android asks whether Kast may use the microphone.
   the sound goes through. **Mute** stops your microphone, **Speaker** switches
   between the earpiece and the loudspeaker, and held to the ear the screen
   goes dark.
+- The arrow at the top of the call screen, or the back gesture, returns to
+  your conversations while the call goes on: you can read and write during a
+  call. A green bar at the top of every screen shows who you are talking to
+  and for how long, and leads back to the call.
 - A call goes on when you leave the app; a notification leads back to it.
 - The conversation keeps a line for each call: how long it lasted, or that
   it was missed, declined or cancelled.

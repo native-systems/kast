@@ -133,6 +133,13 @@ class MainActivity : FlutterActivity() {
                             val tx = android.net.TrafficStats.getUidTxBytes(uid)
                             result.success(if (rx < 0 || tx < 0) null else rx + tx)
                         }
+                                                // The same, received and sent apart
+                        "trafficSplit" -> {
+                            val uid = android.os.Process.myUid()
+                            val rx = android.net.TrafficStats.getUidRxBytes(uid)
+                            val tx = android.net.TrafficStats.getUidTxBytes(uid)
+                            result.success(if (rx < 0 || tx < 0) null else listOf(rx, tx))
+                        }
                         // Encrypt or decrypt the saved profile with a key
                         // that never leaves this device
                         "sealProfile" -> try {
