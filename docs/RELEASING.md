@@ -62,9 +62,9 @@ A debug-signed build shows `CN=Android Debug`.
    contact offline and online, a picture, and a group, between the app and
    the Linux client. Install the new build over the previous release and
    check that existing conversations are still there.
-5. **Screenshots**, if a screen changed:
-   `cd app && flutter test tool/screenshots_test.dart`. For a store listing,
-   copy `docs/screenshots/` to
+5. **Screenshots**, if a screen changed: retake it on a phone with made-up
+   content (see CONTRIBUTING.md). For a store listing, copy
+   `docs/screenshots/` to
    `fastlane/metadata/android/en-US/images/phoneScreenshots/`.
 6. **Build.**
    ```

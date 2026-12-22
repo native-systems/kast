@@ -9,12 +9,13 @@ your phone number, because Kast never asks for one.
 
 <p>
   <img src="docs/screenshots/01-conversations.png" width="24%" alt="The list of conversations">
-  <img src="docs/screenshots/02-chat.png" width="24%" alt="A conversation with a picture and a file">
+  <img src="docs/screenshots/02-chat.png" width="24%" alt="A conversation with pictures">
   <img src="docs/screenshots/03-group.png" width="24%" alt="A group conversation">
-  <img src="docs/screenshots/07-chat-dark.png" width="24%" alt="A conversation in dark mode">
+  <img src="docs/screenshots/10-chat-dark.png" width="24%" alt="A conversation in dark mode">
 </p>
 
-The people and messages in these pictures are made up.
+The people and messages in these pictures are made up; the photographs are
+credited in [docs/screenshots/CREDITS.md](docs/screenshots/CREDITS.md).
 
 ## What it does
 
@@ -37,8 +38,22 @@ The people and messages in these pictures are made up.
 
 <p>
   <img src="docs/screenshots/04-contact-details.png" width="24%" alt="Contact details with the safety code">
-  <img src="docs/screenshots/05-private-relay.png" width="24%" alt="A contact proposes a private relay">
-  <img src="docs/screenshots/06-settings.png" width="24%" alt="Settings">
+  <img src="docs/screenshots/08-private-relay.png" width="24%" alt="A contact proposes a private relay">
+  <img src="docs/screenshots/09-settings.png" width="24%" alt="Settings">
+  <img src="docs/screenshots/11-conversations-dark.png" width="24%" alt="The list of conversations in dark mode">
+</p>
+
+### The extra layer
+
+Any conversation can carry a second layer of encryption that you control, on
+top of the standard one. Below, two people have exchanged post-quantum public
+keys: from then on each message carries a small lock, the keys' fingerprints
+can be compared, and a message's details say which encryption protected it.
+
+<p>
+  <img src="docs/screenshots/05-extra-encryption-chat.png" width="24%" alt="A conversation where both sides exchanged post-quantum keys; later messages carry a lock">
+  <img src="docs/screenshots/06-extra-encryption.png" width="24%" alt="The extra encryption page: off, shared secret, post-quantum keys or OpenPGP keys, with both fingerprints">
+  <img src="docs/screenshots/07-message-details.png" width="24%" alt="Message details naming the standard and the extra encryption">
 </p>
 
 ## Where it stands

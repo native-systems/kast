@@ -1,5 +1,5 @@
-// Renders the screenshots in docs/screenshots from the app's own screens,
-// filled with made-up people and messages. Nothing here touches the network
+// Renders the main screens into build/screenshots from the app's own widgets,
+// filled with made-up people and messages, to look at them without a phone. Nothing here touches the network
 // or a real profile.
 //
 //   cd app && flutter test tool/screenshots_test.dart
@@ -18,7 +18,7 @@ import 'package:kast_app/relay_page.dart';
 
 const _ratio = 2.625;
 const _size = Size(1080, 2340);
-final _out = Directory('../docs/screenshots');
+final _out = Directory('build/screenshots');
 final _tmp = Directory.systemTemp.createTempSync('kast-shots');
 final _rng = Random(7);
 
