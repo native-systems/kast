@@ -21,22 +21,19 @@ class WelcomePage extends StatefulWidget {
 
 class _WelcomePageState extends State<WelcomePage>
     with SingleTickerProviderStateMixin {
-  static const _blue = Color(0xFF4F7BE8);
-  static const _coral = Color(0xFFF0825A);
-  static const _gold = Color(0xFFF2B44C);
+  /// The background's blues, from left to right
+  static const _deep = Color(0xFF2F5FD0);
+  static const _brand = Color(0xFF1976D2);
+  static const _sky = Color(0xFF4F9BE8);
 
   /// How large the logo is on the first page
   static const _logoSize = 112.0;
-  static const _rose = Color(0xFFE46A9B);
-  static const _green = Color(0xFF2E9E5B);
-  static const _amber = Color(0xFFD9822B);
 
-  /// Each page: its tint, an icon, the words in the text colour, the words in
-  /// the accent colour, and a sentence. The first has no icon or sentence.
-  static const List<(Color, IconData?, String, String, String?)> _pages = [
-    (_coral, null, 'Private\nmessages.', 'No accounts.\nNo servers.', null),
+  /// Each page: an icon, the words in the text colour, the words in the
+  /// accent colour, and a sentence. The first has no icon or sentence.
+  static const List<(IconData?, String, String, String?)> _pages = [
+    (null, 'Private\nmessages.', 'No accounts.\nNo servers.', null),
     (
-      _blue,
       Icons.hub_outlined,
       'Straight',
       'between\nphones.',
@@ -44,7 +41,6 @@ class _WelcomePageState extends State<WelcomePage>
           'No company keeps them, and you need no phone number.',
     ),
     (
-      _green,
       Icons.qr_code_2,
       'Add people',
       'with a code.',
@@ -52,7 +48,6 @@ class _WelcomePageState extends State<WelcomePage>
           'the two of you be sure of each other.',
     ),
     (
-      _rose,
       Icons.lock_outline,
       'Only the two',
       'of you can\nread.',
@@ -60,7 +55,6 @@ class _WelcomePageState extends State<WelcomePage>
           'post-quantum layer can be added for any contact.',
     ),
     (
-      _amber,
       Icons.schedule,
       'You decide',
       'when it\nconnects.',
@@ -102,19 +96,11 @@ class _WelcomePageState extends State<WelcomePage>
     curve: Curves.easeOutCubic,
   );
 
-  /// The tint of the page in view, blended with the next while swiping
-  Color get _tint {
-    final i = _at.floor().clamp(0, _pages.length - 1);
-    final j = (i + 1).clamp(0, _pages.length - 1);
-    return Color.lerp(_pages[i].$1, _pages[j].$1, _at - i)!;
-  }
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final surface = scheme.surface;
-    final tint = _tint;
     // Colours thinned with the background, so that they stay a tint
     Color soft(Color c, [double by = 0.72]) => Color.lerp(c, surface, by)!;
     final current = _at.round();
@@ -129,10 +115,10 @@ class _WelcomePageState extends State<WelcomePage>
                 begin: Alignment.topLeft,
                 end: Alignment.topRight,
                 colors: [
-                  // Warm on every page, with a little of the page's own tint
-                  soft(Color.lerp(_gold, tint, 0.25)!, 0.6),
-                  soft(Color.lerp(_coral, tint, 0.35)!, 0.6),
-                  soft(Color.lerp(_rose, tint, 0.25)!, 0.6),
+                  // Blue on every page, whatever the page's own colour
+                  soft(_deep, 0.6),
+                  soft(_brand, 0.6),
+                  soft(_sky, 0.6),
                 ],
               ),
             ),
@@ -145,6 +131,10 @@ class _WelcomePageState extends State<WelcomePage>
             child: Image.asset(
               'assets/welcome/network.jpg',
               fit: BoxFit.cover,
+              // Its own colours are replaced with blue: only how light each
+              // point is remains
+              color: _brand,
+              colorBlendMode: BlendMode.color,
               alignment: Alignment(
                 (2 * _at / (_pages.length - 1) - 1).clamp(-1.0, 1.0),
                 -1,
@@ -235,7 +225,7 @@ class _WelcomePageState extends State<WelcomePage>
   Widget _page(BuildContext context, int i) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final (color, icon, dark, accent, text) = _pages[i];
+    final (icon, dark, accent, text) = _pages[i];
     final big = theme.textTheme.displaySmall?.copyWith(
       fontSize: 42,
       height: 1.12,
@@ -276,10 +266,10 @@ class _WelcomePageState extends State<WelcomePage>
                     width: 56,
                     height: 56,
                     decoration: BoxDecoration(
-                      color: color.withValues(alpha: 0.16),
+                      color: Colors.white.withValues(alpha: 0.16),
                       borderRadius: BorderRadius.circular(18),
                     ),
-                    child: Icon(icon, size: 28, color: color),
+                    child: Icon(icon, size: 28, color: Colors.white),
                   ),
                 ),
               ),
