@@ -156,15 +156,25 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
                 const SizedBox(height: 12),
               ],
               _Card(
-                icon: online ? Icons.check_circle_outline : Icons.sync_problem,
+                icon: online
+                    ? Icons.check_circle_outline
+                    : engine.offline
+                    ? Icons.pause_circle_outline
+                    : Icons.sync_problem,
                 title: online
                     ? 'In use: ${engine.homeRelayHost}'
+                    : engine.offline
+                    ? 'Paused: ${engine.homeRelayHost}'
                     : engine.relayDown
                     ? 'Not answering: ${engine.homeRelayHost}'
                     : 'Connecting: ${engine.homeRelayHost}',
                 body: online
                     ? 'This phone reaches the network through '
                           '${engine.homeRelayUrl}.'
+                    : engine.offline
+                    ? 'Nothing is sent or received, and the app does not '
+                          'try to reach the relay. The relay keeps what '
+                          'arrives for you until you resume.'
                     : !engine.relayDown
                     ? 'One moment.'
                     : 'The app keeps trying. Until the relay answers, '
@@ -174,6 +184,12 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
                   OutlinedButton(
                     onPressed: _busy ? null : _remove,
                     child: const Text('Stop using it'),
+                  ),
+                  FilledButton.tonal(
+                    onPressed: _busy
+                        ? null
+                        : () => engine.setOffline(!engine.offline),
+                    child: Text(engine.offline ? 'Resume' : 'Pause'),
                   ),
                 ],
               ),

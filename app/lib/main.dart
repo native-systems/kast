@@ -1472,7 +1472,10 @@ class _LinkLine extends StatelessWidget {
         const Color(0xFFE0A100),
         engine.viaRelay ? 'Connecting to your relay…' : 'Connecting…',
       ),
-      Link.offline => (scheme.outline, 'Offline'),
+      Link.offline => (
+        scheme.outline,
+        engine.viaRelay ? 'Relay paused' : 'Offline',
+      ),
       Link.metered => (scheme.outline, 'Paused'),
       Link.failed => (scheme.error, 'Could not start'),
     };
@@ -1583,6 +1586,13 @@ class _LinkBanner extends StatelessWidget {
     String? action;
     VoidCallback? onAction;
     switch (engine.link) {
+      case Link.offline when engine.viaRelay:
+        icon = Icons.pause_circle_outline;
+        message =
+            'The connection to your relay is paused. It keeps what arrives '
+            'for you until you resume.';
+        action = 'Resume';
+        onAction = () => engine.setOffline(false);
       case Link.offline:
         icon = Icons.cloud_off_outlined;
         message = 'You are offline. Messages will arrive when you reconnect.';
@@ -1609,7 +1619,8 @@ class _LinkBanner extends StatelessWidget {
         icon = Icons.dns_outlined;
         message =
             'Your relay at ${engine.homeRelayHost} is not answering. Nothing '
-            'is sent or received until it does; Kast keeps trying.';
+            'is sent or received until it does. Kast keeps trying; you can '
+            'pause that, or stop using the relay, on its page.';
         action = 'Relay';
         onAction = () => Navigator.of(context).push(
           MaterialPageRoute<void>(
@@ -2425,27 +2436,39 @@ class SettingsPage extends StatelessWidget {
               ),
               _section(context, 'Connection'),
               if (engine.viaRelay)
-                ListTile(
+                SwitchListTile(
                   contentPadding: pad,
-                  leading: Icon(
-                    engine.relayDown
+                  secondary: Icon(
+                    engine.offline
+                        ? Icons.pause_circle_outline
+                        : engine.relayDown
                         ? Icons.cloud_off_outlined
                         : Icons.cloud_done_outlined,
                   ),
                   title: Text(
-                    engine.link == Link.online
+                    engine.offline
+                        ? 'Paused'
+                        : engine.link == Link.online
                         ? 'Connected to your relay'
                         : engine.relayDown
                         ? 'Your relay is not answering'
                         : 'Connecting to your relay…',
                   ),
-                  subtitle: const Text(
-                    'Kast stays connected to your relay, also while closed '
-                    'and on metered networks: it takes little data. The '
-                    'settings for going online, receiving while closed and '
-                    'metered networks only apply without a relay, and are '
-                    'kept for then.',
+                  subtitle: Text(
+                    engine.offline
+                        ? 'Nothing is sent or received, and Kast does not '
+                              'try to reach your relay. Your relay keeps '
+                              'what arrives for you until you switch this '
+                              'back on.'
+                        : 'Kast stays connected to your relay, also while '
+                              'closed and on metered networks: it takes '
+                              'little data. Switch off to pause. The '
+                              'settings for going online, receiving while '
+                              'closed and metered networks only apply '
+                              'without a relay, and are kept for then.',
                   ),
+                  value: !engine.offline,
+                  onChanged: (on) => engine.setOffline(!on),
                 )
               else ...[
                 SwitchListTile(
@@ -2524,6 +2547,8 @@ class SettingsPage extends StatelessWidget {
                       ? 'None: this phone joins the network itself'
                       : engine.link == Link.online
                       ? 'In use: ${engine.homeRelayHost}'
+                      : engine.offline
+                      ? 'Paused: ${engine.homeRelayHost}'
                       : engine.relayDown
                       ? 'Not answering: ${engine.homeRelayHost}'
                       : 'Connecting: ${engine.homeRelayHost}',

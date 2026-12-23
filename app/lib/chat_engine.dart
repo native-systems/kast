@@ -880,8 +880,12 @@ class ChatEngine extends ChangeNotifier {
   /// switched on.
   bool offlineChosen = false;
 
+  /// The user paused the connection to the personal relay, which otherwise
+  /// is always kept. Forgotten when the relay is changed or removed.
+  bool relayPaused = false;
+
   /// Whether the app is kept off the network by the user's switch
-  bool get offline => offlineChosen && !viaRelay;
+  bool get offline => viaRelay ? relayPaused : offlineChosen;
 
   /// Whether the network in use is metered: mobile data, or Wi-Fi that Android
   /// treats as metered, such as a phone hotspot
@@ -995,8 +999,9 @@ class ChatEngine extends ChangeNotifier {
       // A call is ended through the network, so it keeps the connection
       (!inForeground && !backgroundReceive && call == null);
 
-  String get _detachedStatus =>
-      offline ? 'Offline' : 'Not connecting: metered network';
+  String get _detachedStatus => offline
+      ? (viaRelay ? 'Paused' : 'Offline')
+      : 'Not connecting: metered network';
 
   /// Whether the connection switch can be used right now
   bool get canSwitchConnection => phase == EnginePhase.ready || _suspended;
@@ -1152,10 +1157,12 @@ class ChatEngine extends ChangeNotifier {
       homeRelayUrl = home['url'] as String?;
       homeRelaySecret = home['secret'] as String?;
       offerRelayToAll = (home['offer_all'] as bool?) ?? false;
+      relayPaused = (home['paused'] as bool?) ?? false;
     } else {
       homeRelayUrl = null;
       homeRelaySecret = null;
       offerRelayToAll = false;
+      relayPaused = false;
     }
     unarchiveOnMessage = (j['unarchive_on_message'] as bool?) ?? true;
 
@@ -1221,6 +1228,7 @@ class ChatEngine extends ChangeNotifier {
         'url': homeRelayUrl,
         'secret': homeRelaySecret,
         if (offerRelayToAll) 'offer_all': true,
+        if (relayPaused) 'paused': true,
       },
 
     'contacts': conversations.map((c) => c.toJson()).toList(),
@@ -1595,6 +1603,10 @@ class ChatEngine extends ChangeNotifier {
     _serial('reconnect', _relayResume);
   }
 
+  /// Whether the notification about a relay that stopped answering is up
+  bool _relayDownTold = false;
+  static const _relayDownNotice = 0x3fffff01;
+
   /// Like [_resume] for a relay, and it keeps trying if the relay is not
   /// there
   Future<void> _relayResume() async {
@@ -1607,6 +1619,14 @@ class ChatEngine extends ChangeNotifier {
       _suspended = false;
       _relayFails = 0;
       homeRelayProblem = null;
+      if (_relayDownTold) {
+        _relayDownTold = false;
+        unawaited(
+          _native
+              .invokeMethod<void>('cancel', {'id': _relayDownNotice})
+              .catchError((Object _) {}),
+        );
+      }
       _setStatus(EnginePhase.ready, 'Ready');
       _offerHomeRelay();
       // In case the app left the screen meanwhile
@@ -1615,9 +1635,26 @@ class ChatEngine extends ChangeNotifier {
       await _relay?.disconnect();
       _relayFails++;
       homeRelayProblem = '$e';
-      final wait = min(5 * (1 << min(_relayFails, 4)), 60);
+      // Never gives up, but less and less often: every minute at most while
+      // someone is looking, every five in the background
+      final wait = min(5 * (1 << min(_relayFails, 6)), inForeground ? 60 : 300);
       _log('relay not reached ($e); trying again in $wait s');
       _setStatus(EnginePhase.starting, 'Your relay is not answering…');
+      if (!inForeground && _relayFails >= 3 && !_relayDownTold) {
+        // Otherwise nothing would say that messages have stopped arriving
+        _relayDownTold = true;
+        unawaited(
+          _native
+              .invokeMethod<void>('notify', {
+                'id': _relayDownNotice,
+                'title': 'Your relay is not answering',
+                'body':
+                    'Nothing is sent or received until it does. Kast keeps '
+                    'trying.',
+              })
+              .catchError((Object _) {}),
+        );
+      }
       _relayRetry = Timer(
         Duration(seconds: wait),
         () => _serial('reconnect', _relayResume),
@@ -2195,22 +2232,38 @@ class ChatEngine extends ChangeNotifier {
 
   /// Switch the connection off or back on by hand.
   Future<void> setOffline(bool value) async {
-    if (offlineChosen == value) {
+    if (offline == value) {
       return;
     }
-    offlineChosen = value;
     if (viaRelay) {
-      // Kept for when the relay is removed; the relay stays connected
-      await _saveProfile();
-      notifyListeners();
-      return;
+      relayPaused = value;
+    } else {
+      offlineChosen = value;
     }
     await _saveProfile();
-    _log(value ? 'going offline' : 'going online');
+    _log(
+      viaRelay
+          ? (value ? 'relay paused' : 'relay resumed')
+          : (value ? 'going offline' : 'going online'),
+    );
+    _relayDownTold = false;
+    unawaited(
+      _native
+          .invokeMethod<void>('cancel', {'id': _relayDownNotice})
+          .catchError((Object _) {}),
+    );
     notifyListeners();
     if (value) {
       await _setService(running: false);
-      await _serial('disconnect', _suspend);
+      await _serial('disconnect', () async {
+        await _suspend();
+        if (viaRelay && phase != EnginePhase.ready) {
+          // The relay was not answering: there is only the retrying to stop
+          _relayRetry?.cancel();
+          homeRelayProblem = null;
+          _setStatus(EnginePhase.starting, _detachedStatus);
+        }
+      });
     } else {
       if (backgroundReceive) {
         await _setService(running: true);
@@ -4332,6 +4385,7 @@ class ChatEngine extends ChangeNotifier {
     homeRelayUrl = url;
     homeRelaySecret = secret;
     offerRelayToAll = false;
+    relayPaused = false;
     await _saveProfile();
     _log('personal relay set: ${Uri.parse(url).host}; staying connected to it');
     await _applyBackground();
@@ -4347,6 +4401,7 @@ class ChatEngine extends ChangeNotifier {
     homeRelayUrl = null;
     homeRelaySecret = null;
     homeRelayProblem = null;
+    relayPaused = false;
     await _saveProfile();
     _log('personal relay removed');
     await _applyBackground();

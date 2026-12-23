@@ -19,6 +19,10 @@
   closed" and "Metered networks" apply only when the phone joins Veilid
   itself; Settings shows the relay's state in their place and keeps the
   choices for when the relay is removed.
+- The connection to a personal relay can be paused, in Settings or on the
+  relay's page. A relay that stops answering is retried without end, every
+  minute at most on screen and every five minutes in the background, and
+  a notification says so once when the app is closed.
 - Contact details: an Accept button when the contact offers a relay. A
   relay whose address is inside your own network is pointed out before it
   is offered to contacts.
