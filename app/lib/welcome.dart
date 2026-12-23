@@ -193,6 +193,10 @@ class _WelcomePageState extends State<WelcomePage>
                     width: double.infinity,
                     height: 54,
                     child: FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.white,
+                        foregroundColor: Colors.black,
+                      ),
                       onPressed: widget.engine.setWelcomed,
                       child: const Text('Get started'),
                     ),
