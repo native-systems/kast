@@ -3262,7 +3262,16 @@ class _ChatPageState extends State<ChatPage> {
               children: [
                 Hero(
                   tag: 'avatar-${conv.id}',
-                  child: _Avatar(conv, radius: 20),
+                  // While it flies between the pages it has no page under it: the
+                  // Material keeps the letter's text style (without one it is drawn
+                  // underlined in yellow), and the FittedBox makes the letter grow
+                  // with the circle
+                  child: FittedBox(
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: _Avatar(conv, radius: 20),
+                    ),
+                  ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -4909,7 +4918,16 @@ class _DetailsPageState extends State<DetailsPage> {
                   children: [
                     Hero(
                       tag: 'avatar-${conv.id}',
-                      child: _Avatar(conv, radius: 52),
+                      // While it flies between the pages it has no page under it: the
+                      // Material keeps the letter's text style (without one it is drawn
+                      // underlined in yellow), and the FittedBox makes the letter grow
+                      // with the circle
+                      child: FittedBox(
+                        child: Material(
+                          type: MaterialType.transparency,
+                          child: _Avatar(conv, radius: 52),
+                        ),
+                      ),
                     ),
                     Positioned(
                       right: -6,
