@@ -13,7 +13,12 @@
   creator's phone opens it; every member needs this version.
 - A message sent with extra encryption that is not set up on the receiving
   phone now says so, in place of "could not be opened".
-- With a personal relay, the rule for metered networks no longer applies.
+- With a personal relay, the app stays connected to it at all times, as an
+  app does with its server: also while closed, with Android's notification
+  for that, and on metered networks. The Online switch, "Receive while
+  closed" and "Metered networks" apply only when the phone joins Veilid
+  itself; Settings shows the relay's state in their place and keeps the
+  choices for when the relay is removed.
 - Contact details: an Accept button when the contact offers a relay. A
   relay whose address is inside your own network is pointed out before it
   is offered to contacts.

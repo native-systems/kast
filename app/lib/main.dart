@@ -2208,11 +2208,7 @@ class SettingsPage extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
               child: Text(
-                engine.viaRelay
-                    ? 'Mobile data, or Wi-Fi shared from a phone. Not '
-                          'applied while you use a personal relay, which '
-                          'needs little data.'
-                    : 'Mobile data, or Wi-Fi shared from a phone.',
+                'Mobile data, or Wi-Fi shared from a phone.',
                 style: TextStyle(color: scheme.onSurfaceVariant),
               ),
             ),
@@ -2345,11 +2341,7 @@ class SettingsPage extends StatelessWidget {
               context,
               'always',
               'Stay connected',
-              engine.viaRelay
-                  ? 'Messages arrive at once. Through your relay this uses '
-                        'little data.'
-                  : 'Messages arrive at once. Uses hundreds of megabytes per '
-                        'hour.',
+              'Messages arrive at once. Uses hundreds of megabytes per hour.',
             ),
             const SizedBox(height: 8),
           ],
@@ -2370,18 +2362,12 @@ class SettingsPage extends StatelessWidget {
             ? const Icon(Icons.warning_amber_rounded)
             : null,
         content: Text(
-          engine.viaRelay
-              ? 'Messages will arrive and notify you at once while the app is '
-                    'closed. Through your relay this takes one light '
-                    'connection: little data, and a little more battery. '
-                    'Without the relay it would use hundreds of megabytes per '
-                    'hour.'
-              : 'Messages will arrive and notify you at once while the app is '
-                    'closed. Staying connected uses a lot of data, hundreds of '
-                    'megabytes per hour, and more battery, so it is best kept '
-                    'for Wi-Fi.'
-                    '${engine.meteredPolicy == MeteredPolicy.use ? '\n\nMetered networks are set to "Use like any network", so this '
-                              'will also apply on mobile data and phone hotspots.' : ''}',
+          'Messages will arrive and notify you at once while the app is '
+          'closed. Staying connected uses a lot of data, hundreds of '
+          'megabytes per hour, and more battery, so it is best kept '
+          'for Wi-Fi.'
+          '${engine.meteredPolicy == MeteredPolicy.use ? '\n\nMetered networks are set to "Use like any network", so this '
+                    'will also apply on mobile data and phone hotspots.' : ''}',
         ),
         actions: [
           TextButton(
@@ -2438,64 +2424,85 @@ class SettingsPage extends StatelessWidget {
                 ),
               ),
               _section(context, 'Connection'),
-              SwitchListTile(
-                contentPadding: pad,
-                secondary: const Icon(Icons.cloud_outlined),
-                title: const Text('Online'),
-                subtitle: Text(switch (engine.link) {
-                  Link.online =>
-                    engine.viaRelay
-                        ? 'Connected through your relay'
-                        : 'Connected to the network',
-                  Link.connecting => 'Connecting…',
-                  Link.offline => 'Off: nothing is sent or received',
-                  Link.metered => switch (engine.meteredPolicy) {
-                    MeteredPolicy.never =>
-                      'Off: set not to use metered networks',
-                    MeteredPolicy.manual =>
-                      'Off on this metered network: switch on to connect',
-                    _ => 'Paused on a metered network: switch on to connect',
-                  },
-                  Link.failed => 'Could not start',
-                }),
-                // Shows whether the app is on the network now, so that a
-                // metered pause reads as off and can be switched on by hand
-                value: !engine.offline && !engine.meteredHold,
-                onChanged:
-                    engine.canSwitchConnection &&
-                        !(engine.link == Link.metered &&
-                            engine.meteredPolicy == MeteredPolicy.never)
-                    ? (on) => on
-                          ? _connect(context, engine)
-                          // On a metered network, off only ends the connection
-                          // made there; elsewhere it is the offline switch
-                          : engine.metered &&
-                                !engine.viaRelay &&
-                                engine.allowMetered &&
-                                engine.meteredPolicy != MeteredPolicy.use
-                          ? engine.setAllowMetered(false)
-                          : engine.setOffline(true)
-                    : null,
-              ),
-              ListTile(
-                contentPadding: pad,
-                leading: const Icon(Icons.notifications_active_outlined),
-                title: const Text('Receive while closed'),
-                subtitle: Text(_backgroundLabel()),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => _chooseBackground(context),
-              ),
-              ListTile(
-                contentPadding: pad,
-                leading: const Icon(Icons.data_saver_on_outlined),
-                title: const Text('Metered networks'),
-                subtitle: Text(
-                  '${_meteredLabel()}'
-                  '${engine.metered ? ' · this network is metered' : ''}',
+              if (engine.viaRelay)
+                ListTile(
+                  contentPadding: pad,
+                  leading: Icon(
+                    engine.relayDown
+                        ? Icons.cloud_off_outlined
+                        : Icons.cloud_done_outlined,
+                  ),
+                  title: Text(
+                    engine.link == Link.online
+                        ? 'Connected to your relay'
+                        : engine.relayDown
+                        ? 'Your relay is not answering'
+                        : 'Connecting to your relay…',
+                  ),
+                  subtitle: const Text(
+                    'Kast stays connected to your relay, also while closed '
+                    'and on metered networks: it takes little data. The '
+                    'settings for going online, receiving while closed and '
+                    'metered networks only apply without a relay, and are '
+                    'kept for then.',
+                  ),
+                )
+              else ...[
+                SwitchListTile(
+                  contentPadding: pad,
+                  secondary: const Icon(Icons.cloud_outlined),
+                  title: const Text('Online'),
+                  subtitle: Text(switch (engine.link) {
+                    Link.online => 'Connected to the network',
+                    Link.connecting => 'Connecting…',
+                    Link.offline => 'Off: nothing is sent or received',
+                    Link.metered => switch (engine.meteredPolicy) {
+                      MeteredPolicy.never =>
+                        'Off: set not to use metered networks',
+                      MeteredPolicy.manual =>
+                        'Off on this metered network: switch on to connect',
+                      _ => 'Paused on a metered network: switch on to connect',
+                    },
+                    Link.failed => 'Could not start',
+                  }),
+                  // Shows whether the app is on the network now, so that a
+                  // metered pause reads as off and can be switched on by hand
+                  value: !engine.offline && !engine.meteredHold,
+                  onChanged:
+                      engine.canSwitchConnection &&
+                          !(engine.link == Link.metered &&
+                              engine.meteredPolicy == MeteredPolicy.never)
+                      ? (on) => on
+                            ? _connect(context, engine)
+                            // On a metered network, off only ends the connection
+                            // made there; elsewhere it is the offline switch
+                            : engine.metered &&
+                                  engine.allowMetered &&
+                                  engine.meteredPolicy != MeteredPolicy.use
+                            ? engine.setAllowMetered(false)
+                            : engine.setOffline(true)
+                      : null,
                 ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => _chooseMetered(context),
-              ),
+                ListTile(
+                  contentPadding: pad,
+                  leading: const Icon(Icons.notifications_active_outlined),
+                  title: const Text('Receive while closed'),
+                  subtitle: Text(_backgroundLabel()),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _chooseBackground(context),
+                ),
+                ListTile(
+                  contentPadding: pad,
+                  leading: const Icon(Icons.data_saver_on_outlined),
+                  title: const Text('Metered networks'),
+                  subtitle: Text(
+                    '${_meteredLabel()}'
+                    '${engine.metered ? ' · this network is metered' : ''}',
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _chooseMetered(context),
+                ),
+              ],
               SwitchListTile(
                 contentPadding: pad,
                 secondary: const Icon(Icons.visibility_off_outlined),
@@ -2517,9 +2524,9 @@ class SettingsPage extends StatelessWidget {
                       ? 'None: this phone joins the network itself'
                       : engine.link == Link.online
                       ? 'In use: ${engine.homeRelayHost}'
-                      : engine.offline || engine.meteredHold
-                      ? 'Set: ${engine.homeRelayHost}'
-                      : 'Not answering: ${engine.homeRelayHost}',
+                      : engine.relayDown
+                      ? 'Not answering: ${engine.homeRelayHost}'
+                      : 'Connecting: ${engine.homeRelayHost}',
                 ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.of(context).push(

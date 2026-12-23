@@ -193,9 +193,13 @@ there and from then on reaches the Veilid network through it.
 - The phone keeps one light connection to the relay, where it used to run a
   whole Veilid node. Connecting takes a second or two, where joining Veilid
   took up to a minute.
-- With **Stay connected**, messages arrive at once in the background at the
-  price of a few bytes every four minutes. With **check every 20 minutes**
-  the app asks the relay what changed, which takes a moment.
+- The app stays connected to the relay at all times: on screen, closed, and
+  on metered networks. In the background that costs a few bytes every four
+  minutes, and Android shows a notification while the connection is kept.
+- The **Online** switch, **Receive while closed** and **Metered networks**
+  are about the phone joining Veilid itself. With a relay they are not shown
+  and not applied; Settings shows whether the relay is connected in their
+  place. The choices are kept and apply again when the relay is removed.
 - While your phone is away, your relay answers for it. A contact who writes
   to you sees one tick and, with delivery details on, "held by their relay".
   A contact who opens your conversation sees "Away · their relay keeps

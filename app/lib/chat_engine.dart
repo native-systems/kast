@@ -852,20 +852,36 @@ class ChatEngine extends ChangeNotifier {
   /// Whether the app is on screen; when it is not, new messages are notified
   bool inForeground = true;
 
-  /// Whether to stay connected while the app is in the background. Off by
-  /// default: a connected node moves hundreds of megabytes per hour.
-  bool backgroundReceive = false;
+  // The three settings below are about this phone joining Veilid itself,
+  // which is heavy. With a personal relay the phone keeps one light
+  // connection to it instead, at all times, as an app does with its server:
+  // the settings are kept for the day the relay is removed, and not applied.
 
-  /// Minutes between brief background checks for messages; 0 for none. Only
-  /// used when [backgroundReceive] is off.
-  int checkMinutes = 0;
+  /// The setting: stay connected to Veilid while the app is in the
+  /// background. Off by default: a connected node moves hundreds of
+  /// megabytes per hour.
+  bool backgroundChosen = false;
+
+  /// The setting: minutes between brief background checks for messages; 0
+  /// for none. Only used when [backgroundChosen] is off.
+  int checkChosen = 0;
+
+  /// Whether the connection is kept while the app is in the background
+  bool get backgroundReceive => viaRelay || backgroundChosen;
+
+  /// Minutes between background checks, when the connection is not kept
+  int get checkMinutes => viaRelay ? 0 : checkChosen;
 
   /// Completes when [start] has finished, whether or not it connected
   final Completer<void> _startup = Completer<void>();
 
-  /// Whether the user switched the connection off by hand. Kept across
-  /// restarts, so the app never joins the network until it is switched on.
-  bool offline = false;
+  /// The setting: the user switched the connection to Veilid off by hand.
+  /// Kept across restarts, so the app never joins the network until it is
+  /// switched on.
+  bool offlineChosen = false;
+
+  /// Whether the app is kept off the network by the user's switch
+  bool get offline => offlineChosen && !viaRelay;
 
   /// Whether the network in use is metered: mobile data, or Wi-Fi that Android
   /// treats as metered, such as a phone hotspot
@@ -1120,9 +1136,9 @@ class ChatEngine extends ChangeNotifier {
     debugLog = (j['debug_log'] as bool?) ?? false;
     pgpKey = j['pgp_key'] as String?;
     pgpPassphrase = j['pgp_passphrase'] as String?;
-    backgroundReceive = (j['background_receive'] as bool?) ?? false;
-    offline = (j['offline'] as bool?) ?? false;
-    checkMinutes = (j['check_minutes'] as int?) ?? 0;
+    backgroundChosen = (j['background_receive'] as bool?) ?? false;
+    offlineChosen = (j['offline'] as bool?) ?? false;
+    checkChosen = (j['check_minutes'] as int?) ?? 0;
     meteredPolicy =
         MeteredPolicy.values.asNameMap()[j['metered_policy']] ??
         MeteredPolicy.ask;
@@ -1191,9 +1207,9 @@ class ChatEngine extends ChangeNotifier {
     'debug_log': debugLog,
     'pgp_key': pgpKey,
     'pgp_passphrase': pgpPassphrase,
-    'background_receive': backgroundReceive,
-    'offline': offline,
-    'check_minutes': checkMinutes,
+    'background_receive': backgroundChosen,
+    'offline': offlineChosen,
+    'check_minutes': checkChosen,
     'metered_policy': meteredPolicy.name,
     'metered_allowed': allowMetered,
     'metered_asked': _askedMetered,
@@ -1319,7 +1335,10 @@ class ChatEngine extends ChangeNotifier {
       _cs = await Veilid.instance.getCryptoSystem(cryptoKindVLD0);
       _useNet();
       await _refreshMetered();
-      if (backgroundReceive && !offline) {
+      if (viaRelay) {
+        // Also ends any schedule of checks left from before the relay
+        await _applyBackground();
+      } else if (backgroundReceive && !offline) {
         await _setService(running: true);
       }
       if (_wantDetached) {
@@ -1713,16 +1732,13 @@ class ChatEngine extends ChangeNotifier {
     required bool always,
     int minutes = 0,
   }) async {
-    backgroundReceive = always;
-    checkMinutes = always ? 0 : minutes;
+    backgroundChosen = always;
+    checkChosen = always ? 0 : minutes;
     await _saveProfile();
-    await _setService(running: always && !offline);
-    try {
-      await _native.invokeMethod<void>('scheduleChecks', {
-        'minutes': checkMinutes,
-      });
-    } on Object catch (e) {
-      _log('could not schedule background checks: $e');
+    await _applyBackground();
+    if (viaRelay) {
+      notifyListeners();
+      return;
     }
     _log(
       always
@@ -1732,6 +1748,19 @@ class ChatEngine extends ChangeNotifier {
           : 'background: off',
     );
     notifyListeners();
+  }
+
+  /// Make Android's side match how the app receives while closed: the
+  /// service that keeps the connection, and the schedule of brief checks.
+  Future<void> _applyBackground() async {
+    await _setService(running: backgroundReceive && !offline);
+    try {
+      await _native.invokeMethod<void>('scheduleChecks', {
+        'minutes': checkMinutes,
+      });
+    } on Object catch (e) {
+      _log('could not schedule background checks: $e');
+    }
   }
 
   /// Called by Android on a schedule while the app is closed: connect, fetch
@@ -2166,10 +2195,16 @@ class ChatEngine extends ChangeNotifier {
 
   /// Switch the connection off or back on by hand.
   Future<void> setOffline(bool value) async {
-    if (offline == value) {
+    if (offlineChosen == value) {
       return;
     }
-    offline = value;
+    offlineChosen = value;
+    if (viaRelay) {
+      // Kept for when the relay is removed; the relay stays connected
+      await _saveProfile();
+      notifyListeners();
+      return;
+    }
     await _saveProfile();
     _log(value ? 'going offline' : 'going online');
     notifyListeners();
@@ -2491,7 +2526,7 @@ class ChatEngine extends ChangeNotifier {
         _log('OpenPGP key not usable: $e');
       }
     }
-    await setBackgroundMode(always: backgroundReceive, minutes: checkMinutes);
+    await setBackgroundMode(always: backgroundChosen, minutes: checkChosen);
     notifyListeners();
     await _switchNet();
   }
@@ -4298,7 +4333,8 @@ class ChatEngine extends ChangeNotifier {
     homeRelaySecret = secret;
     offerRelayToAll = false;
     await _saveProfile();
-    _log('personal relay set: ${Uri.parse(url).host}');
+    _log('personal relay set: ${Uri.parse(url).host}; staying connected to it');
+    await _applyBackground();
     await _switchNet();
     await left?.call();
     return null;
@@ -4313,6 +4349,7 @@ class ChatEngine extends ChangeNotifier {
     homeRelayProblem = null;
     await _saveProfile();
     _log('personal relay removed');
+    await _applyBackground();
     await _switchNet();
     await left();
   }

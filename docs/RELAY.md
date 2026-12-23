@@ -4,8 +4,9 @@ A relay is a small server that does for a phone what a phone does badly:
 
 - **It stays on the Veilid network in your phone's place.** As your
   *personal relay* it runs the Veilid node, and your phone keeps one light
-  connection to it. The phone uses far less data and battery, and messages
-  reach it at once, also in the background.
+  connection to it at all times, also while the app is closed and on a
+  metered network. The phone uses far less data and battery, and messages
+  reach it at once.
 - **It carries pictures, files and calls.** These are slow or impossible
   over Veilid. Between you and each contact the relay holds a *channel*:
   encrypted pictures and files wait there until they are fetched, and the

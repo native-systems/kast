@@ -86,7 +86,8 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
         title: const Text('Stop using your relay?'),
         content: const Text(
           'This phone will join the Veilid network itself again, which uses '
-          'more data and battery. Contacts who use your relay for pictures, '
+          'more data and battery. Your settings for going online, receiving '
+          'while closed and metered networks apply again. Contacts who use your relay for pictures, '
           'files and calls are told it has stopped.',
         ),
         actions: [
@@ -124,9 +125,11 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
             Text(
               'A personal relay is a server of yours that stays on the '
               'Veilid network in this phone’s place. The phone keeps one '
-              'light connection to it, which uses far less data and '
-              'battery, and messages arrive at once even in the background. '
-              'It also carries your pictures, files and calls.',
+              'light connection to it at all times, also while the app is '
+              'closed and on metered networks, so messages arrive at once '
+              'for far less data and battery. Android shows a notification '
+              'while that connection is kept. It also carries your '
+              'pictures, files and calls.',
               style: faint,
             ),
             const SizedBox(height: 16),
@@ -156,14 +159,14 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
                 icon: online ? Icons.check_circle_outline : Icons.sync_problem,
                 title: online
                     ? 'In use: ${engine.homeRelayHost}'
-                    : engine.offline || engine.meteredHold
-                    ? 'Set: ${engine.homeRelayHost}'
-                    : 'Not answering: ${engine.homeRelayHost}',
+                    : engine.relayDown
+                    ? 'Not answering: ${engine.homeRelayHost}'
+                    : 'Connecting: ${engine.homeRelayHost}',
                 body: online
                     ? 'This phone reaches the network through '
                           '${engine.homeRelayUrl}.'
-                    : engine.offline || engine.meteredHold
-                    ? 'The app is not connecting right now.'
+                    : !engine.relayDown
+                    ? 'One moment.'
                     : 'The app keeps trying. Until the relay answers, '
                           'nothing can be sent or received.'
                           '${engine.homeRelayProblem == null ? '' : '\n\n${engine.homeRelayProblem}'}',
