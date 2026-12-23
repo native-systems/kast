@@ -38,29 +38,21 @@ class _WelcomePageState extends State<WelcomePage>
       'Straight',
       'between\nphones.',
       'Messages travel over Veilid, a network run by the people who use it. '
-          'No company keeps them, and you need no phone number.',
-    ),
-    (
-      Icons.qr_code_2,
-      'Add people',
-      'with a code.',
-      'Show someone a code to scan, or send it to them. A safety code lets '
-          'the two of you be sure of each other.',
+          'No phone number: you add someone by showing them a code.',
     ),
     (
       Icons.lock_outline,
-      'Only the two',
-      'of you can\nread.',
-      'Messages, pictures, files and calls are encrypted end to end. A '
-          'post-quantum layer can be added for any contact.',
+      'Only those',
+      'you write to\ncan read.',
+      'Messages, pictures, voice messages, files and calls are encrypted '
+          'end to end.',
     ),
     (
       Icons.schedule,
       'You decide',
       'when it\nconnects.',
       'Messages wait in the network while you are away. Kast connects only '
-          'while it is open unless you choose otherwise, and a relay of your '
-          'own can stay connected for your phone.',
+          'while it is open, unless you choose otherwise.',
     ),
   ];
 

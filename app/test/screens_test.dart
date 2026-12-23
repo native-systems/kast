@@ -167,7 +167,7 @@ void main() {
     await tester.drag(find.byType(PageView), const Offset(-600, 0));
     await tester.pump(const Duration(seconds: 1));
     expect(find.textContaining('a network run by the people'), findsOneWidget);
-    await tester.tap(find.bySemanticsLabel('Page 5 of 5'));
+    await tester.tap(find.bySemanticsLabel('Page 4 of 4'));
     await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(seconds: 1));
     expect(find.text('You decide'), findsOneWidget);
