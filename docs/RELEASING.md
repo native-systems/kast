@@ -69,10 +69,13 @@ A debug-signed build shows `CN=Android Debug`.
 6. **Build.**
    ```
    cd app
-   flutter build apk --release --target-platform android-arm64     # direct download
-   flutter build appbundle --release                                # store upload
+   STAMP="--dart-define=KAST_COMMIT=$(git describe --always --dirty) --dart-define=KAST_BUILD_TIME=$(date -u +%Y-%m-%dT%H:%MZ)"
+   flutter build apk --release --target-platform android-arm64 $STAMP   # direct download
+   flutter build appbundle --release $STAMP                             # store upload
    cargo build --release --workspace                                # Linux client and relay
    ```
+   `STAMP` puts the commit and build time in Settings → About. Build from the
+   release commit with a clean tree so the commit shown has no `-dirty` suffix.
 7. **Tag** the commit `v1.2.0` and publish the files with their SHA-256 sums.
 
 ## Compatibility
@@ -92,4 +95,4 @@ descriptions and the per-release notes, in the layout that fastlane and
 F-Droid read. A store will also ask for a privacy policy: [PRIVACY.md](../PRIVACY.md)
 is written to serve as one. The app's data-safety answers follow from it: no
 data collected, no data shared, data encrypted in transit, and the QR
-scanner's usage statistics as the one third-party disclosure.
+scanner (ZXing, no network use) as needing no third-party disclosure.

@@ -6,7 +6,7 @@ import 'dart:ui' show PlatformDispatcher;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:qr_code_scanner_plus/qr_code_scanner_plus.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:veilid/veilid.dart' show KeyPair;
 
@@ -14,7 +14,6 @@ import 'backup_page.dart';
 import 'call.dart';
 import 'chat_engine.dart';
 import 'extra_pages.dart';
-import 'logo.dart';
 import 'relay_page.dart';
 import 'search.dart';
 import 'usage.dart';
@@ -24,7 +23,23 @@ import 'welcome.dart';
 /// Kept equal to the version in pubspec.yaml by a test
 const kastVersion = '1.0.0';
 
-const _brand = Color(0xFF3FA9F5);
+/// Which build this is: the commit it was made from and when, passed at build
+/// time with --dart-define (see README). Both are empty in a build made
+/// without them, and the About section then shows the version alone.
+const _buildCommit = String.fromEnvironment('KAST_COMMIT');
+const _buildTime = String.fromEnvironment('KAST_BUILD_TIME');
+
+String _aboutVersionLine() {
+  final build = [
+    if (_buildCommit.isNotEmpty) _buildCommit,
+    if (_buildTime.isNotEmpty) 'built $_buildTime',
+  ].join(' · ');
+  return build.isEmpty
+      ? 'Version $kastVersion'
+      : 'Version $kastVersion\n$build';
+}
+
+const _brand = Color(0xFF3F51B5);
 const _green = Color(0xFF2E9E5B);
 
 void main() {
@@ -120,32 +135,10 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
   }
 
   ThemeData _theme(Brightness brightness) {
-    // The accent is a sky blue, light enough that it carries dark text, not
-    // white. Everything around it is plain grey.
-    final light = brightness == Brightness.light;
-    final scheme =
-        ColorScheme.fromSeed(
-          seedColor: _brand,
-          brightness: brightness,
-        ).copyWith(
-          primary: Color(light ? 0xFF4DB3F2 : 0xFF7CCBFA),
-          onPrimary: const Color(0xFF06263A),
-          primaryContainer: Color(light ? 0xFFCDEBFD : 0xFF0F4566),
-          onPrimaryContainer: Color(light ? 0xFF06263A : 0xFFCDEBFD),
-          secondaryContainer: Color(light ? 0xFFDDF1FD : 0xFF163A52),
-          onSecondaryContainer: Color(light ? 0xFF06263A : 0xFFDDF1FD),
-          surface: Color(light ? 0xFFFFFFFF : 0xFF121212),
-          surfaceContainerLowest: Color(light ? 0xFFFFFFFF : 0xFF0D0D0D),
-          surfaceContainerLow: Color(light ? 0xFFF7F7F7 : 0xFF1A1A1A),
-          surfaceContainer: Color(light ? 0xFFF2F2F2 : 0xFF1E1E1E),
-          surfaceContainerHigh: Color(light ? 0xFFECECEC : 0xFF282828),
-          surfaceContainerHighest: Color(light ? 0xFFE6E6E6 : 0xFF323232),
-          onSurface: Color(light ? 0xFF1C1C1C : 0xFFE6E6E6),
-          onSurfaceVariant: Color(light ? 0xFF5C5C5C : 0xFFC4C4C4),
-          outline: Color(light ? 0xFF7A7A7A : 0xFF8E8E8E),
-          outlineVariant: Color(light ? 0xFFD2D2D2 : 0xFF444444),
-        );
-    final accentWords = accentText(scheme);
+    final scheme = ColorScheme.fromSeed(
+      seedColor: _brand,
+      brightness: brightness,
+    );
     return ThemeData(
       colorScheme: scheme,
       // Material's type scale spreads letters apart (up to half a pixel each);
@@ -155,12 +148,6 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
         englishLike: Typography.englishLike2021.apply(letterSpacingFactor: 0),
       ),
       scaffoldBackgroundColor: scheme.surface,
-      textButtonTheme: TextButtonThemeData(
-        style: TextButton.styleFrom(foregroundColor: accentWords),
-      ),
-      outlinedButtonTheme: OutlinedButtonThemeData(
-        style: OutlinedButton.styleFrom(foregroundColor: accentWords),
-      ),
       appBarTheme: AppBarTheme(
         backgroundColor: scheme.surface,
         surfaceTintColor: Colors.transparent,
@@ -768,7 +755,7 @@ Widget _conversationTile(
           Text(
             _shortWhen(context, last.ts),
             style: text.labelSmall?.copyWith(
-              color: unread ? accentText(scheme) : scheme.onSurfaceVariant,
+              color: unread ? scheme.primary : scheme.onSurfaceVariant,
             ),
           ),
         if (unread) ...[
@@ -1129,7 +1116,7 @@ class _ContactsPageState extends State<ContactsPage> {
       padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
       child: Text(
         label,
-        style: text.labelLarge?.copyWith(color: accentText(scheme)),
+        style: text.labelLarge?.copyWith(color: scheme.primary),
       ),
     );
     return [
@@ -1723,7 +1710,7 @@ class _ChatLinkStrip extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
-                    color: accentText(scheme),
+                    color: scheme.primary,
                   ),
                 ),
             ],
@@ -2078,7 +2065,37 @@ class ScanPage extends StatefulWidget {
 }
 
 class _ScanPageState extends State<ScanPage> {
+  final _qrKey = GlobalKey(debugLabel: 'scan');
+  QRViewController? _controller;
   bool _done = false;
+  bool _denied = false;
+
+  // The camera must be restarted after a hot reload
+  @override
+  void reassemble() {
+    super.reassemble();
+    if (Platform.isAndroid) {
+      _controller?.pauseCamera();
+    }
+    _controller?.resumeCamera();
+  }
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  void _onCreated(QRViewController controller) {
+    _controller = controller;
+    controller.scannedDataStream.listen((barcode) {
+      final value = barcode.code;
+      if (value != null && value.isNotEmpty && !_done && mounted) {
+        _done = true;
+        Navigator.of(context).pop(value);
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -2091,18 +2108,8 @@ class _ScanPageState extends State<ScanPage> {
     body: Stack(
       fit: StackFit.expand,
       children: [
-        MobileScanner(
-          onDetect: (capture) {
-            final value = capture.barcodes
-                .map((b) => b.rawValue)
-                .whereType<String>()
-                .firstOrNull;
-            if (value != null && !_done) {
-              _done = true;
-              Navigator.of(context).pop(value);
-            }
-          },
-          errorBuilder: (context, error) => const Center(
+        if (_denied)
+          const Center(
             child: Padding(
               padding: EdgeInsets.all(32),
               child: Text(
@@ -2112,8 +2119,18 @@ class _ScanPageState extends State<ScanPage> {
                 style: TextStyle(color: Colors.white),
               ),
             ),
+          )
+        else
+          QRView(
+            key: _qrKey,
+            onQRViewCreated: _onCreated,
+            formatsAllowed: const [BarcodeFormat.qrcode],
+            onPermissionSet: (_, granted) {
+              if (!granted && mounted) {
+                setState(() => _denied = true);
+              }
+            },
           ),
-        ),
         // Frame showing where to hold the code
         IgnorePointer(
           child: Center(
@@ -2163,7 +2180,7 @@ class SettingsPage extends StatelessWidget {
       return ListTile(
         leading: Icon(
           selected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
-          color: selected ? accentText(scheme) : null,
+          color: selected ? scheme.primary : null,
         ),
         title: Text(label),
         subtitle: Text(hint),
@@ -2276,7 +2293,7 @@ class SettingsPage extends StatelessWidget {
       return ListTile(
         leading: Icon(
           selected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
-          color: selected ? accentText(scheme) : null,
+          color: selected ? scheme.primary : null,
         ),
         title: Text(title),
         subtitle: Text(hint),
@@ -2665,11 +2682,12 @@ class SettingsPage extends StatelessWidget {
                   'what it protects and where the protection stops.',
                 ),
               ),
-              const ListTile(
+              ListTile(
                 contentPadding: pad,
-                leading: Icon(Icons.info_outline),
-                title: Text('Kast'),
-                subtitle: Text('Version $kastVersion'),
+                leading: const Icon(Icons.info_outline),
+                title: const Text('Kast'),
+                subtitle: Text(_aboutVersionLine()),
+                isThreeLine: _buildCommit.isNotEmpty || _buildTime.isNotEmpty,
               ),
             ],
           ),
@@ -3410,7 +3428,7 @@ class _Bubble extends StatelessWidget {
             child: Text(
               message.from!,
               style: text.labelMedium?.copyWith(
-                color: accentText(scheme),
+                color: scheme.primary,
                 fontWeight: FontWeight.w600,
               ),
             ),
@@ -4081,7 +4099,7 @@ class _DetailsPageState extends State<DetailsPage> {
     child: Text(
       title,
       style: Theme.of(context).textTheme.labelLarge?.copyWith(
-        color: accentText(Theme.of(context).colorScheme),
+        color: Theme.of(context).colorScheme.primary,
         fontWeight: FontWeight.w600,
       ),
     ),

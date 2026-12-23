@@ -533,9 +533,8 @@ Kast hides content, not all traffic patterns.
   by your relay.
 - **Whoever watches the network** between a phone and the relay sees the
   steady stream of a call, and so that a call is taking place.
-- **The QR scanner** in the app is Google's ML Kit, which reports usage
-  statistics to Google. It does not send the scanned content, but it does
-  reveal that the scanner was used.
+- **The QR scanner** in the app is the open-source ZXing library, which
+  decodes on the device and sends nothing anywhere.
 
 ## Known gaps
 
@@ -579,7 +578,9 @@ roughly in order of weight.
     [docs/TESTING.md](docs/TESTING.md#personal-relay). The relay's HTTPS
     side was never exercised, and neither was a relay under load or one
     serving several people.
-13. **The Android app depends on Google's ML Kit** for scanning QR codes.
+13. **The QR scanner is an older camera stack**: ZXing through the
+    `qr_code_scanner_plus` plugin, chosen because it contains no Google
+    services. It has been tried only briefly.
 14. **Voice calls have been tried only briefly**, in silence and over a test
     relay: see [docs/TESTING.md](docs/TESTING.md#voice-calls).
 15. **Only Android and Linux** exist. Nothing here has been built for iOS.

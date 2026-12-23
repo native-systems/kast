@@ -25,13 +25,12 @@ class _WelcomePageState extends State<WelcomePage>
   static const _violet = Color(0xFF8E63D9);
   static const _rose = Color(0xFFE46A9B);
   static const _green = Color(0xFF2E9E5B);
-  static const _sky = Color(0xFF3FA9F5);
-  static const _teal = Color(0xFF35C4D8);
+  static const _amber = Color(0xFFD9822B);
 
   /// Each page: its tint, an icon, the words in the text colour, the words in
   /// the accent colour, and a sentence. The first has no icon or sentence.
   static const List<(Color, IconData?, String, String, String?)> _pages = [
-    (_sky, null, 'Private\nmessages.', 'No accounts.\nNo servers.', null),
+    (_violet, null, 'Private\nmessages.', 'No accounts.\nNo servers.', null),
     (
       _blue,
       Icons.hub_outlined,
@@ -57,7 +56,7 @@ class _WelcomePageState extends State<WelcomePage>
           'post-quantum layer can be added for any contact.',
     ),
     (
-      _violet,
+      _amber,
       Icons.schedule,
       'You decide',
       'when it\nconnects.',
@@ -126,9 +125,9 @@ class _WelcomePageState extends State<WelcomePage>
                 begin: Alignment.topLeft,
                 end: Alignment.topRight,
                 colors: [
-                  soft(Color.lerp(tint, _teal, 0.5)!),
+                  soft(Color.lerp(tint, _blue, 0.45)!),
                   soft(tint, 0.66),
-                  soft(Color.lerp(tint, _violet, 0.45)!),
+                  soft(Color.lerp(tint, _rose, 0.45)!),
                 ],
               ),
             ),
@@ -287,7 +286,7 @@ class _WelcomePageState extends State<WelcomePage>
                       Text(
                         'Swipe to see how',
                         style: theme.textTheme.titleSmall?.copyWith(
-                          color: accentText(scheme),
+                          color: scheme.primary,
                         ),
                       ),
                       const SizedBox(width: 6),

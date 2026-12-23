@@ -9,7 +9,6 @@ import 'package:flutter/services.dart';
 
 import 'chat_engine.dart';
 import 'extra_layer.dart';
-import 'logo.dart';
 
 const _pad = EdgeInsets.symmetric(horizontal: 20);
 
@@ -105,7 +104,7 @@ Widget _title(BuildContext context, String title) => Padding(
   child: Text(
     title,
     style: Theme.of(context).textTheme.labelLarge?.copyWith(
-      color: accentText(Theme.of(context).colorScheme),
+      color: Theme.of(context).colorScheme.primary,
       fontWeight: FontWeight.w600,
     ),
   ),

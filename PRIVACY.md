@@ -54,9 +54,8 @@ do so.
 
 ## Third parties
 
-- The Android app scans QR codes with Google's ML Kit, which reports usage
-  statistics to Google. It does not send the content of what is scanned. If
-  you prefer, paste invite codes as text instead of scanning them.
+- The Android app scans QR codes on the device with the open-source ZXing
+  library. Nothing about a scan is sent anywhere.
 - Notifications are created on the device. Kast does not use a push service.
 
 ## Permissions on Android

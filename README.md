@@ -94,9 +94,15 @@ There is no store listing yet. Build the app from this repository:
 
 ```
 cd app
-flutter build apk --release --target-platform android-arm64
+flutter build apk --release --target-platform android-arm64 \
+  --dart-define=KAST_COMMIT=$(git describe --always --dirty) \
+  --dart-define=KAST_BUILD_TIME=$(date -u +%Y-%m-%dT%H:%MZ)
 adb install -r build/app/outputs/flutter-apk/app-release.apk
 ```
+
+The two `--dart-define` values are optional. With them, Settings → About shows
+the commit and build time under the version, so you can check which build is
+installed.
 
 You need Flutter 3.50 or newer, JDK 21, the Android SDK with NDK 28.2, and
 Rust with the `aarch64-linux-android` target: Veilid's Rust core is compiled
@@ -167,8 +173,8 @@ client in `src/` (Rust) and the relay in `relay/` (Rust).
   keys a message holds about 900 characters.
 - **Deleting for everyone is a request.** The other person's app honours it;
   nothing can force it, and what was read was read.
-- **The QR scanner is Google's ML Kit**, which reports usage statistics to
-  Google. Paste the invite as text to avoid it.
+- **The QR scanner is ZXing** (`qr_code_scanner_plus`), which runs entirely on
+  the device and sends nothing to Google or anyone else.
 - **The Linux client keeps keys in plain files**, readable only by your user.
 - **Private routes are sometimes unavailable** for a minute or more. Messages
   then travel through the DHT, a few seconds slower.
