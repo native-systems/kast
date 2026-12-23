@@ -22,7 +22,11 @@ class WelcomePage extends StatefulWidget {
 class _WelcomePageState extends State<WelcomePage>
     with SingleTickerProviderStateMixin {
   static const _blue = Color(0xFF4F7BE8);
-  static const _violet = Color(0xFF8E63D9);
+  static const _coral = Color(0xFFF0825A);
+  static const _gold = Color(0xFFF2B44C);
+
+  /// How large the logo is on the first page
+  static const _logoSize = 112.0;
   static const _rose = Color(0xFFE46A9B);
   static const _green = Color(0xFF2E9E5B);
   static const _amber = Color(0xFFD9822B);
@@ -30,7 +34,7 @@ class _WelcomePageState extends State<WelcomePage>
   /// Each page: its tint, an icon, the words in the text colour, the words in
   /// the accent colour, and a sentence. The first has no icon or sentence.
   static const List<(Color, IconData?, String, String, String?)> _pages = [
-    (_violet, null, 'Private\nmessages.', 'No accounts.\nNo servers.', null),
+    (_coral, null, 'Private\nmessages.', 'No accounts.\nNo servers.', null),
     (
       _blue,
       Icons.hub_outlined,
@@ -125,20 +129,35 @@ class _WelcomePageState extends State<WelcomePage>
                 begin: Alignment.topLeft,
                 end: Alignment.topRight,
                 colors: [
-                  soft(Color.lerp(tint, _blue, 0.45)!),
-                  soft(tint, 0.66),
-                  soft(Color.lerp(tint, _rose, 0.45)!),
+                  // Warm on every page, with a little of the page's own tint
+                  soft(Color.lerp(_gold, tint, 0.25)!, 0.6),
+                  soft(Color.lerp(_coral, tint, 0.35)!, 0.6),
+                  soft(Color.lerp(_rose, tint, 0.25)!, 0.6),
                 ],
               ),
             ),
           ),
-          // …fading into the background on the way down
+          // …a faint picture of a network over it. It is wider than the
+          // screen and slides from its left edge to its right over all the
+          // pages, so it moves more slowly than the words in front of it…
+          Opacity(
+            opacity: 0.15,
+            child: Image.asset(
+              'assets/welcome/network.jpg',
+              fit: BoxFit.cover,
+              alignment: Alignment(
+                (2 * _at / (_pages.length - 1) - 1).clamp(-1.0, 1.0),
+                -1,
+              ),
+              excludeFromSemantics: true,
+            ),
+          ),
+          // …both fading into the background all the way down
           DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                stops: const [0, 0.62],
                 colors: [surface.withValues(alpha: 0), surface],
               ),
             ),
@@ -223,44 +242,47 @@ class _WelcomePageState extends State<WelcomePage>
       fontWeight: FontWeight.w700,
       letterSpacing: -0.5,
     );
-    // Every page starts at the same height, whatever it holds: the top is a
-    // share of the space, and the name or icon sits in a slot of one size
+    // The words start at the same height on every page: the top is a share
+    // of the space, with the logo or the icon above them
     return LayoutBuilder(
       builder: (context, box) => SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(32, box.maxHeight * 0.2, 32, 16),
+        // The logo is taller than the icons: it starts higher, so that the
+        // words stay where they are on the other pages
+        padding: EdgeInsets.fromLTRB(
+          32,
+          icon == null
+              ? (box.maxHeight * 0.2 - (_logoSize - 56)).clamp(0.0, 1e9)
+              : box.maxHeight * 0.2,
+          32,
+          16,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            SizedBox(
-              height: 56,
-              child: Align(
-                alignment: Alignment.bottomLeft,
-                child: icon == null
-                    ? Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          KastLogo(color: scheme.primary, size: 44),
-                          const SizedBox(width: 8),
-                          Text(
-                            'Kast',
-                            style: theme.textTheme.headlineSmall?.copyWith(
-                              color: scheme.onSurface,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ],
-                      )
-                    : Container(
-                        width: 56,
-                        height: 56,
-                        decoration: BoxDecoration(
-                          color: color.withValues(alpha: 0.16),
-                          borderRadius: BorderRadius.circular(18),
-                        ),
-                        child: Icon(icon, size: 28, color: color),
-                      ),
+            if (icon == null)
+              // The first page: the logo alone, in the middle
+              SizedBox(
+                height: _logoSize,
+                child: Center(
+                  child: KastLogo(color: scheme.onSurface, size: _logoSize),
+                ),
+              )
+            else
+              SizedBox(
+                height: 56,
+                child: Align(
+                  alignment: Alignment.bottomLeft,
+                  child: Container(
+                    width: 56,
+                    height: 56,
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(18),
+                    ),
+                    child: Icon(icon, size: 28, color: color),
+                  ),
+                ),
               ),
-            ),
             const SizedBox(height: 20),
             Text(dark, style: big),
             Text(accent, style: big?.copyWith(color: scheme.primary)),

@@ -41,7 +41,7 @@ String _aboutVersionLine() {
       : 'Version $kastVersion\n$build';
 }
 
-const _brand = Color(0xFF3F51B5);
+const _brand = Color(0xFF1976D2);
 const _green = Color(0xFF2E9E5B);
 
 void main() {
@@ -137,10 +137,30 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
   }
 
   ThemeData _theme(Brightness brightness) {
-    final scheme = ColorScheme.fromSeed(
-      seedColor: _brand,
-      brightness: brightness,
-    );
+    final light = brightness == Brightness.light;
+    // Only the accents come from the brand colour. Backgrounds, and the text
+    // and lines on them, are plain greys whatever the accent is.
+    final scheme =
+        ColorScheme.fromSeed(
+          seedColor: _brand,
+          brightness: brightness,
+        ).copyWith(
+          surface: Color(light ? 0xFFFAFAFA : 0xFF131313),
+          surfaceDim: Color(light ? 0xFFDADADA : 0xFF131313),
+          surfaceBright: Color(light ? 0xFFFAFAFA : 0xFF393939),
+          surfaceContainerLowest: Color(light ? 0xFFFFFFFF : 0xFF0E0E0E),
+          surfaceContainerLow: Color(light ? 0xFFF4F4F4 : 0xFF1B1B1B),
+          surfaceContainer: Color(light ? 0xFFEEEEEE : 0xFF1F1F1F),
+          surfaceContainerHigh: Color(light ? 0xFFE8E8E8 : 0xFF2A2A2A),
+          surfaceContainerHighest: Color(light ? 0xFFE3E3E3 : 0xFF353535),
+          onSurface: Color(light ? 0xFF1B1B1B : 0xFFE2E2E2),
+          onSurfaceVariant: Color(light ? 0xFF474747 : 0xFFC6C6C6),
+          outline: Color(light ? 0xFF777777 : 0xFF919191),
+          outlineVariant: Color(light ? 0xFFC6C6C6 : 0xFF474747),
+          inverseSurface: Color(light ? 0xFF303030 : 0xFFE2E2E2),
+          onInverseSurface: Color(light ? 0xFFF1F1F1 : 0xFF303030),
+          surfaceTint: Colors.transparent,
+        );
     return ThemeData(
       colorScheme: scheme,
       // Material's type scale spreads letters apart (up to half a pixel each);
@@ -203,7 +223,19 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
       builder: (context, _) =>
           engine.profileLoaded &&
               (WelcomePage.everyStart ? !engine.welcomeDone : !engine.welcomed)
-          ? WelcomePage(engine: engine)
+          // The welcome is dark whatever the phone's setting, and so are the
+          // clock and the icons the system draws over it
+          ? AnnotatedRegion<SystemUiOverlayStyle>(
+              value: SystemUiOverlayStyle.light.copyWith(
+                statusBarColor: Colors.transparent,
+                systemNavigationBarColor: Colors.black,
+                systemNavigationBarIconBrightness: Brightness.light,
+              ),
+              child: Theme(
+                data: _theme(Brightness.dark),
+                child: WelcomePage(engine: engine),
+              ),
+            )
           : ContactsPage(engine: engine),
     ),
   );
@@ -1074,6 +1106,7 @@ class _ContactsPageState extends State<ContactsPage> {
         hintText: 'Search',
         elevation: const WidgetStatePropertyAll(0),
         backgroundColor: WidgetStatePropertyAll(scheme.surfaceContainerHigh),
+        surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
         constraints: const BoxConstraints(minHeight: 46, maxHeight: 46),
         padding: const WidgetStatePropertyAll(
           EdgeInsets.symmetric(horizontal: 14),
