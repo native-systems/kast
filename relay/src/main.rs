@@ -23,7 +23,7 @@
 //! secret in hex, whose SHA-256 is the channel. Creating a channel also needs
 //! `X-Kast-Setup: <key>` when the relay was started with a setup key.
 //!
-//! With `--node`, for someone who has an account:
+//! For someone who has an account:
 //!
 //!   PUT    /a/<account>              -> 201 created (needs the setup key)
 //!   DELETE /a/<account>              -> 204; the node forgets what it held
@@ -89,11 +89,7 @@ struct Args {
     #[arg(long, default_value_t = 16)]
     max_calls: usize,
 
-    /// Run a Veilid node for the people who have an account on this relay,
-    /// so that their phones do not have to. Needs --setup-key.
-    #[arg(long)]
-    node: bool,
-    /// Directory the node keeps its own data in [default: <dir>/node]
+    /// Directory the Veilid node keeps its own data in [default: <dir>/node]
     #[arg(long)]
     node_dir: Option<PathBuf>,
     /// How many accounts may exist. An account is one person's phone.
@@ -117,7 +113,7 @@ struct Relay {
     max_calls: usize,
     calls: Arc<call::Calls>,
     max_accounts: usize,
-    node: Option<Arc<node::Node>>,
+    node: Arc<node::Node>,
     private_relays: bool,
     /// Connections being passed on to other relays
     passing: Arc<AtomicU64>,
@@ -224,13 +220,12 @@ impl Relay {
 
     fn info(&self) -> String {
         format!(
-            "{{\"kast_relay\":1,\"max_bytes\":{},\"ttl_days\":{},\"channel_bytes\":{},\"setup_key\":{},\"calls\":{},\"node\":{}}}",
+            "{{\"kast_relay\":1,\"max_bytes\":{},\"ttl_days\":{},\"channel_bytes\":{},\"setup_key\":{},\"calls\":{},\"node\":true}}",
             self.max,
             self.ttl.as_secs() / 86400,
             self.per_channel,
             self.setup_key.is_some(),
-            self.max_calls > 0,
-            self.node.is_some()
+            self.max_calls > 0
         )
     }
 
@@ -339,10 +334,8 @@ impl Relay {
         if let Err(reply) = self.account_holder(req, id) {
             return reply;
         }
-        if let Some(node) = &self.node {
-            let (forgetting, id) = (node.clone(), id.to_owned());
-            node.spawn(async move { forgetting.forget(&id).await });
-        }
+        let (forgetting, gone) = (self.node.clone(), id.to_owned());
+        self.node.spawn(async move { forgetting.forget(&gone).await });
         match fs::remove_dir_all(self.accounts().join(id)) {
             Ok(()) => (204, String::new()),
             Err(e) => (500, format!("could not remove the account: {}", e.kind())),
@@ -551,9 +544,7 @@ fn handle_account(relay: &Relay, mut req: Request, target: Account, query: &str)
     }
     match (method, target) {
         (Method::Post, Account::Node(id)) => {
-            let Some(node) = relay.node.clone() else {
-                return refuse(req, (404, "this relay runs no node".into()));
-            };
+            let node = relay.node.clone();
             let mut body = Vec::new();
             let read = req.as_reader().take(MAX_NODE_REQUEST + 1).read_to_end(&mut body);
             if read.is_err() || body.len() as u64 > MAX_NODE_REQUEST {
@@ -574,9 +565,7 @@ fn handle_account(relay: &Relay, mut req: Request, target: Account, query: &str)
             });
         }
         (Method::Get, Account::Down(id)) => {
-            let Some(node) = relay.node.clone() else {
-                return refuse(req, (404, "this relay runs no node".into()));
-            };
+            let node = relay.node.clone();
             let Some(key) = header_value(&req, "Sec-WebSocket-Key") else {
                 return refuse(req, (400, "a WebSocket connection is expected".into()));
             };
@@ -770,20 +759,16 @@ fn run(args: Args) -> Result<(), String> {
     let dir = args.dir.clone();
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let setup_key = args.setup_key.filter(|k| !k.trim().is_empty());
-    let node = if args.node {
-        if setup_key.is_none() {
-            return Err("--node needs --setup-key: an account can use the node, so it must \
-                        not be open to whoever finds the relay"
-                .into());
-        }
-        let node_dir = args.node_dir.unwrap_or_else(|| dir.join("node"));
-        fs::create_dir_all(&node_dir)
-            .map_err(|e| format!("cannot create {}: {e}", node_dir.display()))?;
-        println!("starting the Veilid node...");
-        Some(node::Node::start(&node_dir)?)
-    } else {
-        None
-    };
+    if setup_key.is_none() {
+        // An account can use the node, so it is never open to whoever finds
+        // the relay
+        println!("no setup key: nobody can open an account on this relay");
+    }
+    let node_dir = args.node_dir.unwrap_or_else(|| dir.join("node"));
+    fs::create_dir_all(&node_dir)
+        .map_err(|e| format!("cannot create {}: {e}", node_dir.display()))?;
+    println!("starting the Veilid node...");
+    let node = node::Node::start(&node_dir)?;
     let relay = Arc::new(Relay {
         dir,
         setup_key,

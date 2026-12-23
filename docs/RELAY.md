@@ -13,9 +13,9 @@ A relay is a small server that does for a phone what a phone does badly:
   sound of a call passes through.
 
 You need a machine that is always on and reachable from the internet, and a
-domain name for HTTPS. For channels alone a relay uses very little. With the
-node it uses what a Veilid node uses: a few hundred megabytes of memory and
-a steady trickle of traffic.
+domain name for HTTPS. A relay uses what a Veilid node uses: a few hundred
+megabytes of memory and a steady trickle of traffic. The channels add very
+little.
 
 ## What a relay sees
 
@@ -56,7 +56,7 @@ sudo install target/release/kast-relay /usr/local/bin/
 
 Choose a setup key. Only people who know it can open an account or a
 channel on your relay; without one, anybody who finds the relay can use its
-storage, and the node cannot be turned on at all.
+storage, and nobody can open an account.
 
 ```
 head -c 24 /dev/urandom | base64 | sudo tee /etc/kast-relay.env >/dev/null
@@ -73,9 +73,9 @@ sudo systemctl enable --now kast-relay
 
 A [`Dockerfile`](../relay/deploy/Dockerfile) is provided as an alternative.
 
-To make it a personal relay, add `--node` to the command the service runs.
-The node then joins the Veilid network when the relay starts, which takes
-up to a minute, and keeps its own data under `<dir>/node`.
+The relay's node joins the Veilid network when the relay starts, which
+takes up to a minute; only then does the relay answer. The node keeps its
+own data under `<dir>/node`.
 
 ## HTTPS
 
@@ -149,7 +149,6 @@ either side deletes the channel and everything in it.
 | `--max-channels` | 1000 | Channels in all |
 | `--threads` | 8 | Requests served at once |
 | `--max-calls` | 16 | Voice calls at once; 0 turns calls off |
-| `--node` | off | Run the Veilid node for account holders |
 | `--node-dir` | `<dir>/node` | Where the node keeps its data |
 | `--max-accounts` | 4 | People who can use this as their personal relay |
 

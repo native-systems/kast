@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The relay now always runs a Veilid node, so every relay with a setup key
+  can be a personal relay. It needs more than the relay of 1.0.0 did: see
+  the new values of `MemoryMax` and `RestrictAddressFamilies` in
+  `kast-relay.service`.
 - A call to a contact who has not accepted the relay no longer rings
   without end: their app answers that there is no relay, the call ends at
   once with that reason, and the call button goes away until they accept.
@@ -41,7 +45,7 @@
 - The QR scanner is ZXing; the app no longer contains Google's ML Kit.
 - Settings → About shows which build is installed.
 - Personal relay: a server of yours that joins the Veilid network in your
-  phone's place (Settings → Personal relay; the relay needs `--node`). The
+  phone's place (Settings → Personal relay). The
   phone keeps one light connection to it. It cannot read one-to-one
   messages, pictures, files or calls.
 - Offer your relay to a contact for pictures, files and calls, from their

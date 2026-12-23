@@ -328,8 +328,9 @@ address at which your contacts reach you directly.
 
 A relay run by someone else is therefore someone who can map your contacts,
 and see how large and how active your groups are. Kast's relay is built to be run by its user. The
-relay refuses to run a node without a setup key, so that nobody can open
-an account on it uninvited, and by default it takes four accounts.
+relay opens no account without its setup key, and none at all when it was
+started without one, so that nobody can open an account on it uninvited,
+and by default it takes four accounts.
 
 **The account.** The phone makes a random 32-byte secret; its SHA-256 names
 the account. Opening the account needs the relay's setup key, once, which

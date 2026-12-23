@@ -2,7 +2,7 @@
 name = "kast-relay"
 version = "1.0.0"
 edition = "2021"
-description = "Relay for Kast: holds encrypted pictures and files, carries calls, and can run the Veilid node for the people who have an account on it"
+description = "Relay for Kast: holds encrypted pictures and files, carries calls, and runs the Veilid node for the people who have an account on it"
 
 [dependencies]
 tiny_http = "0.12"

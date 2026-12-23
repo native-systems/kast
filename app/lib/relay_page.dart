@@ -251,7 +251,7 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
                   ),
                   const SizedBox(height: 12),
                   Text(
-                    'The relay must be started with --node and a setup key. '
+                    'The relay must be started with a setup key. '
                     'The key is used once, to open your account; it is not '
                     'kept on this phone.',
                     style: text.bodySmall?.copyWith(

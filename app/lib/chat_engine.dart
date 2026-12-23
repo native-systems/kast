@@ -4371,7 +4371,7 @@ class ChatEngine extends ChangeNotifier {
         return 'That address is not a Kast relay';
       }
       if (info['node'] != true) {
-        return 'That relay does not run a node: start it with --node';
+        return 'That relay does not run a Veilid node: update it';
       }
     } on Object catch (e) {
       _log('relay $url: $e');

@@ -2,9 +2,8 @@
 # Put the setup key in /etc/kast-relay.env as KAST_RELAY_SETUP_KEY=<your key>
 # and make that file readable by root only.
 #
-# As a personal relay: add --node to ExecStart, raise MemoryMax to 1G, and
-# add AF_NETLINK AF_UNIX to RestrictAddressFamilies, which the Veilid node
-# uses to learn about the machine's network interfaces.
+# AF_NETLINK and AF_UNIX are for the Veilid node, which uses them to learn
+# about the machine's network interfaces.
 [Unit]
 Description=Kast relay
 After=network-online.target
@@ -21,8 +20,8 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
-RestrictAddressFamilies=AF_INET AF_INET6
-MemoryMax=256M
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+MemoryMax=1G
 
 [Install]
 WantedBy=multi-user.target

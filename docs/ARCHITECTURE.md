@@ -181,8 +181,8 @@ the phone's gallery under Pictures/Kast.
 
 ## Personal relays
 
-Someone can move their phone's whole connection to a relay started with
-`--node`. The relay then runs the Veilid node, and the app sends it each
+Someone can move their phone's whole connection to a relay. The relay runs
+a Veilid node, and the app sends it each
 operation it would have given its own Veilid library, as JSON over HTTPS,
 and listens on a WebSocket for what the network sends back:
 
