@@ -11,6 +11,10 @@
   contact's Android app reaches it with its own Tor, also when that contact
   has a relay of their own; the Linux client needs `KAST_TOR`. See
   docs/RELAY.md.
+- The relay can be that hidden service by itself: started with `--onion` it
+  joins Tor with a Tor of its own, prints its `.onion` address and keeps it
+  from one start to the next. Nothing else has to be installed, no port
+  opened and no certificate obtained. The relay program is larger for it.
 - The app is now compiled against Android platform 37.2, which the Tor
   library needs; install it with the SDK manager before building. The
   phones it runs on are the same as before.

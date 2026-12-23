@@ -234,6 +234,13 @@ as `http://`.
 What goes through Tor goes straight from the phone, also for someone with
 a personal relay: a contact's relay reached through Tor is not reached
 `via` their own, since Tor already hides the phone. A relay therefore never
-needs Tor, and answers 502 when asked to pass something on to an `.onion`
-address. The Linux client reaches a hidden service through the SOCKS port
+needs Tor to reach another, and answers 502 when asked to pass something on
+to an `.onion` address.
+
+A relay started with `--onion` is a hidden service by itself
+(`relay/src/onion.rs`): it runs Arti on two threads of its own, launches a
+service whose key Arti keeps under `<dir>/tor`, and copies each stream that
+arrives for port 80 to the port the relay listens on, so the relay's HTTP
+server serves it like any local connection. That Tor is used for nothing
+else. The Linux client reaches a hidden service through the SOCKS port
 named in `KAST_TOR`.

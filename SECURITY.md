@@ -359,6 +359,15 @@ program, as built for Android by the Guardian Project
 through Tor keep their constant frame size and encryption, and gain a
 delay.
 
+A relay started with `--onion` is a hidden service by means of Arti, the Tor
+Project's Tor written in Rust, built into the relay; Kast has not reviewed
+it either, and it is younger than the Tor most hidden services run on. The
+key of the `.onion` address is a file under the relay's data directory, as
+readable to whoever runs the machine as everything else there. The hidden
+service keeps the relay from learning who connects; it does not hide where
+the relay is, since its Veilid node joins that network from the machine's
+own address.
+
 **Several accounts on one relay** share its Veilid node. An account can only
 read or write a record it opened itself with the full key, and writes carry
 the account's own writer key, so two people on one relay who share a

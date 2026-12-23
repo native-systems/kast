@@ -164,7 +164,36 @@ uses Tor, though not what for.
 **A relay as a Tor hidden service.** A relay can be given an address that
 ends in `.onion`. It then needs no domain name, no certificate and no port
 open to the internet, and it never learns the address of anything that
-connects to it. On the relay's machine, install Tor and add to
+connects to it.
+
+The relay can do this by itself. Start it with `--onion`:
+
+```
+kast-relay --onion --listen 127.0.0.1:8787 --dir /var/lib/kast-relay
+```
+
+It joins the Tor network with the Tor that is built into it
+([Arti](https://arti.torproject.org), the Tor Project's Tor in Rust) and
+prints its address, and then a line once it can be reached, a minute or so
+after the first start:
+
+```
+hidden service: http://vgcjspjp….onion (being announced; this takes a minute or two)
+hidden service: reachable through Tor
+```
+
+Under systemd, add `--onion` to `ExecStart` and read the address with
+`journalctl -u kast-relay | grep onion`. The key behind the address is kept
+in `<dir>/tor` (or `--onion-dir`), so the address stays the same from one
+start to the next. Whoever has that directory can pass for your relay: keep
+it as private as the setup key, and back it up if the address must survive
+the machine. With `--listen 127.0.0.1:8787`, as here, the hidden service is
+the only way in; with the default, the relay also answers on the machine's
+own addresses as before. If Tor cannot be reached, the relay runs without
+the hidden service and tries again every minute.
+
+Arti is younger than the Tor most hidden services run on. To use that Tor
+instead, leave `--onion` out, install Tor on the relay's machine and add to
 `/etc/tor/torrc`:
 
 ```
@@ -218,6 +247,8 @@ and what the contact needs depends on what they use:
 | `--max-calls` | 16 | Voice calls at once; 0 turns calls off |
 | `--node-dir` | `<dir>/node` | Where the node keeps its data |
 | `--max-accounts` | 4 | People who can use this as their personal relay |
+| `--onion` | off | Be a Tor hidden service as well; see [Tor](#tor) |
+| `--onion-dir` | `<dir>/tor` | Where Tor keeps its data and the service's key |
 
 When a limit is reached the relay answers `507` and the app sends that
 picture over Veilid instead.
@@ -228,7 +259,9 @@ Stop the service, replace the binary, start it again. The data directory
 holds nothing that cannot be lost: a blob that disappears is a picture one
 person has to send again, and a node that starts afresh is told by each
 phone what to open the next time it connects. There is no reason to back it
-up.
+up. The one exception is `<dir>/tor` of a relay started with `--onion`: it
+holds the key of its `.onion` address, and without it the relay gets a new
+address, which every phone and contact then has to be given.
 
 ## How a personal relay works
 

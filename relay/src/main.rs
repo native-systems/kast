@@ -51,6 +51,7 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 mod call;
 mod node;
+mod onion;
 mod via;
 
 #[derive(Parser)]
@@ -99,6 +100,14 @@ struct Args {
     /// Only for testing: it opens that network to them.
     #[arg(long)]
     allow_private_relays: bool,
+    /// Be a Tor hidden service as well: the relay joins Tor by itself and
+    /// prints its address, which ends in .onion
+    #[arg(long)]
+    onion: bool,
+    /// Directory Tor keeps its data and the service's key in
+    /// [default: <dir>/tor]
+    #[arg(long)]
+    onion_dir: Option<PathBuf>,
 }
 
 struct Relay {
@@ -771,6 +780,7 @@ fn run(args: Args) -> Result<(), String> {
         // the relay
         println!("no setup key: nobody can open an account on this relay");
     }
+    let onion_dir = args.onion_dir.unwrap_or_else(|| dir.join("tor"));
     let node_dir = args.node_dir.unwrap_or_else(|| dir.join("node"));
     fs::create_dir_all(&node_dir)
         .map_err(|e| format!("cannot create {}: {e}", node_dir.display()))?;
@@ -809,6 +819,12 @@ fn run(args: Args) -> Result<(), String> {
             "anyone may create a channel"
         }
     );
+    if args.onion {
+        match server.server_addr().to_ip() {
+            Some(listening) => onion::start(&onion_dir, listening)?,
+            None => return Err("a hidden service needs the relay to listen on a port".into()),
+        }
+    }
     for _ in 0..args.threads.max(1) {
         let (server, relay) = (server.clone(), relay.clone());
         std::thread::spawn(move || {

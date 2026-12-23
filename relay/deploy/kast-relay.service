@@ -2,6 +2,9 @@
 # Put the setup key in /etc/kast-relay.env as KAST_RELAY_SETUP_KEY=<your key>
 # and make that file readable by root only.
 #
+# As a Tor hidden service: add --onion to ExecStart; the address is in the
+# log (journalctl -u kast-relay | grep onion). See docs/RELAY.md.
+#
 # AF_NETLINK and AF_UNIX are for the Veilid node, which uses them to learn
 # about the machine's network interfaces.
 [Unit]

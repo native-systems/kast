@@ -274,6 +274,27 @@ or receiving a call while recording; Android below 10, where AAC replaces
 Opus. The ZXing scanner has not read a code yet, and its message for a
 refused camera permission has not been seen.
 
+### A relay that is a hidden service by itself
+
+Single runs, on a development machine (Linux x86-64), with a debug build
+started with `--onion --listen 127.0.0.1:18787`. A separate Tor (the Tor
+Project's, as a client only) on the same machine played the phone, with
+`curl` through its SOCKS port.
+
+| Scenario | Result |
+| --- | --- |
+| First start | The address was printed, and "reachable through Tor" within 45 s of starting |
+| `GET /` at the `.onion` address through the other Tor | The relay's limits, in 0.6 to 1.9 s |
+| The same on port 8787 of the `.onion` address | No connection: only port 80 is served |
+| A channel created, a 3 MB blob left and fetched back | Identical; 18 s up, 22 s down |
+| An account opened and its listening WebSocket | Upgraded, and held open for the 45 s it was watched |
+| The relay stopped and started again | The same address, reachable again 21 s after starting |
+
+Not tested: the Android app or the Linux client with such a relay (only
+`curl`); a call; a start with Tor unreachable, and what follows when it
+comes back; days of running; the Windows build running; the service under
+systemd with the unit's restrictions.
+
 ### Relays through Tor
 
 Single runs. A relay ran on a development machine behind a Tor hidden
