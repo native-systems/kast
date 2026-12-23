@@ -1462,7 +1462,11 @@ class _LinkLine extends StatelessWidget {
     final (color, label) = switch (engine.link) {
       Link.online => (
         _green,
-        engine.viaRelay ? 'Connected via your relay' : 'Connected',
+        engine.viaRelay
+            ? 'Connected via your relay'
+            : engine.hasHomeRelay
+            ? 'Connected · relay paused'
+            : 'Connected',
       ),
       Link.connecting when engine.relayDown => (
         scheme.error,
@@ -1472,10 +1476,7 @@ class _LinkLine extends StatelessWidget {
         const Color(0xFFE0A100),
         engine.viaRelay ? 'Connecting to your relay…' : 'Connecting…',
       ),
-      Link.offline => (
-        scheme.outline,
-        engine.viaRelay ? 'Relay paused' : 'Offline',
-      ),
+      Link.offline => (scheme.outline, 'Offline'),
       Link.metered => (scheme.outline, 'Paused'),
       Link.failed => (scheme.error, 'Could not start'),
     };
@@ -1586,13 +1587,6 @@ class _LinkBanner extends StatelessWidget {
     String? action;
     VoidCallback? onAction;
     switch (engine.link) {
-      case Link.offline when engine.viaRelay:
-        icon = Icons.pause_circle_outline;
-        message =
-            'The connection to your relay is paused. It keeps what arrives '
-            'for you until you resume.';
-        action = 'Resume';
-        onAction = () => engine.setOffline(false);
       case Link.offline:
         icon = Icons.cloud_off_outlined;
         message = 'You are offline. Messages will arrive when you reconnect.';
@@ -1619,14 +1613,10 @@ class _LinkBanner extends StatelessWidget {
         icon = Icons.dns_outlined;
         message =
             'Your relay at ${engine.homeRelayHost} is not answering. Nothing '
-            'is sent or received until it does. Kast keeps trying; you can '
-            'pause that, or stop using the relay, on its page.';
-        action = 'Relay';
-        onAction = () => Navigator.of(context).push(
-          MaterialPageRoute<void>(
-            builder: (_) => HomeRelayPage(engine: engine),
-          ),
-        );
+            'is sent or received until it does; Kast keeps trying. Pause '
+            'it to connect without it meanwhile.';
+        action = 'Pause relay';
+        onAction = () => engine.setRelayPaused(true);
       case Link.online when engine.metered && !engine.viaRelay:
         icon = Icons.data_usage;
         message = 'Connected on a metered network.';
@@ -2435,19 +2425,19 @@ class SettingsPage extends StatelessWidget {
                 ),
               ),
               _section(context, 'Connection'),
-              if (engine.viaRelay)
+              if (engine.hasHomeRelay)
                 SwitchListTile(
                   contentPadding: pad,
                   secondary: Icon(
-                    engine.offline
+                    engine.relayPaused
                         ? Icons.pause_circle_outline
                         : engine.relayDown
                         ? Icons.cloud_off_outlined
                         : Icons.cloud_done_outlined,
                   ),
                   title: Text(
-                    engine.offline
-                        ? 'Paused'
+                    engine.relayPaused
+                        ? 'Your relay is paused'
                         : engine.link == Link.online
                         ? 'Connected to your relay'
                         : engine.relayDown
@@ -2455,22 +2445,22 @@ class SettingsPage extends StatelessWidget {
                         : 'Connecting to your relay…',
                   ),
                   subtitle: Text(
-                    engine.offline
-                        ? 'Nothing is sent or received, and Kast does not '
-                              'try to reach your relay. Your relay keeps '
-                              'what arrives for you until you switch this '
-                              'back on.'
+                    engine.relayPaused
+                        ? 'This phone joins the network itself for now, as '
+                              'if no relay were set, with the settings '
+                              'below. Switch on to use your relay again.'
                         : 'Kast stays connected to your relay, also while '
                               'closed and on metered networks: it takes '
-                              'little data. Switch off to pause. The '
-                              'settings for going online, receiving while '
-                              'closed and metered networks only apply '
-                              'without a relay, and are kept for then.',
+                              'little data. Switch off to set the relay '
+                              'aside and connect without it, for instance '
+                              'when it is down.',
                   ),
-                  value: !engine.offline,
-                  onChanged: (on) => engine.setOffline(!on),
-                )
-              else ...[
+                  value: !engine.relayPaused,
+                  onChanged: engine.canSwitchConnection || engine.relayDown
+                      ? (on) => engine.setRelayPaused(!on)
+                      : null,
+                ),
+              if (!engine.viaRelay) ...[
                 SwitchListTile(
                   contentPadding: pad,
                   secondary: const Icon(Icons.cloud_outlined),
@@ -2543,11 +2533,11 @@ class SettingsPage extends StatelessWidget {
                 leading: const Icon(Icons.dns_outlined),
                 title: const Text('Personal relay'),
                 subtitle: Text(
-                  !engine.viaRelay
+                  !engine.hasHomeRelay
                       ? 'None: this phone joins the network itself'
                       : engine.link == Link.online
                       ? 'In use: ${engine.homeRelayHost}'
-                      : engine.offline
+                      : engine.relayPaused
                       ? 'Paused: ${engine.homeRelayHost}'
                       : engine.relayDown
                       ? 'Not answering: ${engine.homeRelayHost}'
@@ -4678,7 +4668,7 @@ class _DetailsPageState extends State<DetailsPage> {
         title: const Text('Relay'),
         subtitle: Text(switch (conv.relayState) {
           'on' =>
-            engine.viaRelay && conv.relayUrl == engine.homeRelayUrl
+            engine.hasHomeRelay && conv.relayUrl == engine.homeRelayUrl
                 ? 'In use: your relay'
                 : 'In use: ${conv.relayHost}',
           'offered' => 'Offered, waiting for ${conv.name}',

@@ -195,6 +195,24 @@ relay; several days of use, and a phone away for more than an hour; groups
 through a relay beyond opening them; the 20-minute background check through
 a relay; "Offer it to every contact".
 
+### Always connected to a relay, and pausing it
+
+Single runs.
+
+| Scenario | Result |
+|---|---|
+| A phone on a personal relay, app in the background | The keep-alive service ran; a message from a contact was notified within 10 s |
+| Settings with a relay in use | One switch for the relay in place of Online, "Receive while closed" and "Metered networks" |
+| Pause from Settings on that phone | The three settings came back with their earlier values; connected to Veilid directly after 20 s; "Connected · relay paused" |
+| Resume on that phone | "Connected via your relay" again within about half a minute |
+| Emulator on a local relay; the relay is stopped | The banner with "Pause relay" after 20 s; pressed, connected directly after 10 s |
+| "Stop using it" while paused and the relay down | Back to no relay, earlier settings shown |
+
+Not tested: the notification for a relay that stops answering while the app
+is closed, and the slower retries there; a metered network with a relay; a
+message, picture or call while paused; a contact's relay reached through
+ours while ours is paused; a restart of the app while paused.
+
 ### Search, the call bar, data usage
 
 On the emulator. Search for part of a name listed the conversation; a word

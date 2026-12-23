@@ -116,7 +116,7 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
       final scheme = Theme.of(context).colorScheme;
       final text = Theme.of(context).textTheme;
       final faint = text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant);
-      final online = engine.link == Link.online;
+      final online = engine.viaRelay && engine.link == Link.online;
       return Scaffold(
         appBar: AppBar(title: const Text('Personal relay')),
         body: ListView(
@@ -146,7 +146,7 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
               style: faint,
             ),
             const SizedBox(height: 20),
-            if (engine.viaRelay) ...[
+            if (engine.hasHomeRelay) ...[
               if ((engine.homeRelayUrl ?? '').startsWith('http://')) ...[
                 Text(
                   'This relay’s address is not HTTPS. Someone on the network '
@@ -158,12 +158,12 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
               _Card(
                 icon: online
                     ? Icons.check_circle_outline
-                    : engine.offline
+                    : engine.relayPaused
                     ? Icons.pause_circle_outline
                     : Icons.sync_problem,
                 title: online
                     ? 'In use: ${engine.homeRelayHost}'
-                    : engine.offline
+                    : engine.relayPaused
                     ? 'Paused: ${engine.homeRelayHost}'
                     : engine.relayDown
                     ? 'Not answering: ${engine.homeRelayHost}'
@@ -171,10 +171,12 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
                 body: online
                     ? 'This phone reaches the network through '
                           '${engine.homeRelayUrl}.'
-                    : engine.offline
-                    ? 'Nothing is sent or received, and the app does not '
-                          'try to reach the relay. The relay keeps what '
-                          'arrives for you until you resume.'
+                    : engine.relayPaused
+                    ? 'This phone joins the Veilid network itself for now, '
+                          'as if no relay were set: more data and battery, '
+                          'and your settings for going online, receiving '
+                          'while closed and metered networks apply. Your '
+                          'account on the relay is kept.'
                     : !engine.relayDown
                     ? 'One moment.'
                     : 'The app keeps trying. Until the relay answers, '
@@ -188,8 +190,8 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
                   FilledButton.tonal(
                     onPressed: _busy
                         ? null
-                        : () => engine.setOffline(!engine.offline),
-                    child: Text(engine.offline ? 'Resume' : 'Pause'),
+                        : () => engine.setRelayPaused(!engine.relayPaused),
+                    child: Text(engine.relayPaused ? 'Resume' : 'Pause'),
                   ),
                 ],
               ),
@@ -333,10 +335,10 @@ class _RelayPageState extends State<RelayPage> {
       final scheme = Theme.of(context).colorScheme;
       final text = Theme.of(context).textTheme;
       final faint = text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant);
-      final mine = engine.viaRelay && conv.relayUrl == engine.homeRelayUrl;
+      final mine = engine.hasHomeRelay && conv.relayUrl == engine.homeRelayUrl;
       // Whether this phone talks to the relay itself, and so shows it its
       // network address
-      final direct = !engine.viaRelay || mine;
+      final direct = !engine.hasHomeRelay || mine;
       return Scaffold(
         appBar: AppBar(title: const Text('Relay')),
         body: ListView(
@@ -418,7 +420,7 @@ class _RelayPageState extends State<RelayPage> {
                   ),
                 ],
               ),
-              _ when engine.viaRelay => _Card(
+              _ when engine.hasHomeRelay => _Card(
                 icon: Icons.dns_outlined,
                 title: 'No relay with ${conv.name}',
                 body:

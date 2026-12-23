@@ -880,12 +880,13 @@ class ChatEngine extends ChangeNotifier {
   /// switched on.
   bool offlineChosen = false;
 
-  /// The user paused the connection to the personal relay, which otherwise
-  /// is always kept. Forgotten when the relay is changed or removed.
+  /// The user set the personal relay aside for now: the phone joins Veilid
+  /// itself, as if no relay were set, and keeps its account on the relay.
+  /// Forgotten when the relay is changed or removed.
   bool relayPaused = false;
 
   /// Whether the app is kept off the network by the user's switch
-  bool get offline => viaRelay ? relayPaused : offlineChosen;
+  bool get offline => offlineChosen && !viaRelay;
 
   /// Whether the network in use is metered: mobile data, or Wi-Fi that Android
   /// treats as metered, such as a phone hotspot
@@ -999,9 +1000,8 @@ class ChatEngine extends ChangeNotifier {
       // A call is ended through the network, so it keeps the connection
       (!inForeground && !backgroundReceive && call == null);
 
-  String get _detachedStatus => offline
-      ? (viaRelay ? 'Paused' : 'Offline')
-      : 'Not connecting: metered network';
+  String get _detachedStatus =>
+      offline ? 'Offline' : 'Not connecting: metered network';
 
   /// Whether the connection switch can be used right now
   bool get canSwitchConnection => phase == EnginePhase.ready || _suspended;
@@ -1019,7 +1019,10 @@ class ChatEngine extends ChangeNotifier {
   /// account on it. With one, this phone never joins Veilid itself.
   String? homeRelayUrl;
   String? homeRelaySecret;
-  bool get viaRelay => homeRelayUrl != null && homeRelaySecret != null;
+  bool get viaRelay => hasHomeRelay && !relayPaused;
+
+  /// Whether a personal relay is set, in use or paused
+  bool get hasHomeRelay => homeRelayUrl != null && homeRelaySecret != null;
   String get homeRelayHost => Uri.tryParse(homeRelayUrl ?? '')?.host ?? '';
 
   /// Whether our relay's address is one inside a home or office network:
@@ -1223,7 +1226,7 @@ class ChatEngine extends ChangeNotifier {
     'show_details': showDetails,
     'hide_presence': hidePresence,
     'unarchive_on_message': unarchiveOnMessage,
-    if (viaRelay)
+    if (hasHomeRelay)
       'home_relay': {
         'url': homeRelayUrl,
         'secret': homeRelaySecret,
@@ -1402,7 +1405,7 @@ class ChatEngine extends ChangeNotifier {
   void _useNet() {
     final url = homeRelayUrl;
     final secret = homeRelaySecret;
-    if (url == null || secret == null) {
+    if (url == null || secret == null || relayPaused) {
       _relay = null;
       _rc = _localRc;
       return;
@@ -1650,7 +1653,8 @@ class ChatEngine extends ChangeNotifier {
                 'title': 'Your relay is not answering',
                 'body':
                     'Nothing is sent or received until it does. Kast keeps '
-                    'trying.',
+                    'trying; you can pause the relay in Settings to connect '
+                    'without it.',
               })
               .catchError((Object _) {}),
         );
@@ -2230,46 +2234,56 @@ class ChatEngine extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Switch the connection off or back on by hand.
+  /// Switch the connection to Veilid off or back on by hand. Not used with
+  /// a personal relay, which is always connected.
   Future<void> setOffline(bool value) async {
-    if (offline == value) {
+    if (offlineChosen == value) {
       return;
     }
-    if (viaRelay) {
-      relayPaused = value;
-    } else {
-      offlineChosen = value;
-    }
+    offlineChosen = value;
     await _saveProfile();
-    _log(
-      viaRelay
-          ? (value ? 'relay paused' : 'relay resumed')
-          : (value ? 'going offline' : 'going online'),
-    );
-    _relayDownTold = false;
-    unawaited(
-      _native
-          .invokeMethod<void>('cancel', {'id': _relayDownNotice})
-          .catchError((Object _) {}),
-    );
+    if (viaRelay) {
+      notifyListeners();
+      return;
+    }
+    _log(value ? 'going offline' : 'going online');
     notifyListeners();
     if (value) {
       await _setService(running: false);
-      await _serial('disconnect', () async {
-        await _suspend();
-        if (viaRelay && phase != EnginePhase.ready) {
-          // The relay was not answering: there is only the retrying to stop
-          _relayRetry?.cancel();
-          homeRelayProblem = null;
-          _setStatus(EnginePhase.starting, _detachedStatus);
-        }
-      });
+      await _serial('disconnect', _suspend);
     } else {
       if (backgroundReceive) {
         await _setService(running: true);
       }
       await _serial('reconnect', _resume);
     }
+  }
+
+  /// Set the personal relay aside and join Veilid from this phone, as if no
+  /// relay were set, or go back to the relay. The account on the relay and
+  /// the channels with contacts stay as they are.
+  Future<void> setRelayPaused(bool value) async {
+    if (!hasHomeRelay || relayPaused == value) {
+      return;
+    }
+    relayPaused = value;
+    homeRelayProblem = null;
+    _relayFails = 0;
+    _relayDownTold = false;
+    unawaited(
+      _native
+          .invokeMethod<void>('cancel', {'id': _relayDownNotice})
+          .catchError((Object _) {}),
+    );
+    await _saveProfile();
+    _log(
+      value
+          ? 'personal relay paused: joining Veilid from this phone'
+          : 'personal relay resumed',
+    );
+    notifyListeners();
+    await _applyBackground();
+    await _switchNet();
   }
 
   /// Record whether the network is metered. Returns whether that changed.
@@ -4321,7 +4335,10 @@ class ChatEngine extends ChangeNotifier {
 
   /// Whether requests to the conversation's relay go through our own: so
   /// that a contact's relay sees our relay's address, never this phone's
-  bool _viaHome(Conversation c) => viaRelay && c.relayUrl != homeRelayUrl;
+  /// Whether a contact's relay is reached through ours, so that it never
+  /// sees this phone's address. Also while ours is paused: going direct
+  /// would give the address away, which is for the user to decide.
+  bool _viaHome(Conversation c) => hasHomeRelay && c.relayUrl != homeRelayUrl;
 
   Uri _relayUri(Conversation c, [String rest = '']) {
     final direct = Uri.parse(
@@ -4381,7 +4398,7 @@ class ChatEngine extends ChangeNotifier {
           ? 'That relay has no room for another account'
           : 'The relay did not open an account';
     }
-    final left = viaRelay ? _leaveHomeRelay() : null;
+    final left = hasHomeRelay ? _leaveHomeRelay() : null;
     homeRelayUrl = url;
     homeRelaySecret = secret;
     offerRelayToAll = false;
@@ -4396,7 +4413,7 @@ class ChatEngine extends ChangeNotifier {
 
   /// Stop using the personal relay and join Veilid from this phone again.
   Future<void> removeHomeRelay() async {
-    if (!viaRelay) return;
+    if (!hasHomeRelay) return;
     final left = _leaveHomeRelay();
     homeRelayUrl = null;
     homeRelaySecret = null;
@@ -4660,11 +4677,13 @@ class ChatEngine extends ChangeNotifier {
         final secret = (ctl['s'] as String?) ?? '';
         if (url == null || relayChannel(secret) == null) return;
         final home = ctl['h'] == 1;
-        if (viaRelay && c.relayState == 'offered' && c.side == 0) {
+        if (hasHomeRelay && c.relayState == 'offered' && c.side == 0) {
           // Both offered at once. The inviter's offer stands; they take it.
           return;
         }
-        if (c.relayState != null && c.relayUrl == homeRelayUrl && viaRelay) {
+        if (c.relayState != null &&
+            c.relayUrl == homeRelayUrl &&
+            hasHomeRelay) {
           // Ours gives way: remove the channel we opened for it
           unawaited(
             _http(
@@ -4678,7 +4697,7 @@ class ChatEngine extends ChangeNotifier {
           ..relayUrl = url
           ..relaySecret = secret
           ..relayHome = home;
-        if (viaRelay) {
+        if (hasHomeRelay) {
           // Reached through our own relay, theirs never sees this phone:
           // nothing to ask
           c

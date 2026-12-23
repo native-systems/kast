@@ -200,13 +200,18 @@ there and from then on reaches the Veilid network through it.
   are about the phone joining Veilid itself. With a relay they are not shown
   and not applied; Settings shows whether the relay is connected in their
   place. The choices are kept and apply again when the relay is removed.
-- That entry is a switch: off pauses the connection. Nothing is then sent or
-  received and the notification goes away; the relay keeps what arrives.
+- That entry is a switch: off pauses the relay. The phone then joins Veilid
+  itself, as if no relay were set, and the three settings above show and
+  apply again. The account on the relay is kept, and so are the channels
+  with contacts for pictures, files and calls, which still need the relay to
+  be reachable. A contact's own relay is still only reached through yours,
+  so that it does not learn this phone's address.
 - If the relay stops answering, the app keeps trying for as long as it is
   not paused: after 10, 20, 40 seconds, then every minute while the app is
   on screen and up to every five minutes in the background. With the app
-  closed, one notification says that the relay is not answering. Nothing
-  falls back to Veilid by itself: that takes removing the relay.
+  closed, one notification says that the relay is not answering, and on the
+  home page a banner offers **Pause relay**. Nothing
+  falls back to Veilid by itself: that takes pausing the relay.
 - While your phone is away, your relay answers for it. A contact who writes
   to you sees one tick and, with delivery details on, "held by their relay".
   A contact who opens your conversation sees "Away · their relay keeps
