@@ -2578,20 +2578,6 @@ class SettingsPage extends StatelessWidget {
               ),
               ListTile(
                 contentPadding: pad,
-                leading: const Icon(Icons.settings_backup_restore),
-                title: const Text('Backup'),
-                subtitle: const Text(
-                  'Save or restore conversations, contacts and settings',
-                ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => BackupPage(engine: engine),
-                  ),
-                ),
-              ),
-              ListTile(
-                contentPadding: pad,
                 leading: const Icon(Icons.data_usage),
                 title: const Text('Data usage'),
                 subtitle: Text(
@@ -2666,16 +2652,18 @@ class SettingsPage extends StatelessWidget {
                 value: engine.unarchiveOnMessage,
                 onChanged: engine.setUnarchiveOnMessage,
               ),
-              _section(context, 'Pictures and files'),
-              const ListTile(
+              ListTile(
                 contentPadding: pad,
-                leading: Icon(Icons.dns_outlined),
-                title: Text('How they travel'),
-                subtitle: Text(
-                  'Pictures and files go over Veilid, up to 8 MB each. With '
-                  'a contact who uses a relay of yours or theirs, they go '
-                  'through it instead, much faster. See Personal relay '
-                  'above, and the contact’s details.',
+                leading: const Icon(Icons.settings_backup_restore),
+                title: const Text('Backup'),
+                subtitle: const Text(
+                  'Save or restore conversations, contacts and settings',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => BackupPage(engine: engine),
+                  ),
                 ),
               ),
               _section(context, 'Advanced'),
@@ -2723,6 +2711,17 @@ class SettingsPage extends StatelessWidget {
                   'over the Veilid network. There are no accounts and no '
                   'servers. Your conversations are stored encrypted on this '
                   'phone and are left out of backups.',
+                ),
+              ),
+              const ListTile(
+                contentPadding: pad,
+                leading: Icon(Icons.image_outlined),
+                title: Text('How pictures and files travel'),
+                subtitle: Text(
+                  'Pictures and files go over Veilid, up to 8 MB each. With '
+                  'a contact who uses a relay of yours or theirs, they go '
+                  'through it instead, much faster. See Personal relay '
+                  'above, and the contact’s details.',
                 ),
               ),
               const ListTile(
