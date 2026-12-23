@@ -241,6 +241,8 @@ A relay started with `--onion` is a hidden service by itself
 (`relay/src/onion.rs`): it runs Arti on two threads of its own, launches a
 service whose key Arti keeps under `<dir>/tor`, and copies each stream that
 arrives for port 80 to the port the relay listens on, so the relay's HTTP
-server serves it like any local connection. That Tor is used for nothing
+server serves it like any local connection. Without `--listen` that port
+is one of `127.0.0.1` chosen by the system, so the hidden service is the
+only way in from outside the machine. That Tor is used for nothing
 else. The Linux client reaches a hidden service through the SOCKS port
 named in `KAST_TOR`.

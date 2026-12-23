@@ -289,6 +289,7 @@ Project's, as a client only) on the same machine played the phone, with
 | A channel created, a 3 MB blob left and fetched back | Identical; 18 s up, 22 s down |
 | An account opened and its listening WebSocket | Upgraded, and held open for the 45 s it was watched |
 | The relay stopped and started again | The same address, reachable again 21 s after starting |
+| Started with `--onion` and no `--listen` | Said "not listening on the network, a hidden service only"; its one HTTP port was on `127.0.0.1`, chosen by the system; nothing on port 8787; the `.onion` address answered through the other Tor |
 
 Not tested: the Android app or the Linux client with such a relay (only
 `curl`); a call; a start with Tor unreachable, and what follows when it

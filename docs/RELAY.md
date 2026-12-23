@@ -169,7 +169,7 @@ connects to it.
 The relay can do this by itself. Start it with `--onion`:
 
 ```
-kast-relay --onion --listen 127.0.0.1:8787 --dir /var/lib/kast-relay
+kast-relay --onion --dir /var/lib/kast-relay
 ```
 
 It joins the Tor network with the Tor that is built into it
@@ -182,14 +182,19 @@ hidden service: http://vgcjspjp….onion (being announced; this takes a minute o
 hidden service: reachable through Tor
 ```
 
+Started like this, the hidden service is the only way in. The relay does
+not listen on the network at all: Tor hands it its connections on a port of
+the machine itself, which the system chooses and nothing outside the machine
+can reach. To have it answer at an ordinary address as well, say which with
+`--listen`, for example `--listen 0.0.0.0:8787`, or `--listen
+127.0.0.1:8787` behind a web server as above.
+
 Under systemd, add `--onion` to `ExecStart` and read the address with
 `journalctl -u kast-relay | grep onion`. The key behind the address is kept
 in `<dir>/tor` (or `--onion-dir`), so the address stays the same from one
 start to the next. Whoever has that directory can pass for your relay: keep
 it as private as the setup key, and back it up if the address must survive
-the machine. With `--listen 127.0.0.1:8787`, as here, the hidden service is
-the only way in; with the default, the relay also answers on the machine's
-own addresses as before. If Tor cannot be reached, the relay runs without
+the machine. If Tor cannot be reached, the relay runs without
 the hidden service and tries again every minute.
 
 Arti is younger than the Tor most hidden services run on. To use that Tor
@@ -247,7 +252,8 @@ and what the contact needs depends on what they use:
 | `--max-calls` | 16 | Voice calls at once; 0 turns calls off |
 | `--node-dir` | `<dir>/node` | Where the node keeps its data |
 | `--max-accounts` | 4 | People who can use this as their personal relay |
-| `--onion` | off | Be a Tor hidden service as well; see [Tor](#tor) |
+| `--listen` | `0.0.0.0:8787` | Address and port to listen on. With `--onion` the default is none: the hidden service only |
+| `--onion` | off | Be a Tor hidden service; see [Tor](#tor) |
 | `--onion-dir` | `<dir>/tor` | Where Tor keeps its data and the service's key |
 
 When a limit is reached the relay answers `507` and the app sends that

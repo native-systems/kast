@@ -14,7 +14,8 @@
 - The relay can be that hidden service by itself: started with `--onion` it
   joins Tor with a Tor of its own, prints its `.onion` address and keeps it
   from one start to the next. Nothing else has to be installed, no port
-  opened and no certificate obtained. The relay program is larger for it.
+  opened and no certificate obtained. It then does not listen on the
+  network at all, unless `--listen` says where. The relay program is larger for it.
 - The app is now compiled against Android platform 37.2, which the Tor
   library needs; install it with the SDK manager before building. The
   phones it runs on are the same as before.

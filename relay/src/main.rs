@@ -57,9 +57,10 @@ mod via;
 #[derive(Parser)]
 #[command(version, about = "Private relay for Kast")]
 struct Args {
-    /// Address and port to listen on
-    #[arg(long, default_value = "0.0.0.0:8787")]
-    listen: String,
+    /// Address and port to listen on [default: 0.0.0.0:8787; with --onion,
+    /// none: the relay is then reached through its hidden service only]
+    #[arg(long)]
+    listen: Option<String>,
     /// Directory the channels are kept in
     #[arg(long, default_value = "kast-relay-data")]
     dir: PathBuf,
@@ -803,12 +804,18 @@ fn run(args: Args) -> Result<(), String> {
         passing: Arc::default(),
     });
     relay.sweep();
-    let server = Arc::new(
-        Server::http(&args.listen).map_err(|e| format!("cannot listen on {}: {e}", args.listen))?,
-    );
+    // A hidden service is handed its connections on a port of this machine
+    // that nothing outside it can reach, unless an address was asked for
+    let listen = args.listen.clone().unwrap_or_else(|| listen_default(args.onion).into());
+    let server =
+        Arc::new(Server::http(&listen).map_err(|e| format!("cannot listen on {listen}: {e}"))?);
     println!(
-        "kast-relay listening on {} (blobs up to {} MiB, kept {} days, {} of {} MiB in use, {})",
-        args.listen,
+        "kast-relay {} (blobs up to {} MiB, kept {} days, {} of {} MiB in use, {})",
+        if args.onion && args.listen.is_none() {
+            "not listening on the network, a hidden service only".to_owned()
+        } else {
+            format!("listening on {listen}")
+        },
         args.max_mb,
         args.ttl_days,
         relay.used.load(Ordering::Relaxed) / MIB,
@@ -836,6 +843,16 @@ fn run(args: Args) -> Result<(), String> {
     loop {
         std::thread::sleep(Duration::from_secs(3600));
         relay.sweep();
+    }
+}
+
+/// Where the relay listens when it was not told: on every address, or for
+/// a hidden service on a port of this machine alone, chosen by the system
+fn listen_default(onion: bool) -> &'static str {
+    if onion {
+        "127.0.0.1:0"
+    } else {
+        "0.0.0.0:8787"
     }
 }
 
@@ -906,6 +923,17 @@ mod tests {
         assert_eq!(beat("x=1&beat=5"), Duration::from_secs(10));
         assert_eq!(beat("beat=100000"), Duration::from_secs(600));
         assert_eq!(beat("beat=soon"), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn a_hidden_service_alone_listens_on_this_machine_only() {
+        let args = |line: &[&str]| Args::parse_from([&["kast-relay"], line].concat());
+        assert_eq!(listen_default(false), "0.0.0.0:8787");
+        let alone: std::net::SocketAddr = listen_default(true).parse().unwrap();
+        assert!(alone.ip().is_loopback());
+        assert_eq!(args(&[]).listen, None);
+        assert_eq!(args(&["--onion"]).listen, None);
+        assert_eq!(args(&["--onion", "--listen", "0.0.0.0:8787"]).listen.as_deref(), Some("0.0.0.0:8787"));
     }
 
     #[test]
