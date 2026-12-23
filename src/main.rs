@@ -285,9 +285,142 @@ struct Group {
     /// The first message number kept in our current head record
     #[serde(default = "one")]
     first: u64,
+    /// The key every member seals what they write to the group with, base64.
+    /// It travels only inside one-to-one conversations. None in a group made
+    /// before these keys existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
+    /// The keys before the group's last moves, newest first: members who
+    /// have not followed yet still write with them
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    old_keys: Vec<String>,
+    /// The group had no key before its last move: members who have not
+    /// followed yet still write unsealed
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    plain_before: bool,
+}
+
+/// Something a member wrote to a group, sealed with the group's key.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+struct GroupSealed {
+    gk: u8,
+    n: String,
+    c: String,
+}
+
+/// The part of a group header that only members may read.
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+struct HeaderPrivate {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    members: Vec<MemberEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    /// Sealed too, so that only a member can say who was removed or that
+    /// the group moved; whoever was removed still holds this key
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    removed: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    moved: Option<String>,
+}
+
+/// What a sealed group value is bound to: the group, the member's record it
+/// is written in, and whether it is a message ("m") or a header ("h").
+fn group_aad(gid: &str, head: &str, what: &str) -> Vec<u8> {
+    format!("kast-group|{what}|{gid}|{}", head_tag(head)).into_bytes()
+}
+
+fn group_secret(key: &str) -> AnyResult<SharedSecret> {
+    Ok(SharedSecret::new(
+        CRYPTO_KIND_VLD0,
+        BareSharedSecret::new(&data_encoding::BASE64.decode(key.as_bytes())?),
+    ))
+}
+
+fn new_group_key(api: &VeilidAPI) -> AnyResult<String> {
+    let crypto = api.crypto()?;
+    let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
+    Ok(data_encoding::BASE64.encode(cs.random_shared_secret().value().as_ref()))
+}
+
+/// Seal what we write to our head record with the group's key.
+fn group_seal(api: &VeilidAPI, group: &Group, what: &str, plain: &[u8]) -> AnyResult<GroupSealed> {
+    let key = group.key.as_deref().ok_or("the group has no key")?;
+    let crypto = api.crypto()?;
+    let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
+    let nonce = cs.random_nonce();
+    let aad = group_aad(&group.gid, &group.head, what);
+    let body = cs.encrypt_aead(plain, &nonce, &group_secret(key)?, Some(&aad))?;
+    let b64 = &data_encoding::BASE64;
+    Ok(GroupSealed { gk: 1, n: b64.encode(nonce.as_ref()), c: b64.encode(&body) })
+}
+
+/// Open what a member sealed in the record `head`, with the group's key or
+/// one it had before a move. None if no key opens it.
+fn group_open(
+    api: &VeilidAPI,
+    group: &Group,
+    head: &str,
+    what: &str,
+    sealed: &GroupSealed,
+) -> Option<Vec<u8>> {
+    let b64 = &data_encoding::BASE64;
+    let nonce = Nonce::new(&b64.decode(sealed.n.as_bytes()).ok()?);
+    let body = b64.decode(sealed.c.as_bytes()).ok()?;
+    let crypto = api.crypto().ok()?;
+    let cs = crypto.get(CRYPTO_KIND_VLD0)?;
+    let aad = group_aad(&group.gid, head, what);
+    group.key.iter().chain(group.old_keys.iter()).find_map(|key| {
+        cs.decrypt_aead(&body, &nonce, &group_secret(key).ok()?, Some(&aad)).ok()
+    })
+}
+
+/// A group message as read from `head`, opened. A group with a key takes
+/// nothing unsealed, except from a member who has not yet followed a group
+/// that had no key before.
+fn group_message(api: &VeilidAPI, group: &Group, head: &str, stored: &[u8]) -> AnyResult<Message> {
+    if let Ok(sealed) = serde_json::from_slice::<GroupSealed>(stored) {
+        let plain = group_open(api, group, head, "m", &sealed)
+            .ok_or("not sealed with a key of this group")?;
+        return Ok(serde_json::from_slice(&plain)?);
+    }
+    if group.key.is_none() || (group.plain_before && group.old.contains_key(head)) {
+        return Ok(serde_json::from_slice(stored)?);
+    }
+    Err("not sealed with the group key".into())
+}
+
+/// The members and name in a group header read from `head`.
+fn header_private(api: &VeilidAPI, group: &Group, head: &str, header: &Header) -> HeaderPrivate {
+    if let Some(x) = &header.x {
+        return group_open(api, group, head, "h", x)
+            .and_then(|plain| serde_json::from_slice(&plain).ok())
+            .unwrap_or_default();
+    }
+    if group.key.is_none() {
+        HeaderPrivate {
+            members: header.members.clone(),
+            name: header.name.clone(),
+            removed: header.removed.clone(),
+            moved: header.moved.clone(),
+        }
+    } else {
+        HeaderPrivate::default()
+    }
 }
 
 impl Group {
+    /// Take a new key when the group moves
+    fn rekey(&mut self, next: String) {
+        match self.key.replace(next) {
+            None => self.plain_before = true,
+            Some(was) => {
+                self.plain_before = false;
+                self.old_keys.insert(0, was);
+                self.old_keys.truncate(4);
+            }
+        }
+    }
+
     fn member_mut(&mut self, head: &str) -> Option<&mut Member> {
         if self.members.contains_key(head) {
             self.members.get_mut(head)
@@ -502,6 +635,9 @@ struct Header {
     /// Groups, creator only: proof of the record the group moved to
     #[serde(default, skip_serializing_if = "Option::is_none")]
     moved: Option<String>,
+    /// Groups with a key: the members and the name, sealed
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    x: Option<GroupSealed>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -534,6 +670,9 @@ struct GroupCtl {
     /// join after a move: the tag of the member's old head record
     #[serde(default, skip_serializing_if = "String::is_empty")]
     was: String,
+    /// invite and move: the group's key
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
 }
 
 /// A signed and encrypted message, as stored in the DHT.
@@ -1559,12 +1698,8 @@ impl Node {
         group: &Group,
         moved: Option<String>,
     ) -> AnyResult<()> {
-        let header = Header {
-            v: 3,
-            next: group.next_seq,
-            main: group.spill.main,
-            pages: group.spill.pages.iter().map(|(p, r)| (*p, r.key.clone())).collect(),
-            acks: group.members.iter().map(|(h, m)| (h.clone(), m.seen.floor)).collect(),
+        // Who is in the group and what it is called: for members only
+        let private = HeaderPrivate {
             members: if group.admin == group.head {
                 group
                     .members
@@ -1575,8 +1710,26 @@ impl Node {
                 Vec::new()
             },
             name: Some(group.title.clone()),
-            first: (group.first > 1).then_some(group.first),
             removed: group.removed.clone(),
+            moved,
+        };
+        let (members, name, removed, moved, x) = if group.key.is_some() {
+            let sealed = group_seal(&self.api, group, "h", &serde_json::to_vec(&private)?)?;
+            (Vec::new(), None, Vec::new(), None, Some(sealed))
+        } else {
+            (private.members, private.name, private.removed, private.moved, None)
+        };
+        let header = Header {
+            v: 3,
+            next: group.next_seq,
+            main: group.spill.main,
+            pages: group.spill.pages.iter().map(|(p, r)| (*p, r.key.clone())).collect(),
+            acks: group.members.iter().map(|(h, m)| (h.clone(), m.seen.floor)).collect(),
+            members,
+            name,
+            x,
+            first: (group.first > 1).then_some(group.first),
+            removed,
             moved,
             ..Default::default()
         };
@@ -1656,6 +1809,7 @@ impl Node {
         group.head_owner = new_owner;
         group.first = group.next_seq;
         group.spill = Spill::default();
+        group.rekey(new_group_key(&self.api)?);
         let key = RecordKey::from_str(&new_head)?;
         self.write_group_header(&key, &group).await?;
         self.flush(&key, "group").await;
@@ -1684,6 +1838,9 @@ impl Node {
             moving: BTreeMap::new(),
             removed: Vec::new(),
             first: 1,
+            key: Some(new_group_key(&self.api)?),
+            old_keys: Vec::new(),
+            plain_before: false,
         };
         let key = RecordKey::from_str(&head)?;
         self.write_group_header(&key, &group).await?;
@@ -1942,6 +2099,9 @@ impl Chat {
             moving: BTreeMap::new(),
             removed: Vec::new(),
             first: 1,
+            key: ctl.key.clone(),
+            old_keys: Vec::new(),
+            plain_before: false,
         };
         let key = RecordKey::from_str(&head)?;
         self.node.write_group_header(&key, &group).await?;
@@ -1977,6 +2137,7 @@ impl Chat {
         .await?
         .ok_or("the creator's record could not be read")?;
         let header: Header = serde_json::from_slice(value.data())?;
+        let header = header_private(&self.node.api, &group, &group.admin, &header);
         if header.moved.as_deref() != Some(move_proof(&ctl.admin).as_str()) {
             return Err("the group's creator has not confirmed this move".into());
         }
@@ -1995,6 +2156,9 @@ impl Chat {
         group.members.insert(ctl.admin.clone(), Member { name: admin_name, ..Default::default() });
         group.first = group.next_seq;
         group.spill = Spill::default();
+        if let Some(next) = ctl.key.clone() {
+            group.rekey(next);
+        }
         let key = RecordKey::from_str(&head)?;
         self.node.write_group_header(&key, &group).await?;
         self.node.flush(&key, "group").await;
@@ -2666,13 +2830,14 @@ impl GroupChat {
             };
             let header: Header = serde_json::from_slice(value.data())?;
             if head == self.group.admin {
-                if header.removed.contains(&self.group.head) {
+                let listed = header_private(&self.node.api, &self.group, &head, &header);
+                if listed.removed.contains(&self.group.head) {
                     status("you were removed from this group; nothing new will arrive");
                 }
-                if header.moved.is_some() {
+                if listed.moved.is_some() {
                     status("the group moved to new keys");
                 }
-                for entry in &header.members {
+                for entry in &listed.members {
                     if let Some(was) = &entry.w {
                         followed
                             .extend(self.group.old.keys().filter(|o| head_tag(o) == *was).cloned());
@@ -2705,18 +2870,17 @@ impl GroupChat {
             let mut lost = 0;
             for batch in wanted.chunks(FETCH_BATCH) {
                 let fetched = self.node.fetch(&key, 0, slots, &header, batch).await?;
-                let member = self.group.member_mut(&head).unwrap();
                 for (&seq, got) in batch.iter().zip(fetched) {
                     match got {
                         Fetched::Lost => {
-                            member.seen.insert(seq);
+                            self.group.member_mut(&head).unwrap().seen.insert(seq);
                             lost += 1;
                         }
                         Fetched::Value(None) => {}
                         Fetched::Value(Some(value)) => {
-                            match serde_json::from_slice::<Message>(value.data()) {
+                            match group_message(&self.node.api, &self.group, &head, value.data()) {
                                 Ok(msg) if msg.seq == seq => {
-                                    member.seen.insert(seq);
+                                    self.group.member_mut(&head).unwrap().seen.insert(seq);
                                     let lag = now_ms().saturating_sub(msg.ts);
                                     if !silent(&msg, &name) {
                                         let text = shown(&self.node, &msg, None);
@@ -2764,7 +2928,10 @@ impl GroupChat {
             p: None,
             r: None,
         };
-        let bytes = serde_json::to_vec(&msg)?;
+        let mut bytes = serde_json::to_vec(&msg)?;
+        if self.group.key.is_some() {
+            bytes = serde_json::to_vec(&group_seal(&self.node.api, &self.group, "m", &bytes)?)?;
+        }
         if bytes.len() > max_value_single(slots) {
             return Err("message too long for a group".into());
         }
@@ -3144,6 +3311,7 @@ async fn remove_member(mut node: Node, name: &str, who: &str) -> AnyResult<()> {
             name: group.title.clone(),
             admin: group.head.clone(),
             slots: group.slots,
+            key: group.key.clone(),
             ..Default::default()
         };
         let sent = match chat.sync().await {
@@ -3180,6 +3348,7 @@ async fn create_group(mut node: Node, name: &str, contacts: &[String]) -> AnyRes
             name: group.title.clone(),
             admin: group.head.clone(),
             slots: group.slots,
+            key: group.key.clone(),
             ..Default::default()
         };
         let conversation = chat.contact.id.clone();
@@ -3203,6 +3372,15 @@ async fn create_group(mut node: Node, name: &str, contacts: &[String]) -> AnyRes
 #[cfg(test)]
 mod move_tests {
     use super::*;
+
+    #[test]
+    fn group_values_are_bound_as_in_the_app() {
+        // The same value as app/test/group_move_test.dart
+        assert_eq!(
+            String::from_utf8(group_aad("gid1", "VLD0:abc:def", "m")).unwrap(),
+            "kast-group|m|gid1|7e43d17e327a7e55"
+        );
+    }
 
     #[test]
     fn tags_and_proofs_match_the_app() {

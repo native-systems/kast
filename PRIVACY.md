@@ -44,8 +44,8 @@ do so.
 - **Your personal relay**, if you set one up, is a server you chose. It does
   your phone's work on the Veilid network, so it sees which conversations
   you have, when you write and receive, and your phone's network address.
-  It cannot read your messages, pictures, files or calls with one contact.
-  It can read what is written in your groups. Nobody but you decides
+  It cannot read your messages, pictures, files or calls, with one contact
+  or in a group. Nobody but you decides
   whether there is one, and the app says what it can see before you set it
   up.
 - **Your contacts** see what you send them, your name and picture if you set

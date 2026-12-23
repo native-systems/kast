@@ -518,6 +518,7 @@ Future<String?> _askName(
 /// Go online. On a metered network this asks first.
 Future<void> _connect(BuildContext context, ChatEngine engine) async {
   if (engine.metered &&
+      !engine.viaRelay &&
       engine.meteredPolicy == MeteredPolicy.ask &&
       !engine.allowMetered) {
     final ok = await showDialog<bool>(
@@ -1615,7 +1616,7 @@ class _LinkBanner extends StatelessWidget {
             builder: (_) => HomeRelayPage(engine: engine),
           ),
         );
-      case Link.online when engine.metered:
+      case Link.online when engine.metered && !engine.viaRelay:
         icon = Icons.data_usage;
         message = 'Connected on a metered network.';
         if (engine.meteredPolicy == MeteredPolicy.ask ||
@@ -2207,7 +2208,11 @@ class SettingsPage extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
               child: Text(
-                'Mobile data, or Wi-Fi shared from a phone.',
+                engine.viaRelay
+                    ? 'Mobile data, or Wi-Fi shared from a phone. Not '
+                          'applied while you use a personal relay, which '
+                          'needs little data.'
+                    : 'Mobile data, or Wi-Fi shared from a phone.',
                 style: TextStyle(color: scheme.onSurfaceVariant),
               ),
             ),
@@ -2465,6 +2470,7 @@ class SettingsPage extends StatelessWidget {
                           // On a metered network, off only ends the connection
                           // made there; elsewhere it is the offline switch
                           : engine.metered &&
+                                !engine.viaRelay &&
                                 engine.allowMetered &&
                                 engine.meteredPolicy != MeteredPolicy.use
                           ? engine.setAllowMetered(false)
@@ -3472,6 +3478,10 @@ class _Bubble extends StatelessWidget {
     'failed' when message.mine =>
       'Not sent: the extra encryption could not be applied',
     'failed' => 'This message could not be opened with the extra encryption',
+    'notset' =>
+      '${conv.name} sent this with extra encryption that is not set up on '
+          'this phone. Finish it under their details → Extra encryption, '
+          'then ask them to send it again.',
     'unreadable' => 'This message could not be read',
     _ => message.keyLabel ?? message.text,
   };
@@ -4330,6 +4340,7 @@ Future<void> _messageDetails(
           'psk' || 'mlkem' || 'pgp' => _extraName(m.extra),
           'missing' => 'None, although it was expected',
           'failed' => 'Failed',
+          'notset' => 'Used by the sender, not set up on this phone',
           _ => 'None',
         },
       ),
@@ -4639,10 +4650,17 @@ class _DetailsPageState extends State<DetailsPage> {
                 ? 'In use: your relay'
                 : 'In use: ${conv.relayHost}',
           'offered' => 'Offered, waiting for ${conv.name}',
-          'asked' => '${conv.name} offers ${conv.relayHost}: tap to answer',
+          'asked' =>
+            '${conv.name} offers ${conv.relayHost}. That server will see '
+                'this phone’s network address. Tap for more, or to decline.',
           _ => 'None: pictures and files go over Veilid, and no calls',
         }),
-        trailing: const Icon(Icons.chevron_right),
+        trailing: conv.relayState == 'asked'
+            ? FilledButton.tonal(
+                onPressed: () => engine.answerRelay(conv, accept: true),
+                child: const Text('Accept'),
+              )
+            : const Icon(Icons.chevron_right),
         enabled: conv.peerJoined,
         onTap: () => Navigator.of(context).push(
           MaterialPageRoute<void>(
@@ -4761,14 +4779,25 @@ class _DetailsPageState extends State<DetailsPage> {
         '$sent sent, ${conv.messages.length - sent} received',
       ),
       _section('Encryption'),
-      _row(
-        Icons.lock_outline,
-        'Protected by record keys',
-        'Each member writes to a record of their own, which only the '
-            'members can read. When someone leaves or is removed, the group '
-            'moves to new records. Messages are not signed one by one, and '
-            'extra encryption does not apply.',
-      ),
+      if (conv.group?.key != null)
+        _row(
+          Icons.lock_outline,
+          'Sealed with the group’s key',
+          'Messages, pictures, files and the members’ names are sealed '
+              'with a key only the members hold; a relay cannot read them. '
+              'When someone leaves or is removed, the group moves to new '
+              'records and a new key. Messages are not signed one by one, '
+              'and extra encryption does not apply.',
+        )
+      else
+        _row(
+          Icons.lock_open_outlined,
+          'Protected by record keys only',
+          'This group was made before groups had a key of their own: '
+              'whoever holds its records’ keys, such as a personal relay, '
+              'can read it. It moves to new keys once its creator’s app '
+              'opens it.',
+        ),
       _key('Your record in this group', _public(conv.record)),
       for (final m in group.members.values)
         _key('${m.name}’s record', _public(m.head)),

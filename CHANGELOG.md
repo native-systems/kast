@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Groups have a key of their own, sent to each member inside the
+  invitation. Messages, pictures, files, member names and the group's name
+  are sealed with it, so a personal relay can no longer read a group or
+  post in one. A group made earlier moves to new keys by itself once its
+  creator's phone opens it; every member needs this version.
+- A message sent with extra encryption that is not set up on the receiving
+  phone now says so, in place of "could not be opened".
+- With a personal relay, the rule for metered networks no longer applies.
+- Contact details: an Accept button when the contact offers a relay. A
+  relay whose address is inside your own network is pointed out before it
+  is offered to contacts.
+- A relay address typed as bare numbers on the local network is taken as
+  plain HTTP.
 - Voice messages: the microphone button beside the message field records
   up to five minutes, sent like a file and played in the conversation. The
   Linux client and older apps receive them as a sound file.
@@ -10,7 +23,7 @@
 - Personal relay: a server of yours that joins the Veilid network in your
   phone's place (Settings → Personal relay; the relay needs `--node`). The
   phone keeps one light connection to it. It cannot read one-to-one
-  messages, pictures, files or calls; it can read groups.
+  messages, pictures, files or calls.
 - Offer your relay to a contact for pictures, files and calls, from their
   details, or to every contact with one switch. This replaces typing a relay
   address per contact. Between two people who both have a relay, these

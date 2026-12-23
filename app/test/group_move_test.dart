@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kast_app/group_move.dart';
 
@@ -18,5 +20,17 @@ void main() {
     );
     expect(proof.contains('abc'), isFalse);
     expect(proof, isNot(moveProof('VLD0:abc:deg')));
+  });
+
+  test('a sealed group value is bound to group, record and kind', () {
+    // The same value as in src/main.rs
+    expect(
+      utf8.decode(groupAad('gid1', 'VLD0:abc:def', 'm')),
+      'kast-group|m|gid1|7e43d17e327a7e55',
+    );
+    expect(
+      groupAad('gid1', 'VLD0:abc:def', 'h'),
+      isNot(groupAad('gid1', 'VLD0:abc:def', 'm')),
+    );
   });
 }

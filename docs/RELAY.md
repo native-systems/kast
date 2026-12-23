@@ -27,18 +27,17 @@ how long they are in a [call](#voice-calls).
 **As your personal relay** it sees much more, because it does your phone's
 work on the network:
 
-- It **cannot read** messages, pictures, files or calls between you and one
-  contact. Those are sealed on the phone with keys the relay is never given.
-- It **can read** what is written in your groups and the names of their
-  members: a group's records are protected only by Veilid's record
-  encryption, and the relay holds those keys.
+- It **cannot read** messages, pictures, files or calls, with one contact
+  or in a group, nor a group's name or its members' names. Those are sealed
+  on the phone with keys the relay is never given. (A group made before
+  group keys existed is the exception, until it has moved to new keys.)
 - It **sees** which conversations you have, when you write and receive and
   how much, your phone's network address, and each conversation's counters
   and routes.
 - It **could** hold back, delay or drop what passes through it, write to
-  your records (it could post in a group as you, though not in a one-to-one
-  conversation, where every message is signed with a key it does not have),
-  and it knows when your phone is connected.
+  your records (rubbish only: it cannot make a message your contacts' apps
+  would accept, alone or in a group), and it knows when your phone is
+  connected.
 
 It writes none of this to its log, but whoever runs the machine could
 record it. A personal relay is meant to be a machine you run yourself. Use

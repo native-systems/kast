@@ -218,7 +218,8 @@ class ChatMessage {
   bool get extraOk => extra == 'psk' || extra == 'mlkem' || extra == 'pgp';
 
   /// Whether there is nothing to show but that something went wrong
-  bool get broken => extra == 'failed' || extra == 'unreadable';
+  bool get broken =>
+      extra == 'failed' || extra == 'notset' || extra == 'unreadable';
 
   /// Whether our message is safely stored on the network for the contact
   bool get stored => info.contains('stored in DHT');
@@ -334,11 +335,41 @@ class GroupState {
     g.first = (j['first'] as int?) ?? 1;
     g.rotate = (j['rotate'] as bool?) ?? false;
     g.pendingMove = (j['pending_move'] as Map?)?.cast<String, dynamic>();
+    g.key = j['key'] as String?;
+    g.oldKeys.addAll(((j['old_keys'] as List?) ?? []).cast<String>());
+    g.plainBefore = (j['plain_before'] as bool?) ?? false;
     return g;
   }
 
   /// The group's name as its creator set it
   final String title;
+
+  /// The key every member seals what they write to the group with, base64.
+  /// It travels only inside the members' one-to-one conversations, so
+  /// whoever merely holds the records, such as a relay, reads nothing.
+  /// Null in a group made before these keys existed.
+  String? key;
+
+  /// The keys before the group's last moves, newest first: members who have
+  /// not followed yet still write with them
+  final List<String> oldKeys = [];
+
+  /// The group had no key before its last move: members who have not
+  /// followed yet still write unsealed
+  bool plainBefore = false;
+
+  /// Take a new key when the group moves
+  void rekey(String next) {
+    final was = key;
+    if (was == null) {
+      plainBefore = true;
+    } else {
+      plainBefore = false;
+      oldKeys.insert(0, was);
+      if (oldKeys.length > 4) oldKeys.removeLast();
+    }
+    key = next;
+  }
 
   /// The creator's head record; ours if we created the group
   String admin;
@@ -395,6 +426,9 @@ class GroupState {
     if (first > 1) 'first': first,
     if (rotate) 'rotate': true,
     'pending_move': ?pendingMove,
+    'key': ?key,
+    if (oldKeys.isNotEmpty) 'old_keys': oldKeys,
+    if (plainBefore) 'plain_before': true,
   };
 }
 
@@ -820,9 +854,12 @@ class ChatEngine extends ChangeNotifier {
   /// Whether the user was already asked about the current metered network
   bool _askedMetered = false;
 
-  /// Whether the app is holding back from the network because it is metered
+  /// Whether the app is holding back from the network because it is metered.
+  /// Never with a personal relay: the one light connection to it costs
+  /// little, which is what the rule about metered networks is there to save.
   bool get meteredHold =>
       metered &&
+      !viaRelay &&
       switch (meteredPolicy) {
         MeteredPolicy.use => false,
         MeteredPolicy.ask || MeteredPolicy.manual => !allowMetered,
@@ -937,6 +974,10 @@ class ChatEngine extends ChangeNotifier {
   String? homeRelaySecret;
   bool get viaRelay => homeRelayUrl != null && homeRelaySecret != null;
   String get homeRelayHost => Uri.tryParse(homeRelayUrl ?? '')?.host ?? '';
+
+  /// Whether our relay's address is one inside a home or office network:
+  /// a contact elsewhere cannot reach it, and learns an address of ours
+  bool get homeRelayIsLocal => isLocalHost(homeRelayHost);
   RelayNet? _relay;
 
   /// Which run of the relay's node we last talked to: a new one has
@@ -2162,6 +2203,7 @@ class ChatEngine extends ChangeNotifier {
   /// when the app is closed and would otherwise be receiving.
   void _maybeAskMetered() {
     if (!metered ||
+        viaRelay ||
         meteredPolicy != MeteredPolicy.ask ||
         allowMetered ||
         _askedMetered ||
@@ -2757,11 +2799,134 @@ class ChatEngine extends ChangeNotifier {
     return Future.wait(jobs);
   }
 
+  SharedSecret _groupSecret(String key) => SharedSecret(
+    kind: cryptoKindVLD0,
+    value: BareSharedSecret.fromBytes(base64.decode(key)),
+  );
+
+  Future<String> _newGroupKey() async =>
+      base64.encode((await _cs.randomSharedSecret()).value.toBytes());
+
+  /// Seal something a member writes to a group with the group's key. [what]
+  /// is 'm' for a message and 'h' for the header's private part, and [head]
+  /// the record it is written to: neither can be passed off as the other,
+  /// nor moved to another member's record.
+  Future<Map<String, dynamic>> _groupSeal(
+    Conversation c,
+    String head,
+    String what,
+    List<int> plain,
+  ) async {
+    final nonce = await _cs.randomNonce();
+    final body = await _cs.encryptAead(
+      Uint8List.fromList(plain),
+      nonce,
+      _groupSecret(c.group!.key!),
+      groupAad(c.id, head, what),
+    );
+    return {
+      'gk': 1,
+      'n': base64.encode(nonce.toBytes()),
+      'c': base64.encode(body),
+    };
+  }
+
+  /// Open what [_groupSeal] made, with the group's key or one it had before
+  /// a move. Null if none of them opens it.
+  Future<Uint8List?> _groupOpen(
+    Conversation c,
+    String head,
+    String what,
+    Map<String, dynamic> sealed,
+  ) async {
+    final g = c.group!;
+    final Nonce nonce;
+    final Uint8List body;
+    try {
+      nonce = Nonce.fromBytes(base64.decode(sealed['n'] as String));
+      body = base64.decode(sealed['c'] as String);
+    } on Object {
+      return null;
+    }
+    for (final key in [?g.key, ...g.oldKeys]) {
+      try {
+        return await _cs.decryptAead(
+          body,
+          nonce,
+          _groupSecret(key),
+          groupAad(c.id, head, what),
+        );
+      } on Object catch (_) {}
+    }
+    return null;
+  }
+
+  /// A group message as read from [head], opened. A group with a key takes
+  /// nothing unsealed, except from a member who has not yet followed a
+  /// group that had no key before. Null if it is not to be trusted.
+  Future<Map<String, dynamic>?> _groupMessage(
+    Conversation c,
+    String head,
+    Uint8List stored,
+  ) async {
+    final g = c.group!;
+    final outer = jsonDecode(utf8.decode(stored)) as Map<String, dynamic>;
+    if (outer['gk'] != null) {
+      final plain = await _groupOpen(c, head, 'm', outer);
+      return plain == null
+          ? null
+          : jsonDecode(utf8.decode(plain)) as Map<String, dynamic>;
+    }
+    final unsealedAllowed =
+        g.key == null || (g.plainBefore && g.old.containsKey(head));
+    return unsealedAllowed ? outer : null;
+  }
+
+  /// The members and the name in a group header read from [head]: sealed in
+  /// a group with a key, as they are in one without
+  Future<Map<String, dynamic>> _headerPrivate(
+    Conversation c,
+    String head,
+    Map<String, dynamic> header,
+  ) async {
+    final g = c.group!;
+    if (header['x'] case final Map<String, dynamic> x) {
+      final plain = await _groupOpen(c, head, 'h', x);
+      return plain == null
+          ? const {}
+          : jsonDecode(utf8.decode(plain)) as Map<String, dynamic>;
+    }
+    return g.key == null ? header : const {};
+  }
+
   Future<void> _writeHeader(Conversation c, {String? moved}) async {
     final pages = {for (final e in c.pages.entries) '${e.key}': e.value.key};
     final g = c.group;
     if (g != null) {
       final acks = g.acksNow;
+      // Who is in the group and what it is called: for members only
+      final private = <String, dynamic>{
+        if (g.admin == c.record)
+          'members': [
+            for (final m in g.members.values)
+              {'h': m.head, 'n': m.name, 'w': ?m.was},
+          ],
+        'name': g.title,
+        // Sealed too, so that only a member can say who was removed or
+        // that the group moved; whoever was removed still holds this key
+        if (g.removed.isNotEmpty) 'removed': g.removed.toList(),
+        'moved': ?moved,
+      };
+      final sealedOrPlain = g.key == null
+          ? private
+          : {
+              'x': await _groupSeal(
+                c,
+                c.record,
+                'h',
+                utf8.encode(jsonEncode(private)),
+              ),
+            };
       final bytes = utf8.encode(
         jsonEncode({
           'v': 3,
@@ -2769,16 +2934,9 @@ class ChatEngine extends ChangeNotifier {
           'main': c.mainPage,
           if (pages.isNotEmpty) 'pages': pages,
           'acks': {for (final m in g.members.values) m.head: m.seenFloor},
-          if (g.admin == c.record)
-            'members': [
-              for (final m in g.members.values)
-                {'h': m.head, 'n': m.name, 'w': ?m.was},
-            ],
-          'name': g.title,
+          ...sealedOrPlain,
           if (g.first > 1) 'first': g.first,
           if (g.leaving) 'left': true,
-          if (g.removed.isNotEmpty) 'removed': g.removed.toList(),
-          'moved': ?moved,
         }),
       );
       if (bytes.length > c.maxValue) {
@@ -2902,7 +3060,8 @@ class ChatEngine extends ChangeNotifier {
           ..mainPage = h['main'] as int?;
       }
       if (g != null) {
-        if (h['moved'] != null || h['left'] == true) {
+        final private = await _headerPrivate(c, c.record, h);
+        if (private['moved'] != null || h['left'] == true) {
           // Its records were replaced since, with keys the backup lacks
           g.closed = true;
           _event(
@@ -2913,12 +3072,13 @@ class ChatEngine extends ChangeNotifier {
         } else if (g.admin == c.record) {
           // The list of members is ours to publish: an older one from the
           // backup would take people out
-          final removed = ((h['removed'] as List?) ?? const []).cast<String>();
+          final removed = ((private['removed'] as List?) ?? const [])
+              .cast<String>();
           g.removed.addAll(removed);
           for (final r in removed) {
             g.members.remove(r);
           }
-          for (final m in (h['members'] as List?) ?? const []) {
+          for (final m in (private['members'] as List?) ?? const []) {
             final head = (m as Map)['h'] as String;
             if (head != c.record && !g.members.containsKey(head)) {
               g.members[head] = GroupMember(
@@ -3190,7 +3350,9 @@ class ChatEngine extends ChangeNotifier {
           _log('${c.name}: #$seq extra encryption not opened: $e');
           text = '';
           media = null;
-          extra = 'failed';
+          // They turned the layer on and we have not, or not the same one:
+          // that is something to finish here, not a damaged message
+          extra = x['t'] != c.extraKind || !extraReady(c) ? 'notset' : 'failed';
         }
       } else if (text.isEmpty && media == null) {
         // Sent in place of a message whose extra encryption failed, so that
@@ -3290,7 +3452,8 @@ class ChatEngine extends ChangeNotifier {
         );
         final admin = ctl['admin'] as String;
         final title = ctl['name'] as String;
-        final group = GroupState(title: title, admin: admin);
+        final group = GroupState(title: title, admin: admin)
+          ..key = ctl['key'] as String?;
         group.members[admin] = GroupMember(
           head: admin,
           name: c.name,
@@ -3366,7 +3529,11 @@ class ChatEngine extends ChangeNotifier {
           return;
         }
         // Acted on only once the creator's old record confirms it
-        g.group!.pendingMove = {'admin': ctl['admin'], 'via': c.id};
+        g.group!.pendingMove = {
+          'admin': ctl['admin'],
+          'via': c.id,
+          'key': ?(ctl['key'] as String?),
+        };
         await _saveProfile();
         _log('${g.name}: told that the group moved; checking');
         await _sync(g);
@@ -3404,7 +3571,8 @@ class ChatEngine extends ChangeNotifier {
       side: 0,
       identity: '',
       slots: _groupSlots,
-      group: GroupState(title: name, admin: desc.key.toString()),
+      group: GroupState(title: name, admin: desc.key.toString())
+        ..key = await _newGroupKey(),
     )..open = true;
     g.created = _nowMs();
     conversations.add(g);
@@ -3441,6 +3609,7 @@ class ChatEngine extends ChangeNotifier {
         'name': group.title,
         'admin': g.record,
         'slots': g.slots,
+        'key': ?group.key,
       },
       shown: 'Invited to the group “${group.title}”',
     );
@@ -3533,8 +3702,9 @@ class ChatEngine extends ChangeNotifier {
       final header =
           jsonDecode(utf8.decode(value.data)) as Map<String, dynamic>;
       if (head == g.admin) {
-        proof = header['moved'] as String?;
-        final removed = ((header['removed'] as List?) ?? const [])
+        final private = await _headerPrivate(c, head, header);
+        proof = private['moved'] as String?;
+        final removed = ((private['removed'] as List?) ?? const [])
             .cast<String>();
         if (removed.contains(c.record)) {
           g.closed = true;
@@ -3554,7 +3724,7 @@ class ChatEngine extends ChangeNotifier {
             notifyListeners();
           }
         }
-        for (final e in (header['members'] as List?) ?? const []) {
+        for (final e in (private['members'] as List?) ?? const []) {
           final h = (e as Map)['h'] as String;
           final was = e['w'] as String?;
           if (was != null) {
@@ -3608,9 +3778,13 @@ class ChatEngine extends ChangeNotifier {
             lost++;
           } else if (v != null) {
             try {
-              final msg =
-                  jsonDecode(utf8.decode(v.data)) as Map<String, dynamic>;
-              if (msg['seq'] == batch[j]) {
+              final msg = await _groupMessage(c, head, v.data);
+              if (msg == null) {
+                _log(
+                  '${c.name}: #${batch[j]} from ${m.name} was not sealed '
+                  'with the group key; ignored',
+                );
+              } else if (msg['seq'] == batch[j]) {
                 await _deliverGroup(c, m, msg);
               }
             } on Object catch (e) {
@@ -3656,6 +3830,12 @@ class ChatEngine extends ChangeNotifier {
     if (!hidePresence && g.acksNow != g.acksSent) {
       await _writeHeader(c);
     }
+    if (g.admin == c.record && g.key == null && !g.rotate) {
+      // Made before group keys existed: move it once, to records with one
+      g.rotate = true;
+      _log('${c.name}: has no group key yet; moving it to get one');
+      await _saveProfile();
+    }
     if (g.admin == c.record && g.rotate) {
       unawaited(_serial('renew ${c.name}', () => _rotate(c)));
     }
@@ -3694,6 +3874,7 @@ class ChatEngine extends ChangeNotifier {
       ..first = c.nextSeq
       ..pendingMove = null
       ..acksSent = '';
+    if (pending['key'] case final String next) g.rekey(next);
     c.moveTo(desc.key.toString(), desc.ownerKeyPair!.toString());
     _event(c, 'The group moved to new keys');
     _log('${c.name}: followed the group to its new records');
@@ -3748,7 +3929,8 @@ class ChatEngine extends ChangeNotifier {
       ..admin = newHead
       ..first = c.nextSeq
       ..rotate = false
-      ..acksSent = '';
+      ..acksSent = ''
+      ..rekey(await _newGroupKey());
     c.moveTo(newHead, desc.ownerKeyPair!.toString());
     final told = <(Conversation, GroupMember)>[];
     for (final m in movers) {
@@ -3788,6 +3970,7 @@ class ChatEngine extends ChangeNotifier {
             'name': g.title,
             'admin': newHead,
             'slots': c.slots,
+            'key': ?g.key,
           },
         ),
       );
@@ -3924,9 +4107,12 @@ class ChatEngine extends ChangeNotifier {
         .encode(jsonEncode({'seq': c.nextSeq, 'ts': _nowMs(), 'text': trimmed}))
         .length;
     if (c.isGroup) {
-      // Group messages are stored as they are
+      // Sealed with the group key: its tag, base64 and a small envelope
+      final stored = c.group!.key == null
+          ? plain
+          : 4 * ((plain + 16 + 2) ~/ 3) + 70;
       return max(
-        max(0, plain - c.maxValue),
+        max(0, stored - c.maxValue),
         max(0, utf8.encode(trimmed).length - maxTextBytes),
       );
     }
@@ -4058,7 +4244,10 @@ class ChatEngine extends ChangeNotifier {
       }
     } on Object catch (e) {
       _log('relay $url: $e');
-      return 'Could not reach that relay';
+      return e is HandshakeException || e is TlsException
+          ? 'That relay does not answer over HTTPS. If it speaks plain '
+                'HTTP, put http:// in front of the address.'
+          : 'Could not reach that relay';
     }
     final secret = hexOf(await _cs.randomBytes(32));
     try {
@@ -4242,7 +4431,10 @@ class ChatEngine extends ChangeNotifier {
       }
     } on Object catch (e) {
       _log('relay $url: $e');
-      return 'Could not reach that relay';
+      return e is HandshakeException || e is TlsException
+          ? 'That relay does not answer over HTTPS. If it speaks plain '
+                'HTTP, put http:// in front of the address.'
+          : 'Could not reach that relay';
     }
     final secret = hexOf(await _cs.randomBytes(32));
     try {
@@ -5612,8 +5804,11 @@ class ChatEngine extends ChangeNotifier {
 
     final Uint8List stored;
     if (c.isGroup) {
-      // Readable by whoever knows the head record's key: the members
-      stored = plain;
+      // Sealed with the group key; a group made before those existed is
+      // readable by whoever knows the head record's key
+      stored = c.group!.key == null
+          ? plain
+          : utf8.encode(jsonEncode(await _groupSeal(c, c.record, 'm', plain)));
     } else {
       final env = await _seal(c, plain);
       stored = utf8.encode(jsonEncode(env));

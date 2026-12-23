@@ -16,9 +16,9 @@ anything that matters.
 | Question | Answer |
 | --- | --- |
 | Who can read a one-to-one message? | The two people in the conversation. |
-| Who can read a group message? | Anyone who holds the group's record keys: its members. See [Groups](#groups). |
+| Who can read a group message? | Whoever holds the group's key: its members. See [Groups](#groups). |
 | Is there a server? | Not unless you add one. Messages are stored in Veilid's distributed hash table (DHT) and sent over Veilid routes. You can set up a [personal relay](#personal-relay), a server of yours that joins Veilid in your phone's place and carries pictures, files and calls; none is used otherwise. |
-| What can a personal relay read? | Not your one-to-one messages, pictures, files or calls. It can read what is written in your groups, and it sees who you talk to and when. See [Personal relay](#personal-relay). |
+| What can a personal relay read? | Not your messages, pictures, files or calls, with one contact or in a group. It sees who you talk to and when. See [Personal relay](#personal-relay). |
 | What does the network see? | Encrypted values, their sizes and the times they change. Not names, not text. See [What others can observe](#what-others-can-observe). |
 | Does it resist a future quantum computer? | Not by default. A per-contact second layer adds that: see [Extra encryption](#extra-encryption). |
 | Is past traffic safe if a phone is seized later? | No. There is no forward secrecy: see [Known gaps](#known-gaps). |
@@ -130,22 +130,46 @@ A group has no shared record. Each member owns a record that the others read,
 and the list of members' records travels to each member through their
 encrypted one-to-one conversations.
 
-Group messages are **not** signed or encrypted by Kast. They are protected
-only by Veilid's record encryption, whose key every member holds, and each
-record can be written only by its owner. This means:
+**The group key.** The creator makes a random 256-bit key for the group and
+sends it to each member inside the invitation, which is an ordinary
+one-to-one message: signed, encrypted, and never readable by a relay. Every
+member seals what they write to the group with that key (XChaCha20-Poly1305,
+a random nonce per value):
 
-- Anyone who obtains a member's record key can read what that member writes
-  to the group from then on, until the group next moves.
+- each **message**, with its pictures' and files' keys inside it;
+- in the header, the **members and their names**, the **group's name**, the
+  list of **removed members** and the **proof of a move**.
+
+Each sealed value is bound to the group, to the record it is written in and
+to its kind (`kast-group|m or h|<group id>|<tag of the record>` as
+associated data), so a message cannot be replayed in another member's
+record or passed off as a header. A group that has a key accepts nothing
+unsealed.
+
+What stays readable to whoever holds a record's key, such as a personal
+relay: the message counter, the read confirmations (which name the other
+members' records, not the members), the keys of extra pages, and whether the
+member left.
+
+What this gives and does not give:
+
+- Holding a record's key is no longer enough to read a group or to write in
+  it. A personal relay holds those keys and not the group key.
 - A member cannot write as another member, since the records have different
-  owners.
+  owners. Messages carry no signature of their own, so this rests on the
+  record's owner key, as before.
+- There is no forward secrecy: the key lasts until the group next moves.
 - The extra encryption layer does not apply to groups.
-
-The statement "end-to-end encrypted" holds for groups only in this weaker
-sense.
+- **A group made before group keys existed has none** and works as before,
+  readable by whoever holds its record keys, until it moves. The app moves
+  such a group by itself the first time its creator's phone opens it; the
+  Linux client does so only when its creator next removes someone. The move
+  needs every member to run a version that knows group keys.
 
 ### Removing a member, and leaving
 
-A removed member still holds the keys of every record the group used. So
+A removed member still holds the group key and the keys of every record the
+group used. So
 when the creator removes someone, or sees that someone left, the group
 **moves to new records**:
 
@@ -153,8 +177,9 @@ when the creator removes someone, or sees that someone left, the group
    one, which only the creator can write: the list of removed members, and
    `moved`, the SHA-256 of `kast-move|<new record key>`. The hash shows that
    a move happened and lets it be checked, without revealing the new record.
-2. The creator sends the new record's key to each remaining member through
-   their one-to-one conversation, signed and encrypted like any message.
+2. The creator makes a new group key and sends it, with the new record's
+   key, to each remaining member through their one-to-one conversation,
+   signed and encrypted like any message.
 3. A member's app acts on it only if the creator's old record carries the
    matching `moved` value. A contact who is not the creator cannot write
    that value, so cannot lead a member away to records of their own. The app
@@ -174,7 +199,8 @@ each member as they follow, which needs them to come online.
 What this does and does not give:
 
 - The removed member, even with a modified client, cannot read what is
-  written to the new records. They were never told the keys.
+  written to the new records. They were never told the new records or the
+  new group key.
 - They keep everything they received before, and can still read what a
   member who has not yet followed writes.
 - A member who leaves triggers the same move, but only once the creator's
@@ -291,16 +317,17 @@ address at which your contacts reach you directly.
 | One-to-one messages, pictures, files | cannot read: sealed with a key agreed between the two identities |
 | Anything under the extra layer | cannot read |
 | Calls | cannot hear: sealed with a key sent in the conversation |
-| Group messages, group pictures and files, member names | **can read**: a group's records are protected only by the record keys |
+| Group messages, group pictures and files, member names, the group's name | cannot read: sealed with the group key, which travels only inside one-to-one messages. A group made before group keys existed is readable until it moves |
+| Group headers | can read: message counters, read confirmations by record, the keys of extra pages, whether you left |
 | Conversation headers | can read: message counters, read confirmations, routes, public identity keys, the keys of extra pages |
 | Who you talk to, when, how much | sees all of it, for every conversation, and your phone's address |
 | Forging a one-to-one message from you | cannot: it lacks your identity key |
-| Posting in a group as you | **can**: a group message is authenticated by the writer key alone |
+| Posting in a group as you, or removing members | cannot: it lacks the group key, and the app accepts nothing unsealed |
 | Withholding, delaying, dropping | can, in both directions, without either side being able to tell at once |
 | Damaging your records | can: it could overwrite a header or a message with rubbish; your contact's app would reject it, and the conversation would stall |
 
-A relay run by someone else is therefore someone who can read your groups
-and map your contacts. Kast's relay is built to be run by its user. The
+A relay run by someone else is therefore someone who can map your contacts,
+and see how large and how active your groups are. Kast's relay is built to be run by its user. The
 relay refuses to run a node without a setup key, so that nobody can open
 an account on it uninvited, and by default it takes four accounts.
 
@@ -308,8 +335,8 @@ an account on it uninvited, and by default it takes four accounts.
 the account. Opening the account needs the relay's setup key, once, which
 the app does not keep. Every request after that presents the secret, which
 the relay hashes and compares in constant time. Whoever learns the secret
-can act as the phone towards the relay: read every header and group, and
-receive what arrives. Over plain HTTP anyone on the path can learn it, so a
+can act as the phone towards the relay: read every header, and receive what
+arrives, still sealed. Over plain HTTP anyone on the path can learn it, so a
 personal relay must be reached over HTTPS; the app warns about an `http://`
 address but does not refuse it. The secret is kept in the app's encrypted
 profile.
@@ -548,8 +575,9 @@ roughly in order of weight.
    protocol.
 2. **No independent review** of the protocol, of this code, or of the pure
    Dart cryptographic libraries.
-3. **Groups are weaker** than one-to-one conversations, as described above,
-   and removing a member does not change any key.
+3. **Groups are weaker** than one-to-one conversations: one key shared by
+   all members, no signature per message, no forward secrecy between two
+   moves.
 4. **There is no official signed release.** A build made without a signing
    key of your own is signed with Android's debug key, and anyone can make an
    update that Android accepts in its place. Builds meant for other people
@@ -570,10 +598,9 @@ roughly in order of weight.
 9. **No app lock**, and pictures are stored unencrypted on the device.
 10. **The relay speaks plain HTTP** unless it is put behind a proxy
     that adds HTTPS, and the app does not refuse an `http://` address.
-11. **A personal relay can read groups** and can post in them as its owner,
-    because group records are protected only by record keys, which it
-    holds. Sealing group messages with a key the relay never gets is a
-    change of protocol that has not been made.
+11. **Group keys are new and little tried**: see
+    [docs/TESTING.md](docs/TESTING.md#group-keys). A group made before
+    them stays readable to a personal relay until it has moved.
 12. **The personal relay has been tried only briefly**: see
     [docs/TESTING.md](docs/TESTING.md#personal-relay). The relay's HTTPS
     side was never exercised, and neither was a relay under load or one

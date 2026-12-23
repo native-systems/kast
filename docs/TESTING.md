@@ -98,6 +98,27 @@ Single runs.
 Not tested: a member who is offline for a long time during a move, two
 moves in a row, and groups of more than three.
 
+### Group keys
+
+Single runs, on one build of each client.
+
+| Scenario | Result |
+|---|---|
+| Three Linux profiles in a new group | Messages and the sealed member list were read by the members; a copy of a member's profile with the key taken out reported "not sealed with a key of this group" and showed nothing |
+| Linux creator removes a member | The remaining member followed to the new key and read what came after; the removed profile was told it was removed and received nothing more |
+| Group created on the emulator, with the phone (through a personal relay) and a Linux profile | All three joined; each one's message was read by the other two |
+| The emulator's creator removes the Linux member in the group's details | The phone followed by itself and read a message sent after the move; the Linux profile was told it was removed and did not receive that message |
+| Groups created before group keys, opened by their creator's new build | Three groups on the phone moved to keyed records by themselves |
+
+Not tested: a member of an older group following that automatic move (the
+groups above had no reachable member on a new build); a member on an older
+build, which cannot read a keyed group at all; a picture, a file or a voice
+message in a keyed group; the group's picture; more than one move in a row
+on the app, and so the limit of four older keys; a member offline during a
+move. Known and not fixed in the Linux client: a member who follows a move
+before reading the creator's last messages in the old records does not get
+them.
+
 ### Two copies of the app
 
 Single runs, between a phone (Android 17, arm64) and an emulator (Android 14,

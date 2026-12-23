@@ -28,6 +28,37 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
     super.dispose();
   }
 
+  // Offering a relay that only this network can reach deserves a question
+  Future<void> _offerToAll(bool on) async {
+    final engine = widget.engine;
+    if (on && engine.homeRelayIsLocal) {
+      final sure = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Offer a relay on your own network?'),
+          content: Text(
+            '${engine.homeRelayHost} is an address inside your network. '
+            'Contacts elsewhere cannot reach it, so pictures, files and '
+            'calls with them will not go through it, and every contact is '
+            'told that address.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Offer anyway'),
+            ),
+          ],
+        ),
+      );
+      if (sure != true) return;
+    }
+    await engine.setOfferRelayToAll(on);
+  }
+
   Future<void> _use() async {
     setState(() {
       _busy = true;
@@ -102,11 +133,10 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
             Text('What it can and cannot see', style: text.titleSmall),
             const SizedBox(height: 6),
             Text(
-              'It cannot read messages, pictures, files or calls with one '
-              'contact: those are sealed on this phone with keys the relay '
-              'never gets.\n\n'
-              'It can read what is written in groups, and the names of their '
-              'members. It sees who you talk to, when and how much, and it '
+              'It cannot read messages, pictures, files or calls, with one '
+              'contact or in a group: those are sealed on this phone with '
+              'keys the relay never gets.\n\n'
+              'It sees who you talk to, when and how much, and it '
               'could hold back or delay what passes through it. Use a relay '
               'you run yourself, or one run by someone you would trust with '
               'that.',
@@ -154,8 +184,17 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
                   'offer it one contact at a time, from their details.',
                 ),
                 value: engine.offerRelayToAll,
-                onChanged: engine.setOfferRelayToAll,
+                onChanged: _offerToAll,
               ),
+              if (engine.homeRelayIsLocal) ...[
+                const SizedBox(height: 4),
+                Text(
+                  'Your relay’s address, ${engine.homeRelayHost}, is inside '
+                  'your own network. Only contacts on that same network can '
+                  'reach it, and an offer tells them that address.',
+                  style: text.bodySmall?.copyWith(color: scheme.error),
+                ),
+              ],
             ] else
               Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -367,6 +406,7 @@ class _RelayPageState extends State<RelayPage> {
                     'You can offer ${conv.name} your relay at '
                     '${engine.homeRelayHost}. They are told its address and '
                     'asked whether they accept.'
+                    '${engine.homeRelayIsLocal ? '\n\nThat address is inside your own network: it only works if ${conv.name} is on the same network.' : ''}'
                     '${_error == null ? '' : '\n\n$_error'}',
                 actions: [
                   FilledButton(

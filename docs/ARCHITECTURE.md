@@ -49,15 +49,28 @@ invitation is a control message sent over the existing one-to-one conversation
 with a contact; the contact's app creates its head and replies with its key, and
 the creator adds it to the list, where the other members find it. Each header
 confirms how far its writer has read every other member, which is what lets
-pages be released. Group messages are stored as they are: a head record can only
-be written by its owner and only be read by someone who has its key, which
-members receive through their encrypted one-to-one conversations. Group
-messages travel through the DHT only, without the direct route.
+pages be released. A head record can only be written by its owner and only be
+read by someone who has its key, which members receive through their encrypted
+one-to-one conversations. Group messages travel through the DHT only, without
+the direct route.
+
+**Group key.** A record key is known to whoever stores or fetches the record
+for a member, a personal relay in particular, so it is not what keeps a group
+private. The creator makes a random 256-bit key and sends it with the
+invitation. Every message, and the private part of every header (member list,
+name, removed members, move proof), is sealed with XChaCha20-Poly1305 under it
+and stored as `{"gk":1,"n":nonce,"c":sealed}`. The associated data is
+`kast-group|m|<group id>|<tag of the head record>` for a message and
+`kast-group|h|…` for a header, so a sealed value cannot be replayed in another
+record or group. What stays outside the seal is what readers need before they
+have the key or to follow records: version, page links, acknowledgements,
+`first`, `left`. A group that has a key rejects unsealed values. A group made
+before keys existed is moved by its creator's app, once, to get one.
 
 **Leaving and removal.** Whoever was in a group holds the keys of its
 records. When the creator removes a member, or sees that one left, the group
-moves: the creator makes a new head record, proves the move in the old one
-(`moved`, a hash of the new record's key), and sends the new key to each
+moves: the creator makes a new head record and a new group key, proves the move in the old one
+(`moved`, a hash of the new record's key), and sends both new keys to each
 remaining member over their one-to-one conversation. Each member checks the
 proof, makes a new head record and sends its key back; the new header lists
 them with a short tag of the record each replaces (`w`). Message numbers carry

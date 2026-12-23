@@ -244,7 +244,8 @@ class RelayNet implements VeilidRoutingContext {
   }) async {
     final descriptor = DHTRecordDescriptor.fromJson(
       await _op('create', {
-        'kind': kind,
+        // The four letters packed into a number, as the relay reads it
+        'kind': kind.kind,
         'schema': schema.toJson(),
         'owner': owner?.toJson(),
       }),

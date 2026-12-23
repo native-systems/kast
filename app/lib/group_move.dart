@@ -19,3 +19,8 @@ String headTag(String head) => _hash(head).substring(0, 16);
 /// moves. Only the creator can write there, so a member who is told the new
 /// record over their own conversation can check that the move is genuine.
 String moveProof(String newAdmin) => _hash('kast-move|$newAdmin');
+
+/// What a sealed group value is bound to: the group, the member's record it
+/// is written in, and whether it is a message ('m') or a header ('h')
+Uint8List groupAad(String gid, String head, String what) =>
+    Uint8List.fromList(utf8.encode('kast-group|$what|$gid|${headTag(head)}'));

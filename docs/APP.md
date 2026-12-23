@@ -210,8 +210,8 @@ there and from then on reaches the Veilid network through it.
 - **Stop using it** on the same page returns the phone to Veilid.
 
 The page says what a relay can and cannot see. In short: not your messages,
-pictures, files or calls with one contact; but what is written in groups,
-and who you talk to and when. See [RELAY.md](RELAY.md) for more and for how
+pictures, files or calls, with one contact or in a group; but who you talk
+to and when. See [RELAY.md](RELAY.md) for more and for how
 to run one.
 
 Your relay can also carry pictures, files and calls with a contact, once

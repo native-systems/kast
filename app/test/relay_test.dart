@@ -24,6 +24,19 @@ void main() {
       'https://relay.example.org',
     );
     expect(relayAddress('http://10.0.0.2:8787'), 'http://10.0.0.2:8787');
+    // A bare numeric address on the local network has no certificate
+    expect(relayAddress('172.20.10.3:8788'), 'http://172.20.10.3:8788');
+    expect(relayAddress('192.168.1.20:8787'), 'http://192.168.1.20:8787');
+    expect(relayAddress('10.0.0.2'), 'http://10.0.0.2');
+    expect(relayAddress('127.0.0.1:8787'), 'http://127.0.0.1:8787');
+    // Anything else stays HTTPS unless http:// is typed
+    expect(relayAddress('172.32.0.1:8787'), 'https://172.32.0.1:8787');
+    expect(relayAddress('203.0.113.7:8787'), 'https://203.0.113.7:8787');
+    expect(
+      relayAddress('192.168.1.20.example.org'),
+      'https://192.168.1.20.example.org',
+    );
+    expect(relayAddress('https://192.168.1.20'), 'https://192.168.1.20');
     expect(relayAddress(''), isNull);
     expect(relayAddress('ftp://relay.example.org'), isNull);
     expect(relayAddress('https://user:pw@relay.example.org'), isNull);

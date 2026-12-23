@@ -29,11 +29,31 @@ String? relayChannel(String secretHex) {
   return hexOf(sha256(secret));
 }
 
-/// A relay's address as typed, made whole, or null if it cannot be one
+/// Whether a host typed as numbers is on a home or office network, or this
+/// very device: where a relay is reached directly, and so speaks plain HTTP
+bool isLocalHost(String host) {
+  final p = host.split('.').map(int.tryParse).toList();
+  if (p.length != 4 || p.any((n) => n == null || n < 0 || n > 255)) {
+    return false;
+  }
+  final a = p[0]!, b = p[1]!;
+  return a == 10 ||
+      a == 127 ||
+      (a == 172 && b >= 16 && b <= 31) ||
+      (a == 192 && b == 168) ||
+      (a == 169 && b == 254);
+}
+
+/// A relay's address as typed, made whole, or null if it cannot be one.
+/// Without http:// or https:// in front it is taken as HTTPS, unless it is
+/// a numeric address on the local network, where there is no certificate.
 String? relayAddress(String input) {
   var url = input.trim();
   if (url.isEmpty) return null;
-  if (!url.contains('://')) url = 'https://$url';
+  if (!url.contains('://')) {
+    final host = Uri.tryParse('https://$url')?.host ?? '';
+    url = '${isLocalHost(host) ? 'http' : 'https'}://$url';
+  }
   while (url.endsWith('/')) {
     url = url.substring(0, url.length - 1);
   }
