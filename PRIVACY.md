@@ -64,7 +64,7 @@ do so.
 | --- | --- |
 | Internet, network state | To reach the Veilid network and tell metered connections apart |
 | Camera | To scan an invite's QR code, only while the scanner is open |
-| Microphone, audio settings | For voice calls, only during a call. Asked the first time you call or answer |
+| Microphone, audio settings | For voice calls, only during a call, and for voice messages, only while you record one. Asked the first time you call, answer or record |
 | Notifications | To tell you about new messages |
 | Foreground service, wake lock | If you choose to stay connected or to check for messages in the background, and to keep a call going when you leave the app |
 

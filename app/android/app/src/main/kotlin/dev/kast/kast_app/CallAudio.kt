@@ -59,6 +59,9 @@ object CallAudio {
     @Volatile private var problem: String? = null
 
     /** What the call has done so far; the levels are loudness, 0 to 32767. */
+    /** Whether a call's sound is running */
+    fun active(): Boolean = running
+
     fun stats(): Map<String, Any?> = mapOf(
         "sent" to sent.get(),
         "received" to received.get(),

@@ -368,7 +368,30 @@ class MainActivity : FlutterActivity() {
                                 )
                             }
                         }
+                        // Voice messages
+                        "voiceStart" -> result.success(
+                            if (CallAudio.active()) "Not during a call" else VoiceNote.start(app)
+                        )
+                        "voiceLevel" -> result.success(VoiceNote.level())
+                        "voiceStop" -> result.success(VoiceNote.stop())
+                        "voiceCancel" -> {
+                            VoiceNote.cancel()
+                            result.success(null)
+                        }
+                        "voicePlay" -> result.success(
+                            VoiceNote.play(
+                                call.argument<String>("path")!!,
+                                call.argument<Int>("from") ?: 0,
+                            )
+                        )
+                        "voicePause" -> result.success(VoiceNote.pause(call.arguments as Boolean))
+                        "voiceState" -> result.success(VoiceNote.state())
+                        "voiceEnd" -> {
+                            VoiceNote.stopPlaying()
+                            result.success(null)
+                        }
                         "callStart" -> {
+                            VoiceNote.stopAll()
                             val problem = CallAudio.start(app, channel)
                             if (problem == null) {
                                 try {
@@ -495,6 +518,12 @@ class MainActivity : FlutterActivity() {
         current = WeakReference(this)
         applySecure()
         super.onCreate(savedInstanceState)
+    }
+
+    // A recording does not go on once the app has left the screen
+    override fun onStop() {
+        VoiceNote.cancel()
+        super.onStop()
     }
 
     override fun onDestroy() {

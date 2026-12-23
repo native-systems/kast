@@ -211,3 +211,22 @@ across a restore; a
 restore over existing conversations ("Replace what is on this phone?"); a
 backup made weeks earlier, after its records' messages have been overwritten
 several times; the same backup on two phones.
+
+### Voice messages and the QR scanner
+
+Emulator (Android 14, x86_64) to the phone, in a one-to-one conversation.
+The emulator's microphone was silent; nobody listened to anything.
+
+| Step | Result |
+| --- | --- |
+| Record 11 s on the emulator and send | The timer ran, the message was sent and shown as delivered |
+| Play, pause and play to the end on the emulator | The bubble followed: position, pause, back to the start with the length |
+| The same message on the phone | Listed as "Voice message", fetched by itself, shown with its length and a play button |
+| Open "Scan an invite" on the emulator | The camera permission was asked, the camera opened, and was released on leaving |
+
+Not tested: how a voice message sounds; playing one on the phone; one of
+several minutes; whether this one travelled through a relay or over Veilid
+(the other path is untried either way); in a group; to the Linux client; discarding a recording; the five-minute limit; leaving the app
+or receiving a call while recording; Android below 10, where AAC replaces
+Opus. The ZXing scanner has not read a code yet, and its message for a
+refused camera permission has not been seen.

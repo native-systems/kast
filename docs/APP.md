@@ -89,6 +89,15 @@ file of up to 8 MB travels like a picture, encrypted under a key of its own, and
 is shown with its name and size; tapping a received file saves it to
 Downloads/Kast.
 
+While the message field is empty, the button to its right is a microphone.
+Tap it to record a **voice message**: the field becomes a timer with a bar
+that moves with your voice. The bin discards the recording, the arrow sends
+it. A recording ends by itself after five minutes, and is discarded if you
+leave the app or a call begins. A voice message travels like a file, at about
+120 kB a minute, and is played from its bubble; drag the dot to move within
+it. The Linux client and older versions of the app receive it as a sound
+file. The first time, Android asks whether Kast may use the microphone.
+
 Settings → **Your profile** sets the name and picture your contacts see. They
 are sent to each contact inside the encrypted conversation; a contact keeps the
 name they gave you unless they choose yours from the contact details.

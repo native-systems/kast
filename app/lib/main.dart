@@ -2744,6 +2744,82 @@ class _ChatPageState extends State<ChatPage> {
   bool _sendingPicture = false;
   String _pictureNote = '';
 
+  // Whether something is typed: the send button then replaces the microphone
+  bool _hasText = false;
+
+  // A voice message being recorded: how long it is and how loud right now
+  bool _recording = false;
+  int _recordedMs = 0;
+  double _recordLevel = 0;
+  Timer? _recordTimer;
+
+  Future<void> _recordStart() async {
+    if (_recording) return;
+    final problem = await engine.voiceStart();
+    if (!mounted) {
+      if (problem == null) engine.voiceCancel();
+      return;
+    }
+    if (problem != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(problem)));
+      return;
+    }
+    setState(() {
+      _recording = true;
+      _recordedMs = 0;
+      _recordLevel = 0;
+    });
+    _recordTimer = Timer.periodic(const Duration(milliseconds: 120), (_) async {
+      final now = await engine.voiceLevel();
+      if (!mounted || !_recording) return;
+      if (now == null) {
+        // Ended elsewhere: the app left the screen, or a call began
+        _recordTimer?.cancel();
+        setState(() => _recording = false);
+        return;
+      }
+      final (ms, level, full) = now;
+      if (full) {
+        unawaited(_recordSend());
+        return;
+      }
+      setState(() {
+        _recordedMs = ms;
+        _recordLevel = level;
+      });
+    });
+  }
+
+  void _recordCancel() {
+    _recordTimer?.cancel();
+    engine.voiceCancel();
+    setState(() => _recording = false);
+  }
+
+  Future<void> _recordSend() async {
+    if (!_recording) return;
+    _recordTimer?.cancel();
+    setState(() => _recording = false);
+    final done = await engine.voiceStop();
+    if (!mounted) return;
+    if (done == null || done.$2 < 700) {
+      if (done != null) {
+        unawaited(File(done.$1).delete().then((_) {}, onError: (Object _) {}));
+      }
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Nothing was recorded')));
+      return;
+    }
+    final (path, ms) = done;
+    await _sendAttachment(
+      path,
+      fileName: 'voice-message.${path.split('.').last}',
+      voiceMs: ms,
+    );
+    unawaited(File(path).delete().then((_) {}, onError: (Object _) {}));
+  }
+
   ChatEngine get engine => widget.engine;
   Conversation get conv => widget.conversation;
 
@@ -2761,6 +2837,10 @@ class _ChatPageState extends State<ChatPage> {
   void initState() {
     super.initState();
     engine.viewing = conv;
+    _textController.addListener(() {
+      final has = _textController.text.trim().isNotEmpty;
+      if (has != _hasText) setState(() => _hasText = has);
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) => engine.markRead(conv));
     // Whether the contact's phone is there, or only their relay
     engine.probePresence(conv);
@@ -2776,6 +2856,8 @@ class _ChatPageState extends State<ChatPage> {
       engine.viewing = null;
     }
     _presenceTimer?.cancel();
+    _recordTimer?.cancel();
+    if (_recording) engine.voiceCancel();
     _textController.dispose();
     _messageFocus.dispose();
     super.dispose();
@@ -2907,15 +2989,24 @@ class _ChatPageState extends State<ChatPage> {
     await _sendAttachment(path, fileName: name);
   }
 
-  Future<void> _sendAttachment(String path, {String? fileName}) async {
+  Future<void> _sendAttachment(
+    String path, {
+    String? fileName,
+    int? voiceMs,
+  }) async {
     setState(() {
       _sendingPicture = true;
-      _pictureNote = fileName == null ? 'Sending picture…' : 'Sending file…';
+      _pictureNote = voiceMs != null
+          ? 'Sending voice message…'
+          : fileName == null
+          ? 'Sending picture…'
+          : 'Sending file…';
     });
     final error = await engine.sendPicture(
       conv,
       path,
       fileName: fileName,
+      voiceMs: voiceMs,
       progress: (note) {
         if (mounted) setState(() => _pictureNote = note);
       },
@@ -3186,62 +3277,83 @@ class _ChatPageState extends State<ChatPage> {
               ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(4, 4, 8, 8),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    IconButton(
-                      tooltip: 'Attach a picture or a file',
-                      icon: const Icon(Icons.attach_file),
-                      // Stays enabled while reconnecting after the picker
-                      onPressed:
-                          !closed &&
-                              conv.open &&
-                              conv.peerJoined &&
-                              extraReady &&
-                              !_sendingPicture
-                          ? _attach
-                          : null,
-                    ),
-                    Expanded(
-                      child: TextField(
-                        controller: _textController,
-                        focusNode: _messageFocus,
-                        enabled: canSend,
-                        minLines: 1,
-                        maxLines: 5,
-                        textCapitalization: TextCapitalization.sentences,
-                        decoration: InputDecoration(
-                          hintText: canSend
-                              ? 'Message'
-                              : closed
-                              ? 'You are no longer in this group'
-                              : !extraReady
-                              ? 'Finish setting up extra encryption'
-                              : conv.peerJoined
-                              ? 'Waiting for network'
-                              : 'Waiting for ${conv.name}',
-                          filled: true,
-                          fillColor: scheme.surfaceContainerHigh,
-                          isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 18,
-                            vertical: 12,
+                child: _recording
+                    ? _RecordingBar(
+                        ms: _recordedMs,
+                        level: _recordLevel,
+                        onCancel: _recordCancel,
+                        onSend: _recordSend,
+                      )
+                    : Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          IconButton(
+                            tooltip: 'Attach a picture or a file',
+                            icon: const Icon(Icons.attach_file),
+                            // Stays enabled while reconnecting after the picker
+                            onPressed:
+                                !closed &&
+                                    conv.open &&
+                                    conv.peerJoined &&
+                                    extraReady &&
+                                    !_sendingPicture
+                                ? _attach
+                                : null,
                           ),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(24),
-                            borderSide: BorderSide.none,
+                          Expanded(
+                            child: TextField(
+                              controller: _textController,
+                              focusNode: _messageFocus,
+                              enabled: canSend,
+                              minLines: 1,
+                              maxLines: 5,
+                              textCapitalization: TextCapitalization.sentences,
+                              decoration: InputDecoration(
+                                hintText: canSend
+                                    ? 'Message'
+                                    : closed
+                                    ? 'You are no longer in this group'
+                                    : !extraReady
+                                    ? 'Finish setting up extra encryption'
+                                    : conv.peerJoined
+                                    ? 'Waiting for network'
+                                    : 'Waiting for ${conv.name}',
+                                filled: true,
+                                fillColor: scheme.surfaceContainerHigh,
+                                isDense: true,
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 18,
+                                  vertical: 12,
+                                ),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(24),
+                                  borderSide: BorderSide.none,
+                                ),
+                              ),
+                            ),
                           ),
-                        ),
+                          const SizedBox(width: 6),
+                          if (_hasText)
+                            IconButton.filled(
+                              tooltip: 'Send',
+                              icon: const Icon(Icons.send_rounded),
+                              onPressed: canSend ? _send : null,
+                            )
+                          else
+                            IconButton.filled(
+                              tooltip: 'Record a voice message',
+                              icon: const Icon(Icons.mic_rounded),
+                              onPressed:
+                                  !closed &&
+                                      conv.open &&
+                                      conv.peerJoined &&
+                                      extraReady &&
+                                      !_sendingPicture
+                                  ? _recordStart
+                                  : null,
+                            ),
+                        ],
                       ),
-                    ),
-                    const SizedBox(width: 6),
-                    IconButton.filled(
-                      tooltip: 'Send',
-                      icon: const Icon(Icons.send_rounded),
-                      onPressed: canSend ? _send : null,
-                    ),
-                  ],
-                ),
               ),
             ],
           ),
@@ -3436,7 +3548,13 @@ class _Bubble extends StatelessWidget {
         if (picture)
           GestureDetector(
             onLongPress: () => _messageMenu(context, engine, conv, message),
-            child: message.isFile
+            child: message.isVoice
+                ? _VoiceTile(
+                    engine: engine,
+                    message: message,
+                    shape: _shape(top: first, bottom: last && !words),
+                  )
+                : message.isFile
                 ? _FileTile(
                     engine: engine,
                     message: message,
@@ -3786,6 +3904,196 @@ String _extraName(String? kind) => switch (kind) {
 };
 
 /// A file sent or received: its name and size, fetched and saved on tap
+/// Minutes and seconds, as 0:07
+String _mmss(int ms) {
+  final s = (ms / 1000).round();
+  return '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';
+}
+
+/// What replaces the message field while a voice message is recorded
+class _RecordingBar extends StatelessWidget {
+  const _RecordingBar({
+    required this.ms,
+    required this.level,
+    required this.onCancel,
+    required this.onSend,
+  });
+
+  final int ms;
+  final double level;
+  final VoidCallback onCancel;
+  final VoidCallback onSend;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return Row(
+      children: [
+        IconButton(
+          tooltip: 'Discard the recording',
+          icon: const Icon(Icons.delete_outline),
+          onPressed: onCancel,
+        ),
+        Expanded(
+          child: Container(
+            height: 46,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerHigh,
+              borderRadius: BorderRadius.circular(24),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.fiber_manual_record, size: 14, color: scheme.error),
+                const SizedBox(width: 8),
+                Text(_mmss(ms), style: text.bodyLarge),
+                const SizedBox(width: 14),
+                // How loud the microphone hears, so that silence shows
+                Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(3),
+                    child: LinearProgressIndicator(
+                      value: level.clamp(0.0, 1.0),
+                      minHeight: 6,
+                      backgroundColor: scheme.surfaceContainerHighest,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
+        IconButton.filled(
+          tooltip: 'Send the voice message',
+          icon: const Icon(Icons.send_rounded),
+          onPressed: onSend,
+        ),
+      ],
+    );
+  }
+}
+
+/// A voice message: play and pause, how far it is, how long it is
+class _VoiceTile extends StatelessWidget {
+  const _VoiceTile({
+    required this.engine,
+    required this.message,
+    required this.shape,
+  });
+
+  final ChatEngine engine;
+  final ChatMessage message;
+  final BorderRadius shape;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final mine = message.mine;
+    final fg = mine ? scheme.onPrimary : scheme.onSurface;
+    return ClipRRect(
+      borderRadius: shape,
+      child: Container(
+        width: 250,
+        color: mine ? scheme.primary : scheme.surfaceContainerHigh,
+        padding: const EdgeInsets.fromLTRB(4, 4, 14, 4),
+        child: ValueListenableBuilder<VoiceNow?>(
+          valueListenable: engine.voice,
+          builder: (context, now, _) {
+            final here = now != null && now.path == message.file;
+            final total = here && now.durMs > 0 ? now.durMs : message.voiceMs;
+            final fraction = here && total > 0
+                ? (now.posMs / total).clamp(0.0, 1.0)
+                : 0.0;
+            final note = message.file != null
+                ? _mmss(here ? now.posMs : total)
+                : message.fetching
+                ? 'Fetching…'
+                : message.fetchFailed
+                ? 'Could not fetch. Tap to try again.'
+                : '${_mmss(total)} · Tap to fetch';
+            return Row(
+              children: [
+                message.fetching
+                    ? Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.5,
+                            color: fg,
+                          ),
+                        ),
+                      )
+                    : IconButton(
+                        tooltip: message.file == null
+                            ? 'Fetch the voice message'
+                            : here && now.playing
+                            ? 'Pause'
+                            : 'Play',
+                        icon: Icon(
+                          message.file == null
+                              ? Icons.download_outlined
+                              : here && now.playing
+                              ? Icons.pause_rounded
+                              : Icons.play_arrow_rounded,
+                          size: 30,
+                          color: fg,
+                        ),
+                        onPressed: () => message.file == null
+                            ? engine.fetchMedia(message)
+                            : engine.voiceToggle(message),
+                      ),
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SliderTheme(
+                        data: SliderTheme.of(context).copyWith(
+                          trackHeight: 3,
+                          overlayShape: SliderComponentShape.noOverlay,
+                          thumbShape: const RoundSliderThumbShape(
+                            enabledThumbRadius: 6,
+                          ),
+                          activeTrackColor: fg,
+                          thumbColor: fg,
+                          inactiveTrackColor: fg.withValues(alpha: 0.3),
+                          disabledActiveTrackColor: fg.withValues(alpha: 0.3),
+                          disabledInactiveTrackColor: fg.withValues(alpha: 0.3),
+                          disabledThumbColor: fg.withValues(alpha: 0.6),
+                        ),
+                        child: SizedBox(
+                          height: 24,
+                          child: Slider(
+                            value: fraction,
+                            onChanged: here
+                                ? (v) => engine.voiceSeek(message, v)
+                                : null,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        note,
+                        style: text.labelSmall?.copyWith(
+                          color: fg.withValues(alpha: 0.8),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
 class _FileTile extends StatelessWidget {
   const _FileTile({
     required this.engine,
@@ -4027,7 +4335,11 @@ Future<void> _messageDetails(
       ),
     if (m.media != null) ...[
       (
-        m.isFile ? 'File' : 'Picture',
+        m.isVoice
+            ? 'Voice message'
+            : m.isFile
+            ? 'File'
+            : 'Picture',
         '${m.isFile ? '${m.fileName}, ' : ''}${_size(m.mediaSize)}',
       ),
       (

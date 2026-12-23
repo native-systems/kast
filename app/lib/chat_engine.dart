@@ -76,6 +76,16 @@ bool _sameRecord(String a, String b) {
 
 int _nowMs() => DateTime.now().millisecondsSinceEpoch;
 
+/// How far the playback of a voice message is
+class VoiceNow {
+  const VoiceNow(this.path, this.posMs, this.durMs, this.playing);
+
+  final String path;
+  final int posMs;
+  final int durMs;
+  final bool playing;
+}
+
 /// Start of the address of a picture kept in a DHT record, not on a server
 const inDht = 'veilid:';
 
@@ -134,6 +144,8 @@ class ChatMessage {
       : keyLabel ??
             (text.isNotEmpty || media == null
                 ? text
+                : isVoice
+                ? 'Voice message'
                 : isFile
                 ? 'File: $fileName'
                 : 'Picture');
@@ -151,6 +163,16 @@ class ChatMessage {
 
   /// Whether the attachment is a file to save, not a picture to show
   bool get isFile => media?['t'] == 'file';
+
+  /// Whether the file is a voice message: one that states how long it is.
+  /// An app that does not know them shows it as a sound file.
+  bool get isVoice => isFile && voiceMs > 0;
+
+  /// A voice message's length in milliseconds, as the sender stated it
+  int get voiceMs {
+    final v = media?['v'];
+    return v is num && v.isFinite ? v.toInt() : 0;
+  }
 
   /// The attachment's name as the sender gave it, without any path
   String get fileName {
@@ -4697,6 +4719,118 @@ class ChatEngine extends ChangeNotifier {
   Future<void> _callSay(Conversation c, Map<String, dynamic> what) =>
       _post(c, '$callPrefix${jsonEncode(what)}', hidden: true);
 
+  /// The voice message being played, if any; the bubbles listen to it
+  final voice = ValueNotifier<VoiceNow?>(null);
+  Timer? _voiceTimer;
+
+  /// Start recording a voice message. Returns what prevents it, or null.
+  Future<String?> voiceStart() async {
+    if (call != null) return 'Not during a call';
+    if (!await _microphone()) {
+      return 'Allow the microphone for Kast to record a voice message';
+    }
+    try {
+      return await _native.invokeMethod<String>('voiceStart');
+    } on Object {
+      return 'The microphone could not be used';
+    }
+  }
+
+  /// How long the recording has run, how loud it is from 0 to 1, and
+  /// whether it reached the longest a message can be. Null once it ended.
+  Future<(int ms, double level, bool full)?> voiceLevel() async {
+    try {
+      final now = await _native.invokeMapMethod<String, dynamic>('voiceLevel');
+      if (now == null) return null;
+      return (
+        now['ms'] as int,
+        (now['level'] as num).toDouble(),
+        now['full'] as bool,
+      );
+    } on Object {
+      return null;
+    }
+  }
+
+  /// End the recording: the file and its length, or null if there is none
+  Future<(String path, int ms)?> voiceStop() async {
+    try {
+      final done = await _native.invokeMapMethod<String, dynamic>('voiceStop');
+      if (done == null) return null;
+      return (done['path'] as String, done['ms'] as int);
+    } on Object {
+      return null;
+    }
+  }
+
+  void voiceCancel() => _callSound('voiceCancel');
+
+  /// Play a voice message, or pause and carry on the one being played
+  Future<void> voiceToggle(ChatMessage m) async {
+    final path = m.file;
+    if (path == null) return;
+    final now = voice.value;
+    try {
+      if (now != null && now.path == path) {
+        await _native.invokeMethod<bool>('voicePause', now.playing);
+      } else if (!((await _native.invokeMethod<bool>('voicePlay', {
+            'path': path,
+            'from': 0,
+          })) ??
+          false)) {
+        _log('voice message could not be played');
+        return;
+      }
+    } on Object catch (e) {
+      _log('voice message: $e');
+      return;
+    }
+    await _voiceRead();
+    _voiceWatch();
+  }
+
+  /// Move within the voice message being played
+  Future<void> voiceSeek(ChatMessage m, double fraction) async {
+    final now = voice.value;
+    final path = m.file;
+    if (now == null || path == null || now.path != path) return;
+    try {
+      await _native.invokeMethod<bool>('voicePlay', {
+        'path': path,
+        'from': (fraction.clamp(0.0, 1.0) * now.durMs).round(),
+      });
+    } on Object catch (_) {}
+    await _voiceRead();
+    _voiceWatch();
+  }
+
+  Future<void> _voiceRead() async {
+    try {
+      final s = await _native.invokeMapMethod<String, dynamic>('voiceState');
+      voice.value = s == null
+          ? null
+          : VoiceNow(
+              s['path'] as String,
+              s['pos'] as int,
+              s['dur'] as int,
+              s['playing'] as bool,
+            );
+    } on Object {
+      voice.value = null;
+    }
+  }
+
+  // Follow the playback while there is one
+  void _voiceWatch() {
+    _voiceTimer?.cancel();
+    _voiceTimer = Timer.periodic(const Duration(milliseconds: 150), (
+      timer,
+    ) async {
+      await _voiceRead();
+      if (voice.value == null) timer.cancel();
+    });
+  }
+
   Future<bool> _microphone() async {
     try {
       return (await _native.invokeMethod<bool>('microphone')) ?? false;
@@ -5253,8 +5387,13 @@ class ChatEngine extends ChangeNotifier {
     String path, {
     void Function(String)? progress,
     String? fileName,
+    int? voiceMs,
   }) async {
-    final what = fileName == null ? 'picture' : 'file';
+    final what = voiceMs != null
+        ? 'voice message'
+        : fileName == null
+        ? 'picture'
+        : 'file';
     if (!c.open || !c.peerJoined || offline || meteredHold) {
       return 'Not connected';
     }
@@ -5345,6 +5484,7 @@ class ChatEngine extends ChangeNotifier {
       media: {
         't': fileName == null ? 'img' : 'file',
         'f': ?fileName,
+        'v': ?voiceMs,
         'u': url,
         'k': base64.encode(key.value.toBytes()),
         'n': base64.encode(nonce.toBytes()),

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Voice messages: the microphone button beside the message field records
+  up to five minutes, sent like a file and played in the conversation. The
+  Linux client and older apps receive them as a sound file.
+- The QR scanner is ZXing; the app no longer contains Google's ML Kit.
+- Settings → About shows which build is installed.
 - Personal relay: a server of yours that joins the Veilid network in your
   phone's place (Settings → Personal relay; the relay needs `--node`). The
   phone keeps one light connection to it. It cannot read one-to-one

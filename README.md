@@ -26,8 +26,9 @@ credited in [docs/screenshots/CREDITS.md](docs/screenshots/CREDITS.md).
 
 ## What it does
 
-- **Conversations and groups.** Text, pictures and files up to 8 MB. Messages
-  wait in the network for someone who is offline and arrive when they return.
+- **Conversations and groups.** Text, pictures, voice messages and files up
+  to 8 MB. Messages wait in the network for someone who is offline and
+  arrive when they return.
 - **No sign-up.** You add someone by letting them scan a code, or by sending
   them the code as text. That is the whole of it.
 - **End-to-end encrypted.** Every message is encrypted and signed on your
