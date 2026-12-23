@@ -70,6 +70,8 @@ flutter:
   uses-material-design: true
   assets:
     - assets/welcome/network.jpg
+    # Relay programs handed to the user; see assets/relay/README.md
+    - assets/relay/
 
   # To add assets to your application, add an assets section, like this:
   # assets:

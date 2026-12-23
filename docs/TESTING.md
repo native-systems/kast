@@ -326,3 +326,15 @@ contact's hidden-service relay (only fetched from one); a physical phone; Tor in
 network, or on a metered network; how much data Tor's first start uses; a
 contact's Android app accepting a hidden-service relay; an older app offered
 one; the 32-bit ARM build.
+
+### The relay program for Windows
+
+Cross-compiled on Linux for `x86_64-pc-windows-gnu`. The program needs only
+libraries that are part of Windows. On the emulator, Settings → Personal
+relay listed "Windows (x86-64)" and saved a zip to Downloads/Kast that was
+byte for byte the one built.
+
+The program was then run on one Windows machine, and a phone on the same
+network used it as its personal relay, calls included. Not tested: the rest
+of what its instructions say; saving it on the phone; what an antivirus or
+SmartScreen makes of an unsigned program.

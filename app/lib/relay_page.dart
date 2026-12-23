@@ -274,6 +274,7 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
                   ),
                 ],
               ),
+            _RelayPrograms(engine: engine),
           ],
         ),
       );
@@ -476,6 +477,81 @@ class _RelayPageState extends State<RelayPage> {
       );
     },
   );
+}
+
+/// The relay programs this build carries, each with a button that saves it
+/// to Downloads: for someone who cannot fetch it from the internet
+class _RelayPrograms extends StatefulWidget {
+  const _RelayPrograms({required this.engine});
+
+  final ChatEngine engine;
+
+  @override
+  State<_RelayPrograms> createState() => _RelayProgramsState();
+}
+
+class _RelayProgramsState extends State<_RelayPrograms> {
+  late final Future<List<String>> _here = widget.engine.relayProgramsHere();
+  String? _saving;
+
+  Future<void> _save(String name) async {
+    setState(() => _saving = name);
+    final ok = await widget.engine.saveRelayProgram(name);
+    if (!mounted) return;
+    setState(() => _saving = null);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? 'Saved to Downloads/Kast as $name'
+              : 'The program could not be saved',
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return FutureBuilder<List<String>>(
+      future: _here,
+      builder: (context, found) {
+        final names = found.data ?? const <String>[];
+        if (names.isEmpty) return const SizedBox.shrink();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const SizedBox(height: 28),
+            Text('Get the relay program', style: text.titleSmall),
+            const SizedBox(height: 6),
+            Text(
+              'This app carries the relay program, for a computer that stays '
+              'on. Save it here, copy it to that computer, unpack it and '
+              'follow the instructions inside.',
+              style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+            const SizedBox(height: 8),
+            for (final name in names)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.dns_outlined),
+                title: Text(ChatEngine.relayPrograms[name] ?? name),
+                subtitle: Text(name),
+                trailing: _saving == name
+                    ? const SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: CircularProgressIndicator(strokeWidth: 2.5),
+                      )
+                    : const Icon(Icons.download_outlined),
+                onTap: _saving == null ? () => _save(name) : null,
+              ),
+          ],
+        );
+      },
+    );
+  }
 }
 
 class _Card extends StatelessWidget {

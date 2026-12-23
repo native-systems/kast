@@ -5342,6 +5342,49 @@ class ChatEngine extends ChangeNotifier {
     }
   }
 
+  /// The relay programs this build carries, to hand to the user: the name
+  /// of each file and its platform
+  static const relayPrograms = {
+    'kast-relay-windows-x86_64.zip': 'Windows (x86-64)',
+  };
+
+  /// Which of [relayPrograms] are in this build
+  Future<List<String>> relayProgramsHere() async {
+    try {
+      final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
+      final have = manifest.listAssets().toSet();
+      return [
+        for (final name in relayPrograms.keys)
+          if (have.contains('assets/relay/$name')) name,
+      ];
+    } on Object {
+      return [];
+    }
+  }
+
+  /// Copy a relay program to the phone's Downloads, under Kast
+  Future<bool> saveRelayProgram(String name) async {
+    final tmp = File('${_mediaDir.parent.path}/$name');
+    try {
+      final data = await rootBundle.load('assets/relay/$name');
+      await tmp.writeAsBytes(
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+        flush: true,
+      );
+      rootBundle.evict('assets/relay/$name');
+      return (await _native.invokeMethod<bool>('saveFile', {
+            'path': tmp.path,
+            'name': name,
+          })) ??
+          false;
+    } on Object catch (e) {
+      _log('relay program not saved: $e');
+      return false;
+    } finally {
+      unawaited(tmp.delete().then((_) {}, onError: (Object _) {}));
+    }
+  }
+
   /// Let the user choose a file. Returns a copy of it and its name, null if
   /// nothing was chosen, or throws when it is too large.
   Future<(String path, String name)?> pickFile() async {

@@ -80,6 +80,22 @@ A debug-signed build shows `CN=Android Debug`.
    release commit with a clean tree so the commit shown has no `-dirty` suffix.
 7. **Tag** the commit `v1.2.0` and publish the files with their SHA-256 sums.
 
+## The relay program inside the app
+
+The app can carry the relay for other systems and hand it to its user
+(Settings → Personal relay → Get the relay program), for people who cannot
+download it. The programs are built, not committed. Before building the app:
+
+```
+relay/deploy/package-windows.sh    # → app/assets/relay/kast-relay-windows-x86_64.zip
+```
+
+It needs the Rust target `x86_64-pc-windows-gnu`, the MinGW-w64 compiler
+with POSIX threads (Debian: `gcc-mingw-w64-x86-64-posix`,
+`g++-mingw-w64-x86-64-posix`) and `nasm`. An app built without the zip has
+no such section. The zip adds about 16 MB to the APK. The Windows program
+has never been run: see [TESTING.md](TESTING.md).
+
 ## Compatibility
 
 Profiles are stored in a versioned file and migrated on start; never ship a
