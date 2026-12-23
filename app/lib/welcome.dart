@@ -11,9 +11,9 @@ class WelcomePage extends StatefulWidget {
 
   final ChatEngine engine;
 
-  /// While the page is being refined it is shown at every start of the app,
-  /// not only the first. Set to false to show it once.
-  static bool everyStart = true;
+  /// The page is shown at the first start only. Set to true while refining
+  /// it, to see it at every start.
+  static bool everyStart = false;
 
   @override
   State<WelcomePage> createState() => _WelcomePageState();
