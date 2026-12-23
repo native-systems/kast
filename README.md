@@ -44,6 +44,9 @@ credited in [docs/screenshots/CREDITS.md](docs/screenshots/CREDITS.md).
   on the network in your phone's place: far less data and battery, and
   messages arrive at once. It cannot read your one-to-one messages. It also
   carries pictures and files much faster than the network does.
+- **Tor built in, for relays.** The app can reach relays through Tor, so
+  that they do not see the phone's address, and a relay can be a Tor hidden
+  service. Nothing else needs installing.
 - **Voice calls** between two contacts who share a relay, encrypted end
   to end with a key made for each call.
 - **Search** across every conversation, on the device.

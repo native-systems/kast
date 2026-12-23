@@ -15,6 +15,7 @@ import 'dart:typed_data';
 import 'package:veilid/veilid.dart';
 
 import 'relay.dart';
+import 'tor.dart';
 
 /// What the relay says when the phone connects
 class RelayHello {
@@ -61,11 +62,22 @@ class RelayNet implements VeilidRoutingContext {
     required this.onUpdate,
     required this.onAttached,
     required this.onLost,
-  });
+    this.tor = false,
+  }) : _client =
+           (tor
+                 ? torClient()
+                 : (HttpClient()
+                     ..connectionTimeout = const Duration(seconds: 15)))
+             ..idleTimeout = const Duration(seconds: 50)
+             // Operations queue here, not as connections on the relay
+             ..maxConnectionsPerHost = 3;
 
   /// The relay's address, and the secret that opens our account on it
   final String url;
   final String secret;
+
+  /// Whether the relay is reached through Tor
+  final bool tor;
 
   /// What the network sent: the same updates Veilid itself would give
   final void Function(VeilidUpdate) onUpdate;
@@ -79,11 +91,7 @@ class RelayNet implements VeilidRoutingContext {
   String get account => relayChannel(secret)!;
   Map<String, String> get auth => {'Authorization': 'Bearer $secret'};
 
-  final HttpClient _client = HttpClient()
-    ..connectionTimeout = const Duration(seconds: 15)
-    ..idleTimeout = const Duration(seconds: 50)
-    // Operations queue here, not as connections on the relay
-    ..maxConnectionsPerHost = 3;
+  final HttpClient _client;
 
   WebSocket? _down;
   Timer? _watchdog;
@@ -102,10 +110,13 @@ class RelayNet implements VeilidRoutingContext {
     await disconnect();
     _beat = beat;
     final ws = url.replaceFirst('http', 'ws');
+    // Tor may still have to start, which is not the relay being slow
+    if (tor) await Tor.ensure();
     final socket = await WebSocket.connect(
       '$ws/a/$account/node/down?beat=$beat',
       headers: auth,
-    ).timeout(const Duration(seconds: 20));
+      customClient: tor ? torClient() : null,
+    ).timeout(tor ? torConnectTimeout : const Duration(seconds: 20));
     final hello = Completer<RelayHello>();
     _down = socket;
     _heard = DateTime.now();

@@ -273,3 +273,34 @@ several minutes; whether this one travelled through a relay or over Veilid
 or receiving a call while recording; Android below 10, where AAC replaces
 Opus. The ZXing scanner has not read a code yet, and its message for a
 refused camera permission has not been seen.
+
+### Relays through Tor
+
+Single runs. A relay ran on a development machine behind a Tor hidden
+service, made by a Tor daemon started for the test. The emulator (Android
+14, x86_64) used it as its personal relay; a Linux client played the
+contact, with `KAST_TOR` pointing at the same daemon.
+
+| Scenario | Result |
+| --- | --- |
+| The relay's `.onion` address fetched through Tor from the same machine | Answered with the relay's limits |
+| Relay to relay: a 300 kB blob put through a relay started with `--tor` into a channel named by its `.onion` address | Identical when fetched back the same way |
+| "Use this relay" on the emulator with the `.onion` address | Tor started inside the app; the account was opened; "Connected via your relay · Tor" about 20 s after a cold start of the app |
+| A message each way with the Linux contact | Arrived within seconds; the one from the emulator 2.8 s after sending |
+| "Offer your relay" to the Linux contact, accepted there | The channel was created on the hidden service |
+| A 270 kB file from the Linux client without `KAST_TOR` | Refused with the reason, and sent over Veilid instead |
+| The same with `KAST_TOR` | Left with the relay; saved on the emulator, identical to the original |
+| Settings → Reach relays through Tor | Showed "Tor is connected." |
+| "Stop using it" | Back on Veilid; the account was gone from the relay |
+
+This run found that a WebSocket address without a port reached Tor as port
+0, so that the account opened and the listening connection then failed. It
+is fixed, with a test, and the rows above are from after.
+
+Not tested: "Reach relays through Tor" with a relay that is not a hidden
+service, which goes through a Tor exit and HTTPS (tried only against a
+stand-in for Tor); a call through Tor, by phone or relay to relay; a
+physical phone; Tor in the background, overnight, across a change of
+network, or on a metered network; how much data Tor's first start uses; a
+contact's Android app accepting a hidden-service relay; an older app offered
+one; the 32-bit ARM build.

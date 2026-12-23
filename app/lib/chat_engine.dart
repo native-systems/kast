@@ -39,6 +39,7 @@ import 'extra_layer.dart';
 import 'group_move.dart';
 import 'relay.dart';
 import 'relay_net.dart';
+import 'tor.dart';
 import 'usage.dart';
 
 /// Subkeys per side in new conversations. Veilid limits each value to 1 MiB
@@ -1043,6 +1044,32 @@ class ChatEngine extends ChangeNotifier {
   /// for. Off, it is offered one contact at a time, from their details:
   /// an offer tells the contact the relay's address.
   bool offerRelayToAll = false;
+
+  /// Whether every connection to a relay, ours or a contact's, goes
+  /// through Tor, so that no relay sees this phone's network address. A
+  /// relay that is a Tor hidden service is reached through Tor either way.
+  bool relaysOverTor = false;
+
+  /// Whether a request to this address goes through Tor
+  bool _torFor(Uri uri) => relaysOverTor || isOnion(uri.host);
+
+  /// Whether this phone reaches the relay at this address through Tor,
+  /// and so without showing it a network address
+  bool overTor(String? url) =>
+      relaysOverTor || isOnion(Uri.tryParse(url ?? '')?.host ?? '');
+
+  /// Whether our relay is a Tor hidden service: it has no certificate and
+  /// needs none, and it never learns who connects
+  bool get homeRelayIsOnion => isOnion(homeRelayHost);
+
+  /// Whether this phone reaches our relay through Tor
+  bool get homeRelayOverTor => relaysOverTor || homeRelayIsOnion;
+
+  /// Whether anything set up needs Tor
+  bool get _torWanted =>
+      relaysOverTor ||
+      (hasHomeRelay && homeRelayIsOnion) ||
+      conversations.any((c) => c.relayUrl != null && isOnion(c.relayHost));
   RouteBlob? _ownRoute;
   Timer? _pollTimer;
   StreamSubscription<VeilidUpdate>? _updates;
@@ -1167,6 +1194,7 @@ class ChatEngine extends ChangeNotifier {
       offerRelayToAll = false;
       relayPaused = false;
     }
+    relaysOverTor = (j['relays_over_tor'] as bool?) ?? false;
     unarchiveOnMessage = (j['unarchive_on_message'] as bool?) ?? true;
 
     conversations
@@ -1226,6 +1254,7 @@ class ChatEngine extends ChangeNotifier {
     'show_details': showDetails,
     'hide_presence': hidePresence,
     'unarchive_on_message': unarchiveOnMessage,
+    if (relaysOverTor) 'relays_over_tor': true,
     if (hasHomeRelay)
       'home_relay': {
         'url': homeRelayUrl,
@@ -1305,6 +1334,7 @@ class ChatEngine extends ChangeNotifier {
       }
       try {
         await _native.invokeMethod<void>('ready');
+        if (_torWanted) _warmTor();
         // False when Android started the app for a background check
         inForeground = (await _native.invokeMethod<bool>('isVisible')) ?? true;
       } on Object catch (e) {
@@ -1420,6 +1450,7 @@ class ChatEngine extends ChangeNotifier {
             : 'the relay lost the network',
       ),
       onLost: _relayLost,
+      tor: _torFor(Uri.parse(url)),
     );
     _relay = net;
     _rc = net;
@@ -2284,6 +2315,33 @@ class ChatEngine extends ChangeNotifier {
     notifyListeners();
     await _applyBackground();
     await _switchNet();
+  }
+
+  /// Start Tor ahead of the first connection that needs it, so that this
+  /// one does not wait for it
+  void _warmTor() => unawaited(
+    Tor.ensure().then((_) {}, onError: (Object e) => _log('Tor: $e')),
+  );
+
+  /// Send every connection to a relay through Tor, or stop doing so.
+  Future<void> setRelaysOverTor(bool value) async {
+    if (relaysOverTor == value) return;
+    relaysOverTor = value;
+    await _saveProfile();
+    _log(
+      value ? 'relays are reached through Tor' : 'relays are reached directly',
+    );
+    notifyListeners();
+    if (_torWanted) {
+      _warmTor();
+    } else {
+      unawaited(Tor.stop());
+    }
+    // Our own relay is reached the other way from now on
+    if (viaRelay && !homeRelayIsOnion) {
+      homeRelayProblem = null;
+      await _switchNet();
+    }
   }
 
   /// Record whether the network is metered. Returns whether that changed.
@@ -4283,8 +4341,12 @@ class ChatEngine extends ChangeNotifier {
     Uint8List? body,
     Map<String, String> headers = const {},
   }) async {
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 10);
+    final tor = _torFor(uri);
+    // Tor may still have to start, which is not the server being slow
+    if (tor) await Tor.ensure();
+    final client = tor
+        ? torClient()
+        : (HttpClient()..connectionTimeout = const Duration(seconds: 10));
     try {
       final req = await client.openUrl(method, uri);
       req.followRedirects = false;
@@ -4358,6 +4420,14 @@ class ChatEngine extends ChangeNotifier {
 
   // -------------------------------------------------------- personal relay
 
+  /// Why a relay that was being set up did not answer, for the user
+  String _unreached(Object e) => e is HandshakeException || e is TlsException
+      ? 'That relay does not answer over HTTPS. If it speaks plain '
+            'HTTP, put http:// in front of the address.'
+      : e is SocketException && e.message.contains('Tor')
+      ? '${e.message}.'
+      : 'Could not reach that relay';
+
   /// Start using a personal relay: open an account on it, then move this
   /// phone's network connection there. Returns what went wrong, or null.
   Future<String?> setHomeRelay(String address, String setupKey) async {
@@ -4375,10 +4445,7 @@ class ChatEngine extends ChangeNotifier {
       }
     } on Object catch (e) {
       _log('relay $url: $e');
-      return e is HandshakeException || e is TlsException
-          ? 'That relay does not answer over HTTPS. If it speaks plain '
-                'HTTP, put http:// in front of the address.'
-          : 'Could not reach that relay';
+      return _unreached(e);
     }
     final secret = hexOf(await _cs.randomBytes(32));
     try {
@@ -4573,10 +4640,7 @@ class ChatEngine extends ChangeNotifier {
       }
     } on Object catch (e) {
       _log('relay $url: $e');
-      return e is HandshakeException || e is TlsException
-          ? 'That relay does not answer over HTTPS. If it speaks plain '
-                'HTTP, put http:// in front of the address.'
-          : 'Could not reach that relay';
+      return _unreached(e);
     }
     final secret = hexOf(await _cs.randomBytes(32));
     try {
@@ -5374,13 +5438,16 @@ class ChatEngine extends ChangeNotifier {
         '/call/${c.id}/${conv.side}/${up ? 'up' : 'down'}',
       );
       final uri = http.replace(scheme: http.scheme == 'https' ? 'wss' : 'ws');
+      final tor = _torFor(http);
       Object? last;
       for (var i = 0; i < 4; i++) {
         try {
+          if (tor) await Tor.ensure();
           return await WebSocket.connect(
             uri.toString(),
             headers: _relayAuth(conv),
-          ).timeout(const Duration(seconds: 10));
+            customClient: tor ? torClient() : null,
+          ).timeout(tor ? torConnectTimeout : const Duration(seconds: 10));
         } on Object catch (e) {
           last = e;
           await Future<void>.delayed(const Duration(milliseconds: 700));

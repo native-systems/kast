@@ -46,13 +46,15 @@ bool isLocalHost(String host) {
 
 /// A relay's address as typed, made whole, or null if it cannot be one.
 /// Without http:// or https:// in front it is taken as HTTPS, unless it is
-/// a numeric address on the local network, where there is no certificate.
+/// a numeric address on the local network or a Tor hidden service, where
+/// there is no certificate.
 String? relayAddress(String input) {
   var url = input.trim();
   if (url.isEmpty) return null;
   if (!url.contains('://')) {
     final host = Uri.tryParse('https://$url')?.host ?? '';
-    url = '${isLocalHost(host) ? 'http' : 'https'}://$url';
+    final plain = isLocalHost(host) || host.toLowerCase().endsWith('.onion');
+    url = '${plain ? 'http' : 'https'}://$url';
   }
   while (url.endsWith('/')) {
     url = url.substring(0, url.length - 1);

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Tor is built into the Android app. Settings → Reach relays through Tor
+  sends every connection to a relay, yours or a contact's, through Tor, so
+  that no relay sees the phone's network address. It is slower, and calls
+  lag.
+- A relay can be a Tor hidden service: give the app its `.onion` address.
+  It needs no domain name or certificate and never learns who connects. A
+  contact's Android app reaches it with its own Tor; a contact's relay
+  needs the new option `--tor`, and the Linux client `KAST_TOR`. See
+  docs/RELAY.md.
+- The app is now compiled against Android platform 37.2, which the Tor
+  library needs; install it with the SDK manager before building. The
+  phones it runs on are the same as before.
 - The relay now always runs a Veilid node, so every relay with a setup key
   can be a personal relay. It needs more than the relay of 1.0.0 did: see
   the new values of `MemoryMax` and `RestrictAddressFamilies` in

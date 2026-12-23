@@ -27,6 +27,12 @@ void main() {
     // A bare numeric address on the local network has no certificate
     expect(relayAddress('172.20.10.3:8788'), 'http://172.20.10.3:8788');
     expect(relayAddress('192.168.1.20:8787'), 'http://192.168.1.20:8787');
+    // A Tor hidden service has no certificate either
+    expect(
+      relayAddress('kastrelayabcdefgh.onion'),
+      'http://kastrelayabcdefgh.onion',
+    );
+    expect(relayAddress('https://x.onion'), 'https://x.onion');
     expect(relayAddress('10.0.0.2'), 'http://10.0.0.2');
     expect(relayAddress('127.0.0.1:8787'), 'http://127.0.0.1:8787');
     // Anything else stays HTTPS unless http:// is typed

@@ -342,6 +342,23 @@ personal relay must be reached over HTTPS; the app warns about an `http://`
 address but does not refuse it. The secret is kept in the app's encrypted
 profile.
 
+**Through Tor.** With "Reach relays through Tor" on, or for a relay whose
+address ends in `.onion`, the phone makes every connection to that relay
+through the Tor client inside the app: the account's requests, the
+listening connection, channels and calls. Tor is given the relay's name and
+looks it up itself, so no lookup leaves the phone outside Tor. The relay
+then sees an address of the Tor network, not the phone's; everything else
+in the table above is unchanged, and so is what Tor cannot hide: the times
+and sizes of what passes, which the relay sees anyway. A hidden service is
+reached over plain HTTP, because Tor encrypts the connection to it and the
+address itself is the service's public key; the warning about `http://`
+does not apply to it. A phone without a personal relay still joins Veilid
+directly, with or without this setting. Tor is the Tor Project's own
+program, as built for Android by the Guardian Project
+(`info.guardianproject:tor-android`); Kast has not reviewed it. Calls
+through Tor keep their constant frame size and encryption, and gain a
+delay.
+
 **Several accounts on one relay** share its Veilid node. An account can only
 read or write a record it opened itself with the full key, and writes carry
 the account's own writer key, so two people on one relay who share a

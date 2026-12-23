@@ -17,7 +17,11 @@ if (hasReleaseKey) {
 
 android {
     namespace = "dev.kast.kast_app"
-    compileSdk = flutter.compileSdkVersion
+    // Newer than Flutter's own: the Tor library is built against it. This
+    // is what the app is compiled with, not what it needs on the phone.
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -38,6 +42,28 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
+    }
+
+    // A build for one kind of processor carries only that one's Tor.
+    // Flutter sees to its own libraries; Tor's come for every kind.
+    val wanted = (project.findProperty("target-platform") as String?)
+        ?.split(',')
+        ?.mapNotNull {
+            mapOf(
+                "android-arm" to "armeabi-v7a",
+                "android-arm64" to "arm64-v8a",
+                "android-x64" to "x86_64",
+            )[it]
+        }
+    if (!wanted.isNullOrEmpty()) {
+        packaging {
+            jniLibs {
+                listOf("armeabi-v7a", "arm64-v8a", "x86_64")
+                    .filter { it !in wanted }
+                    .forEach { excludes += "lib/$it/libtor.so" }
+            }
+        }
     }
 
     signingConfigs {
@@ -78,4 +104,7 @@ flutter {
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
+    // Tor, built for Android by the Guardian Project: the library and the
+    // service that runs it inside the app
+    implementation("info.guardianproject:tor-android:0.4.9.18.1")
 }

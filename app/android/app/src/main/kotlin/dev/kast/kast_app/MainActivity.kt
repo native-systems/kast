@@ -125,6 +125,16 @@ class MainActivity : FlutterActivity() {
                         // background check or the service
                         "isVisible" -> result.success(current.get() != null)
                         "isMetered" -> result.success(connectivity.isActiveNetworkMetered)
+                        // The Tor client inside the app, for connections to relays
+                        "torStart" -> {
+                            Tor.start(app)
+                            result.success(null)
+                        }
+                        "torState" -> Tor.state { result.success(it) }
+                        "torStop" -> {
+                            Tor.stop(app)
+                            result.success(null)
+                        }
                         // Bytes this app has sent and received since the phone started,
                         // as Android counts them on the wire
                         "trafficBytes" -> {

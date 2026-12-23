@@ -4,6 +4,7 @@
 import 'package:flutter/material.dart';
 
 import 'chat_engine.dart';
+import 'tor.dart';
 
 /// Settings → Personal relay: set one up, see how it is doing, or leave it.
 class HomeRelayPage extends StatefulWidget {
@@ -147,7 +148,10 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
             ),
             const SizedBox(height: 20),
             if (engine.hasHomeRelay) ...[
-              if ((engine.homeRelayUrl ?? '').startsWith('http://')) ...[
+              // A hidden service needs no certificate: Tor itself makes sure
+              // of who answers, and encrypts the way there
+              if ((engine.homeRelayUrl ?? '').startsWith('http://') &&
+                  !engine.homeRelayIsOnion) ...[
                 Text(
                   'This relay’s address is not HTTPS. Someone on the network '
                   'path could take over your account on it.',
@@ -170,7 +174,8 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
                     : 'Connecting: ${engine.homeRelayHost}',
                 body: online
                     ? 'This phone reaches the network through '
-                          '${engine.homeRelayUrl}.'
+                          '${engine.homeRelayUrl}'
+                          '${engine.homeRelayOverTor ? ', over Tor: the relay does not see this phone’s network address' : ''}.'
                     : engine.relayPaused
                     ? 'This phone joins the Veilid network itself for now, '
                           'as if no relay were set: more data and battery, '
@@ -178,7 +183,10 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
                           'while closed and metered networks apply. Your '
                           'account on the relay is kept.'
                     : !engine.relayDown
-                    ? 'One moment.'
+                    ? engine.homeRelayOverTor
+                          ? 'One moment: a connection through Tor takes a '
+                                'while to make.'
+                          : 'One moment.'
                     : 'The app keeps trying. Until the relay answers, '
                           'nothing can be sent or received.'
                           '${engine.homeRelayProblem == null ? '' : '\n\n${engine.homeRelayProblem}'}',
@@ -253,7 +261,12 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
                   Text(
                     'The relay must be started with a setup key. '
                     'The key is used once, to open your account; it is not '
-                    'kept on this phone.',
+                    'kept on this phone.\n\n'
+                    'An address ending in .onion is a Tor hidden service: '
+                    'the app reaches it through Tor, and the relay never '
+                    'learns this phone’s network address. To reach any '
+                    'other relay that way, turn on “Reach relays through '
+                    'Tor” in the settings first.',
                     style: text.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                     ),
@@ -357,7 +370,8 @@ class _RelayPageState extends State<RelayPage> {
               style: faint,
             ),
             const SizedBox(height: 20),
-            if ((conv.relayUrl ?? '').startsWith('http://')) ...[
+            if ((conv.relayUrl ?? '').startsWith('http://') &&
+                !isOnion(conv.relayHost)) ...[
               Text(
                 'This relay’s address is not HTTPS. Someone on the network '
                 'path could use your channel on it, though not read what it '
@@ -376,7 +390,9 @@ class _RelayPageState extends State<RelayPage> {
                     '${mine
                         ? 'Pictures, files and calls with ${conv.name} go through your relay at ${conv.relayHost}.'
                         : direct
-                        ? 'Pictures, files and calls with ${conv.name} go through ${conv.relayUrl}. That relay sees this phone’s network address.'
+                        ? engine.overTor(conv.relayUrl)
+                              ? 'Pictures, files and calls with ${conv.name} go through ${conv.relayUrl}, which this phone reaches over Tor: that relay does not see this phone’s network address. Calls lag.'
+                              : 'Pictures, files and calls with ${conv.name} go through ${conv.relayUrl}. That relay sees this phone’s network address.'
                         : 'Pictures, files and calls with ${conv.name} go from your relay to ${conv.relayHost}. That relay sees your relay’s address, not this phone’s.'} '
                     'If it cannot be reached, pictures and files go over '
                     'Veilid instead, and calls are not possible.',
@@ -403,12 +419,17 @@ class _RelayPageState extends State<RelayPage> {
               'asked' => _Card(
                 icon: Icons.help_outline,
                 title: '${conv.name} offers a relay',
-                body:
-                    '${conv.relayUrl}\n\nIf you accept, this phone will '
-                    'contact that server for pictures, files and calls '
-                    'in this conversation, which shows it your network '
-                    'address. Accept only if you trust ${conv.name} with '
-                    'that.',
+                body: engine.overTor(conv.relayUrl)
+                    ? '${conv.relayUrl}\n\nIf you accept, this phone will '
+                          'contact that server for pictures, files and calls '
+                          'in this conversation. It does so through Tor, '
+                          'so the server does not learn your network '
+                          'address. Calls through Tor lag.'
+                    : '${conv.relayUrl}\n\nIf you accept, this phone will '
+                          'contact that server for pictures, files and calls '
+                          'in this conversation, which shows it your network '
+                          'address. Accept only if you trust ${conv.name} with '
+                          'that.',
                 actions: [
                   OutlinedButton(
                     onPressed: () => engine.answerRelay(conv, accept: false),

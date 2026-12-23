@@ -1,0 +1,1 @@
+# Kast does not use Tor's table of countries: this stands in for the 27 MB one the Tor library brings.

@@ -214,3 +214,23 @@ Two people who both have a relay still share one channel, on the relay of
 whoever sent the invite if both offer at once. Each reaches it through their
 own relay (`via`), so a picture or a call travels phone → relay → relay →
 phone.
+
+## Relays through Tor
+
+The Android app links the Tor client (`info.guardianproject:tor-android`),
+which runs as a thread of the app's own process and takes SOCKS5
+connections on a port of the phone. `Tor.kt` starts and stops it and asks
+it how far it has come; `tor.dart` starts it the first time a connection
+needs it, and makes connections through it in the form Dart's HTTP client
+and WebSockets take (`HttpClient.connectionFactory`). Tor is given the host
+name, never an address looked up on the phone.
+
+A connection goes through Tor if the host ends in `.onion`, or if the
+setting `relays_over_tor` is on. That covers every request to a relay: an
+account's operations and its listening WebSocket, a channel's blobs, and a
+call's two WebSockets. An `.onion` address typed without a scheme is taken
+as `http://`.
+
+A relay reaches another relay that is a hidden service through the SOCKS
+port named with `--tor` (`via.rs`); without it, it answers 502. The Linux
+client does the same with the port named in `KAST_TOR`.

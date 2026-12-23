@@ -13,7 +13,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 data-encoding = "2.9"
 qrcode = { version = "0.15.0", default-features = false }
-ureq = "2"
+ureq = { version = "2", features = ["socks-proxy"] }
 ml-kem = "0.3.8"
 getrandom = "0.2"
 sha2 = "0.10"

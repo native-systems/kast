@@ -138,6 +138,71 @@ kast relay bob off                                             # stop, and delet
 Each pair of contacts gets a channel of its own. Stopping a relay from
 either side deletes the channel and everything in it.
 
+## Tor
+
+A relay sees the network address of every phone that connects to it. The
+Android app carries a Tor client of its own, so that it can reach a relay
+without showing that address. Nobody has to install anything else.
+
+**Reaching relays through Tor.** In the app: **Settings → Reach relays
+through Tor**. Every connection to a relay then goes through Tor: to your
+personal relay, and to the relays of contacts. The relays see an address of
+the Tor network in place of the phone's. Turn it on before you set up a
+personal relay if that relay should never see the phone's address, because
+opening the account is a connection too.
+
+It costs speed. Tor starts when a relay is first needed, which takes from a
+few seconds to a minute, and each connection takes longer to make. Messages
+arrive a little later; pictures and files are slower; calls work, with a
+delay that is easy to hear.
+
+It hides the phone from relays, and nothing else. Without a personal relay
+the phone still joins the Veilid network itself, and that network sees its
+address as before. Whoever runs the network the phone is on can see that it
+uses Tor, though not what for.
+
+**A relay as a Tor hidden service.** A relay can be given an address that
+ends in `.onion`. It then needs no domain name, no certificate and no port
+open to the internet, and it never learns the address of anything that
+connects to it. On the relay's machine, install Tor and add to
+`/etc/tor/torrc`:
+
+```
+HiddenServiceDir /var/lib/tor/kast-relay/
+HiddenServicePort 80 127.0.0.1:8787
+```
+
+Restart Tor, and read the address it made:
+
+```
+sudo systemctl restart tor
+sudo cat /var/lib/tor/kast-relay/hostname
+```
+
+Enter that address in the app as the relay's address. An `.onion` address is
+always reached through Tor, whatever the setting above says, and over plain
+HTTP: Tor itself encrypts the way there and makes sure that the relay that
+answers is the one named. A relay can have both an HTTPS address and an
+`.onion` address at once; the app uses the one it was given.
+
+The relay's own Veilid node still joins Veilid from the machine's address.
+A hidden service hides the machine from the people who use the relay, not
+from the Veilid network.
+
+**Offering a hidden-service relay to contacts** works like any other offer,
+and what the contact needs depends on what they use:
+
+- The **Android app**, from this version on, reaches it with its own Tor.
+  The contact is asked whether they accept, and told that their address
+  stays hidden. Older versions of the app cannot reach it: pictures and
+  files with them keep going over Veilid, and calls fail.
+- A contact with a **personal relay of their own** is reached relay to
+  relay, so their relay needs Tor. Whoever runs it installs Tor on that
+  machine and starts the relay with `--tor 127.0.0.1:9050`, the port Tor
+  listens on. Without it their relay answers that it has no Tor.
+- The **Linux client** needs a Tor on its machine, named in the environment:
+  `KAST_TOR=127.0.0.1:9050 kast ...`.
+
 ## Limits
 
 | Option | Default | Meaning |
@@ -151,6 +216,7 @@ either side deletes the channel and everything in it.
 | `--max-calls` | 16 | Voice calls at once; 0 turns calls off |
 | `--node-dir` | `<dir>/node` | Where the node keeps its data |
 | `--max-accounts` | 4 | People who can use this as their personal relay |
+| `--tor` | none | Tor's SOCKS port on this machine, such as `127.0.0.1:9050`, to reach relays that are [hidden services](#tor) |
 
 When a limit is reached the relay answers `507` and the app sends that
 picture over Veilid instead.

@@ -16,6 +16,7 @@ import 'chat_engine.dart';
 import 'extra_pages.dart';
 import 'relay_page.dart';
 import 'search.dart';
+import 'tor.dart';
 import 'usage.dart';
 import 'usage_page.dart';
 import 'welcome.dart';
@@ -1463,7 +1464,9 @@ class _LinkLine extends StatelessWidget {
       Link.online => (
         _green,
         engine.viaRelay
-            ? 'Connected via your relay'
+            ? engine.homeRelayOverTor
+                  ? 'Connected via your relay · Tor'
+                  : 'Connected via your relay'
             : engine.hasHomeRelay
             ? 'Connected · relay paused'
             : 'Connected',
@@ -2549,6 +2552,28 @@ class SettingsPage extends StatelessWidget {
                     builder: (_) => HomeRelayPage(engine: engine),
                   ),
                 ),
+              ),
+              SwitchListTile(
+                contentPadding: pad,
+                secondary: const Icon(Icons.vpn_lock_outlined),
+                title: const Text('Reach relays through Tor'),
+                subtitle: ValueListenableBuilder(
+                  valueListenable: Tor.progress,
+                  builder: (context, progress, _) => Text(
+                    'Your relay and your contacts’ relays then do not see '
+                    'this phone’s network address. Slower, and calls lag. '
+                    'A relay with an address ending in .onion is always '
+                    'reached this way.'
+                    '${engine.hasHomeRelay ? '' : ' Without a personal relay, the Veilid network still sees this phone’s address.'}'
+                    '${progress == null
+                        ? ''
+                        : progress < 100
+                        ? '\n\nTor is starting: $progress%'
+                        : '\n\nTor is connected.'}',
+                  ),
+                ),
+                value: engine.relaysOverTor,
+                onChanged: engine.setRelaysOverTor,
               ),
               ListTile(
                 contentPadding: pad,
@@ -4672,6 +4697,9 @@ class _DetailsPageState extends State<DetailsPage> {
                 ? 'In use: your relay'
                 : 'In use: ${conv.relayHost}',
           'offered' => 'Offered, waiting for ${conv.name}',
+          'asked' when engine.overTor(conv.relayUrl) && !engine.hasHomeRelay =>
+            '${conv.name} offers ${conv.relayHost}, which this phone '
+                'reaches through Tor. Tap for more, or to decline.',
           'asked' =>
             '${conv.name} offers ${conv.relayHost}. That server will see '
                 'this phone’s network address. Tap for more, or to decline.',

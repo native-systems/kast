@@ -514,7 +514,24 @@ async fn relay_call(
 ) -> AnyResult<(u16, Vec<u8>)> {
     let done = tokio::task::spawn_blocking(move || -> Result<(u16, Vec<u8>), String> {
         use std::io::Read;
-        let mut req = ureq::request(method, &url)
+        // A relay that is a Tor hidden service is reached through a Tor
+        // client on this machine, named in KAST_TOR (such as 127.0.0.1:9050)
+        let host = url.split('/').nth(2).unwrap_or("");
+        let host = host.rsplit_once(':').map_or(host, |(name, _port)| name);
+        let agent = if host.to_ascii_lowercase().ends_with(".onion") {
+            let tor = std::env::var("KAST_TOR").map_err(|_| {
+                "relay: an .onion address needs Tor; set KAST_TOR to its SOCKS port, \
+                 such as 127.0.0.1:9050"
+                    .to_string()
+            })?;
+            let proxy =
+                ureq::Proxy::new(format!("socks5://{tor}")).map_err(|e| format!("relay: {e}"))?;
+            ureq::AgentBuilder::new().proxy(proxy).build()
+        } else {
+            ureq::agent()
+        };
+        let mut req = agent
+            .request(method, &url)
             .timeout(Duration::from_secs(120))
             .set("Authorization", &format!("Bearer {secret}"));
         if let Some(key) = &setup_key {
