@@ -23,7 +23,7 @@ To run it
 
 To reach it from anywhere, without touching your router
 
-Start it with --onion as well:
+Start it with --onion instead:
 
      .\kast-relay.exe --onion --setup-key "your setup key"
 
@@ -34,6 +34,10 @@ Tor from any network; nothing has to be forwarded or installed. It is slower
 than a direct connection, and calls have a delay. The address stays the same
 as long as the folder kast-relay-data is kept; whoever has that folder can
 pass for your relay.
+
+Started like this, the relay is reached through that address only: it does
+not listen on your network, Windows Firewall has nothing to ask, and the
+address in step 4 does not work. To have both, add --listen 0.0.0.0:8787.
 
 Good to know
 
