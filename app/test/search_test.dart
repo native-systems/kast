@@ -24,6 +24,43 @@ ChatMessage _m(int ts, String text, {bool event = false}) =>
     ChatMessage(mine: false, seq: ts, ts: ts, text: text, event: event);
 
 void main() {
+  test('bookkeeping notices do not reorder the list', () {
+    ChatMessage note(int ts, String text, {bool quiet = true}) => ChatMessage(
+      mine: false,
+      seq: 0,
+      ts: ts,
+      text: text,
+      event: true,
+      quiet: quiet,
+    );
+    final talk = _conv('a', [_m(10, 'hi'), note(50, 'The group moved')]);
+    expect(talk.lastActivity, 10);
+    expect(talk.lastShown!.text, 'hi');
+    final call = _conv('b', [
+      _m(10, 'hi'),
+      note(40, 'Missed call', quiet: false),
+    ]);
+    expect(call.lastActivity, 40);
+    // Nothing but notices: the newest one stands in
+    expect(_conv('c', [note(5, 'x'), note(7, 'y')]).lastActivity, 7);
+    expect(_conv('d', []).lastActivity, 0);
+    // Notices saved by an earlier build are told apart by their words
+    ChatMessage old(String text) => ChatMessage.fromJson({
+      'mine': false,
+      'seq': 0,
+      'ts': 1,
+      'text': text,
+      'ev': true,
+    });
+    expect(old('The group moved to new keys').quiet, isTrue);
+    expect(old('Missed call').quiet, isFalse);
+    expect(old('You were removed from the group').quiet, isFalse);
+    final kept = ChatMessage.fromJson(
+      note(1, 'Sam is here', quiet: false).toJson(),
+    );
+    expect(kept.quiet, isFalse);
+  });
+
   final all = [
     _conv('Ana Lima', [_m(10, 'See you at the station'), _m(30, 'Train at 9')]),
     _conv('Station crew', [

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- In the list of conversations, notices that are only bookkeeping (a group
+  moving to new keys, a relay offered or accepted, a member leaving) no
+  longer bring a conversation to the top or replace its preview. Messages,
+  calls and notices that ask for an answer still do.
 - Groups have a key of their own, sent to each member inside the
   invitation. Messages, pictures, files, member names and the group's name
   are sealed with it, so a personal relay can no longer read a group or

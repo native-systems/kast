@@ -101,6 +101,7 @@ class ChatMessage {
     this.file,
     this.extra,
     this.event = false,
+    this.quiet = false,
   });
 
   factory ChatMessage.fromJson(Map<String, dynamic> j) => ChatMessage(
@@ -114,7 +115,16 @@ class ChatMessage {
     file: j['file'] as String?,
     extra: j['x'] as String?,
     event: (j['ev'] as bool?) ?? false,
+    // Events saved before there were quiet ones: told apart by their words
+    quiet:
+        (j['q'] as bool?) ??
+        ((j['ev'] as bool?) ?? false) && !_noticed(j['text'] as String),
   );
+
+  static bool _noticed(String text) =>
+      text.toLowerCase().contains('call') ||
+      text.contains('Answer in the contact details') ||
+      text.startsWith('You were removed');
 
   final bool mine;
   final int seq;
@@ -124,6 +134,11 @@ class ChatMessage {
   /// Something that happened in the conversation, such as a member leaving
   /// a group; nobody said it
   final bool event;
+
+  /// An event that is only bookkeeping, such as a group moving to new keys:
+  /// it is shown in the conversation, but does not bring the conversation
+  /// to the top of the list or become its preview
+  final bool quiet;
 
   /// In a group, the name of the member who sent it
   final String? from;
@@ -238,6 +253,7 @@ class ChatMessage {
     if (file != null) 'file': file,
     if (extra != null) 'x': extra,
     if (event) 'ev': true,
+    if (event) 'q': quiet,
   };
 }
 
@@ -679,8 +695,18 @@ class Conversation {
 
   int get peerSide => 1 - side;
 
-  /// When the conversation last saw a message, for sorting
-  int get lastActivity => messages.isEmpty ? 0 : messages.last.ts;
+  /// The newest thing worth showing for the conversation in a list: a
+  /// message, a call, or an event the user has to know about. Bookkeeping
+  /// events only count when there is nothing else.
+  ChatMessage? get lastShown {
+    for (var i = messages.length - 1; i >= 0; i--) {
+      if (!messages[i].quiet) return messages[i];
+    }
+    return messages.isEmpty ? null : messages.last;
+  }
+
+  /// When the conversation last saw something worth showing, for sorting
+  int get lastActivity => lastShown?.ts ?? 0;
 
   /// Stable id for this conversation's notification (the service uses 1000)
   int get notificationId =>
@@ -3708,7 +3734,7 @@ class ChatEngine extends ChangeNotifier {
             .cast<String>();
         if (removed.contains(c.record)) {
           g.closed = true;
-          _event(c, 'You were removed from the group');
+          _event(c, 'You were removed from the group', quiet: false);
           _log('${c.name}: we were removed from the group');
           await _saveProfile();
           notifyListeners();
@@ -4311,6 +4337,7 @@ class ChatEngine extends ChangeNotifier {
           c,
           'Without your relay, ${c.relayHost} would see your network '
           'address. Answer in the contact details.',
+          quiet: false,
         );
       }
     }
@@ -4581,6 +4608,7 @@ class ChatEngine extends ChangeNotifier {
                       'pictures, files and calls. Answer in the contact details.'
                 : '${c.name} proposes a private relay at ${c.relayHost}. '
                       'Answer in the contact details.',
+            quiet: false,
           );
         }
       case 'accept' when c.relayState == 'offered':
@@ -5314,7 +5342,7 @@ class ChatEngine extends ChangeNotifier {
   }
 
   void _callNote(Conversation c, String text, {bool unread = false}) {
-    _event(c, text);
+    _event(c, text, quiet: false);
     if (unread && (!identical(viewing, c) || !inForeground)) {
       c.unread++;
       if (!inForeground) {
@@ -5378,9 +5406,18 @@ class ChatEngine extends ChangeNotifier {
   }
 
   // ------------------------------------------------------------------ groups
-  void _event(Conversation c, String text) {
+  /// Note something that happened in a conversation. Most of these are
+  /// bookkeeping and [quiet]; pass false for what the user should notice.
+  void _event(Conversation c, String text, {bool quiet = true}) {
     c.messages.add(
-      ChatMessage(mine: false, seq: 0, ts: _nowMs(), text: text, event: true),
+      ChatMessage(
+        mine: false,
+        seq: 0,
+        ts: _nowMs(),
+        text: text,
+        event: true,
+        quiet: quiet,
+      ),
     );
   }
 

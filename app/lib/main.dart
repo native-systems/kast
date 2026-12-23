@@ -715,7 +715,7 @@ Widget _conversationTile(
 ) {
   final scheme = Theme.of(context).colorScheme;
   final text = Theme.of(context).textTheme;
-  final last = c.messages.isEmpty ? null : c.messages.last;
+  final last = c.lastShown;
   final preview = last == null
       ? (c.isGroup
             ? 'No messages yet'
