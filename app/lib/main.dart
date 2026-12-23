@@ -49,7 +49,25 @@ void main() {
   // Nothing that goes wrong may close the app without a trace: errors are
   // noted in the engine's log, which the user can open and copy
   runZonedGuarded(() {
-    WidgetsFlutterBinding.ensureInitialized();
+    final binding = WidgetsFlutterBinding.ensureInitialized();
+    // Nothing is drawn until what was saved has been read: only then is it
+    // known whether to show the welcome or the conversations. The launch
+    // screen stays until then; a start that fails or drags on is shown too.
+    binding.deferFirstFrame();
+    var shown = false;
+    late final VoidCallback check;
+    void show() {
+      if (shown) return;
+      shown = true;
+      engine.removeListener(check);
+      binding.allowFirstFrame();
+    }
+
+    check = () {
+      if (engine.profileLoaded) show();
+    };
+    engine.addListener(check);
+    Timer(const Duration(seconds: 3), show);
     FlutterError.onError = (details) {
       FlutterError.presentError(details);
       engine.noteError('screen', details.exception);
@@ -58,7 +76,7 @@ void main() {
       engine.noteError('platform', error);
       return true;
     };
-    unawaited(engine.start());
+    unawaited(engine.start().whenComplete(show));
     runApp(KastApp(engine: engine));
   }, (error, stack) => engine.noteError('background', error));
 }

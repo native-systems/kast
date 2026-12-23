@@ -1324,6 +1324,8 @@ class ChatEngine extends ChangeNotifier {
           await _native.invokeMethod<void>('setSecure', {'on': true});
         } on Object catch (_) {}
       }
+      // The screen waits for this to draw anything
+      notifyListeners();
       if (pgpKey case final key?) {
         final pass = pgpPassphrase ?? '';
         try {
