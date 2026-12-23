@@ -338,3 +338,7 @@ The program was then run on one Windows machine, and a phone on the same
 network used it as its personal relay, calls included. Not tested: the rest
 of what its instructions say; saving it on the phone; what an antivirus or
 SmartScreen makes of an unsigned program.
+
+That was the program before it carried Tor. The one with `--onion` has been
+built (the zip grew from 15.8 MB to 22.8 MB) but never run on Windows, with
+or without that option.

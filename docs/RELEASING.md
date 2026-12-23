@@ -93,7 +93,7 @@ relay/deploy/package-windows.sh    # → app/assets/relay/kast-relay-windows-x86
 It needs the Rust target `x86_64-pc-windows-gnu`, the MinGW-w64 compiler
 with POSIX threads (Debian: `gcc-mingw-w64-x86-64-posix`,
 `g++-mingw-w64-x86-64-posix`) and `nasm`. An app built without the zip has
-no such section. The zip adds about 16 MB to the APK. The Windows program
+no such section. The zip adds about 23 MB to the APK (16 MB before the relay carried Tor). The Windows program
 has never been run: see [TESTING.md](TESTING.md).
 
 ## Compatibility

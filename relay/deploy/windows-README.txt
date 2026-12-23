@@ -21,13 +21,28 @@ To run it
    address then :8787, for example http://192.168.1.20:8787, and the setup
    key.
 
+To reach it from anywhere, without touching your router
+
+Start it with --onion as well:
+
+     .\kast-relay.exe --onion --setup-key "your setup key"
+
+It then joins the Tor network by itself and, after a minute or two, prints
+an address that ends in .onion. Enter that address in Kast as the relay's
+address, exactly as printed, with the setup key. The app reaches it through
+Tor from any network; nothing has to be forwarded or installed. It is slower
+than a direct connection, and calls have a delay. The address stays the same
+as long as the folder kast-relay-data is kept; whoever has that folder can
+pass for your relay.
+
 Good to know
 
 - The phone must be able to reach this computer. On the same Wi-Fi its local
-  address works (run "ipconfig" to see it). From elsewhere, port 8787 must be
-  forwarded to it by your router.
+  address works (run "ipconfig" to see it). From elsewhere, use --onion as
+  above, or have your router forward port 8787 to it.
 - The relay speaks plain HTTP, and the app warns about that: someone on the
   network path could take over your account on the relay. For use outside
-  your own network, put an HTTPS reverse proxy in front of it.
+  your own network, use the .onion address, which Tor encrypts, or put an
+  HTTPS reverse proxy in front of it.
 - Leave the PowerShell window open: closing it stops the relay.
 - ".\kast-relay.exe --help" lists every option.
