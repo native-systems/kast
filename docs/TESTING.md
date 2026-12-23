@@ -208,6 +208,10 @@ Single runs.
 | Emulator on a local relay; the relay is stopped | The banner with "Pause relay" after 20 s; pressed, connected directly after 10 s |
 | "Stop using it" while paused and the relay down | Back to no relay, earlier settings shown |
 
+Not tested either, and new: a call to a contact who has not accepted the
+relay (the "no relay" answer that ends it), and the notice a phone sends
+when it has to accept a relay again.
+
 Not tested: the notification for a relay that stops answering while the app
 is closed, and the slower retries there; a metered network with a relay; a
 message, picture or call while paused; a contact's relay reached through

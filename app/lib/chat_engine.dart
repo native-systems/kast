@@ -4433,6 +4433,7 @@ class ChatEngine extends ChangeNotifier {
     final url = homeRelayUrl!;
     final secret = homeRelaySecret!;
     final ours = <Conversation>[];
+    final waiting = <Conversation>[];
     for (final c in List.of(conversations)) {
       if (c.relayState == null) continue;
       if (c.relayUrl == url) {
@@ -4448,11 +4449,16 @@ class ChatEngine extends ChangeNotifier {
           'address. Answer in the contact details.',
           quiet: false,
         );
+        waiting.add(c);
       }
     }
     return () async {
       for (final c in ours) {
         await stopRelay(c);
+      }
+      for (final c in waiting) {
+        // Their side still shows the relay in use: it is not, until we answer
+        unawaited(_post(c, '', relay: {'t': 'hold'}));
       }
       // Best effort: the relay closes what it held open for us
       unawaited(
@@ -4725,6 +4731,13 @@ class ChatEngine extends ChangeNotifier {
       case 'accept' when c.relayState == 'offered':
         c.relayState = 'on';
         _event(c, '${c.name} accepted the private relay');
+      case 'hold' when c.relayState == 'on':
+        c.relayState = 'offered';
+        _event(
+          c,
+          '${c.name} has to accept the relay again. Until then pictures, '
+          'files and calls do not go through it.',
+        );
       case 'decline' when c.relayState == 'offered':
         _clearRelay(c);
         c.relayRefused = true;
@@ -5207,7 +5220,25 @@ class ChatEngine extends ChangeNotifier {
     switch (v['t']) {
       case 'ring':
         final missed = _nowMs() - ts > callRings.inMilliseconds;
-        if (missed || ours != null || !c.relayOn) {
+        if (!c.relayOn) {
+          // The caller believes there is a relay between us and we do not:
+          // say so, so that their call ends and their side is put right
+          if (!missed) {
+            unawaited(
+              _callSay(c, {'t': 'norelay', 'id': id, 's': ?c.relayState}),
+            );
+          }
+          _callNote(
+            c,
+            c.relayState == 'asked'
+                ? 'Missed call. Accept the relay in the contact details to '
+                      'take calls.'
+                : 'Missed call',
+            unread: true,
+          );
+          return;
+        }
+        if (missed || ours != null) {
           if (!missed && ours != null) {
             unawaited(_callSay(c, {'t': 'busy', 'id': id}));
           }
@@ -5251,6 +5282,23 @@ class ChatEngine extends ChangeNotifier {
       case 'busy':
         if (ours?.id == id && ours?.phase == CallPhase.outgoing) {
           _callOver('${c.name} is in another call');
+        }
+      case 'norelay':
+        if (ours?.id == id && ours?.phase == CallPhase.outgoing) {
+          _callOver(
+            v['s'] == 'asked'
+                ? 'No call: ${c.name} has not accepted the relay yet'
+                : 'No call: ${c.name} does not use the relay',
+          );
+        }
+        if (c.relayOn) {
+          if (v['s'] == 'asked') {
+            c.relayState = 'offered';
+          } else if (v['s'] == null) {
+            _clearRelay(c);
+          }
+          await _saveProfile();
+          notifyListeners();
         }
       case 'end':
         if (ours?.id == id) {

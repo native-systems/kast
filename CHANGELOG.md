@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A call to a contact who has not accepted the relay no longer rings
+  without end: their app answers that there is no relay, the call ends at
+  once with that reason, and the call button goes away until they accept.
+  A phone that has to accept a relay again, after its own relay was
+  removed, now tells the contact so.
 - In the list of conversations, notices that are only bookkeeping (a group
   moving to new keys, a relay offered or accepted, a member leaving) no
   longer bring a conversation to the top or replace its preview. Messages,
