@@ -284,12 +284,12 @@ contact, with `KAST_TOR` pointing at the same daemon.
 | Scenario | Result |
 | --- | --- |
 | The relay's `.onion` address fetched through Tor from the same machine | Answered with the relay's limits |
-| Relay to relay: a 300 kB blob put through a relay started with `--tor` into a channel named by its `.onion` address | Identical when fetched back the same way |
 | "Use this relay" on the emulator with the `.onion` address | Tor started inside the app; the account was opened; "Connected via your relay · Tor" about 20 s after a cold start of the app |
 | A message each way with the Linux contact | Arrived within seconds; the one from the emulator 2.8 s after sending |
 | "Offer your relay" to the Linux contact, accepted there | The channel was created on the hidden service |
 | A 270 kB file from the Linux client without `KAST_TOR` | Refused with the reason, and sent over Veilid instead |
 | The same with `KAST_TOR` | Left with the relay; saved on the emulator, identical to the original |
+| With that personal relay in use, the Linux contact proposes a relay that is a second hidden service | Accepted without asking, with the notice that this phone reaches it over Tor; a 203 kB file left there by the Linux client was saved on the emulator, identical. The emulator's own relay had no Tor, so the phone went there itself |
 | Settings → Reach relays through Tor | Showed "Tor is connected." |
 | "Stop using it" | Back on Veilid; the account was gone from the relay |
 
@@ -299,8 +299,8 @@ is fixed, with a test, and the rows above are from after.
 
 Not tested: "Reach relays through Tor" with a relay that is not a hidden
 service, which goes through a Tor exit and HTTPS (tried only against a
-stand-in for Tor); a call through Tor, by phone or relay to relay; a
-physical phone; Tor in the background, overnight, across a change of
+stand-in for Tor); a call through Tor; a file sent from the app to a
+contact's hidden-service relay (only fetched from one); a physical phone; Tor in the background, overnight, across a change of
 network, or on a metered network; how much data Tor's first start uses; a
 contact's Android app accepting a hidden-service relay; an older app offered
 one; the 32-bit ARM build.

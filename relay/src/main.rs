@@ -95,11 +95,6 @@ struct Args {
     /// How many accounts may exist. An account is one person's phone.
     #[arg(long, default_value_t = 4)]
     max_accounts: usize,
-    /// The SOCKS port of a Tor client on this machine, such as
-    /// 127.0.0.1:9050. With it, account holders can use the relays of
-    /// contacts that are Tor hidden services (addresses ending in .onion).
-    #[arg(long, env = "KAST_RELAY_TOR")]
-    tor: Option<std::net::SocketAddr>,
     /// Let account holders reach relays inside this machine's own network.
     /// Only for testing: it opens that network to them.
     #[arg(long)]
@@ -120,8 +115,6 @@ struct Relay {
     max_accounts: usize,
     node: Arc<node::Node>,
     private_relays: bool,
-    /// Where Tor takes connections, for relays that are hidden services
-    tor: Option<std::net::SocketAddr>,
     /// Connections being passed on to other relays
     passing: Arc<AtomicU64>,
 }
@@ -611,11 +604,12 @@ fn pass_on(relay: &Relay, mut req: Request, method: Method, origin: via::Origin,
         let _ = req.respond(text(reply));
     };
     let authorization = header_value(&req, "X-Kast-Auth").unwrap_or_default();
-    let (private, tor) = (relay.private_relays, relay.tor);
-    if origin.is_onion() && tor.is_none() {
+    let private = relay.private_relays;
+    if origin.is_onion() {
+        // The app goes there itself, through its own Tor
         return refuse(
             req,
-            (502, "that relay is a Tor hidden service, and this relay has no Tor".into()),
+            (502, "that relay is a Tor hidden service: the app reaches it itself".into()),
         );
     }
     if let Some(Target::Call(_, _, _, up)) = target(there) {
@@ -628,7 +622,7 @@ fn pass_on(relay: &Relay, mut req: Request, method: Method, origin: via::Origin,
         let (there, passing) = (there.to_owned(), relay.passing.clone());
         passing.fetch_add(1, Ordering::Relaxed);
         let serve = move || {
-            match via::websocket(&origin, &there, &authorization, private, tor) {
+            match via::websocket(&origin, &there, &authorization, private) {
                 Ok(mut far) => {
                     let mut near = req.upgrade("websocket", upgrade(&key));
                     // A call's connection carries frames one way only
@@ -645,30 +639,20 @@ fn pass_on(relay: &Relay, mut req: Request, method: Method, origin: via::Origin,
         let _ = std::thread::Builder::new().stack_size(256 * 1024).spawn(serve);
         return;
     }
-    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(300)).redirects(0);
-    let agent = if let (true, Some(tor)) = (origin.is_onion(), tor) {
-        // Tor is given the name and finds the service, which takes a while
-        let Ok(proxy) = ureq::Proxy::new(format!("socks5://{tor}")) else {
-            return refuse(req, (502, "the other relay was not found".into()));
-        };
-        agent.timeout_connect(Duration::from_secs(90)).proxy(proxy)
-    } else {
-        let addresses = match origin.addresses(private) {
-            Ok(addresses) => addresses,
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                return refuse(
-                    req,
-                    (403, "that address is not reachable through this relay".into()),
-                );
-            }
-            Err(_) => return refuse(req, (502, "the other relay was not found".into())),
-        };
-        // The addresses that were checked are the ones connected to
-        agent
-            .timeout_connect(Duration::from_secs(10))
-            .resolver(move |_: &str| Ok(addresses.clone()))
-    }
-    .build();
+    let addresses = match origin.addresses(private) {
+        Ok(addresses) => addresses,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            return refuse(req, (403, "that address is not reachable through this relay".into()));
+        }
+        Err(_) => return refuse(req, (502, "the other relay was not found".into())),
+    };
+    // The addresses that were checked are the ones connected to
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(10))
+        .timeout(Duration::from_secs(300))
+        .redirects(0)
+        .resolver(move |_: &str| Ok(addresses.clone()))
+        .build();
     let out =
         agent.request(method.as_str(), &origin.url(there)).set("Authorization", &authorization);
     let result = match (method, req.body_length()) {
@@ -806,7 +790,6 @@ fn run(args: Args) -> Result<(), String> {
         max_accounts: args.max_accounts,
         node,
         private_relays: args.allow_private_relays,
-        tor: args.tor,
         passing: Arc::default(),
     });
     relay.sweep();

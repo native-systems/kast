@@ -77,3 +77,87 @@ class _LogoPainter extends CustomPainter {
   @override
   bool shouldRepaint(_LogoPainter old) => old.color != color;
 }
+
+/// An onion, for what goes through Tor: drawn here, in the line style of
+/// the outlined icons it stands among. Takes the colour and size of the
+/// icons around it.
+class OnionIcon extends StatelessWidget {
+  const OnionIcon({this.color, this.size, super.key});
+
+  final Color? color;
+  final double? size;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = IconTheme.of(context);
+    return CustomPaint(
+      size: Size.square(size ?? theme.size ?? 24),
+      painter: _OnionPainter(color ?? theme.color ?? const Color(0xFF000000)),
+    );
+  }
+}
+
+class _OnionPainter extends CustomPainter {
+  _OnionPainter(this.color);
+
+  final Color color;
+
+  /// One layer of the onion in a square of 24: a pointed top at [top], the
+  /// widest part [half] to each side, a round bottom at [bottom]
+  static Path _layer(double top, double bottom, double half) {
+    final wide = top + (bottom - top) * 0.6;
+    return Path()
+      ..moveTo(12, top)
+      ..cubicTo(
+        12,
+        top + (wide - top) * 0.45,
+        12 - half,
+        wide - half * 0.75,
+        12 - half,
+        wide,
+      )
+      ..cubicTo(
+        12 - half,
+        bottom - (bottom - wide) * 0.4,
+        12 - half * 0.5,
+        bottom,
+        12,
+        bottom,
+      )
+      ..cubicTo(
+        12 + half * 0.5,
+        bottom,
+        12 + half,
+        bottom - (bottom - wide) * 0.4,
+        12 + half,
+        wide,
+      )
+      ..cubicTo(
+        12 + half,
+        wide - half * 0.75,
+        12,
+        top + (wide - top) * 0.45,
+        12,
+        top,
+      )
+      ..close();
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.scale(size.width / 24);
+    final line = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.7
+      ..strokeJoin = StrokeJoin.round
+      ..strokeCap = StrokeCap.round;
+    canvas
+      ..drawPath(_layer(2.6, 21.6, 9.2), line)
+      ..drawPath(_layer(8.6, 21.6, 5.2), line)
+      ..drawLine(const Offset(12, 14.6), const Offset(12, 21.6), line);
+  }
+
+  @override
+  bool shouldRepaint(_OnionPainter old) => old.color != color;
+}

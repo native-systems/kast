@@ -349,9 +349,11 @@ class _RelayPageState extends State<RelayPage> {
       final text = Theme.of(context).textTheme;
       final faint = text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant);
       final mine = engine.hasHomeRelay && conv.relayUrl == engine.homeRelayUrl;
-      // Whether this phone talks to the relay itself, and so shows it its
-      // network address
-      final direct = !engine.hasHomeRelay || mine;
+      // Whether this phone talks to the relay itself: always to its own,
+      // and to a contact's when it has none of its own to go through or
+      // when Tor hides it anyway
+      final direct =
+          !engine.hasHomeRelay || mine || engine.overTor(conv.relayUrl);
       return Scaffold(
         appBar: AppBar(title: const Text('Relay')),
         body: ListView(

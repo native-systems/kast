@@ -375,7 +375,10 @@ whether your phone is connected to it right now: that is how the app shows
 publishes no route and so prevents both.
 
 **Reaching other relays.** A phone with a personal relay never connects to a
-contact's relay. Its own relay does, when asked for a channel there, so the
+contact's relay from its own address. Through Tor it does, since the
+contact's relay then learns no address at all: when that relay is a hidden
+service, or when "Reach relays through Tor" is on. Otherwise its own relay
+does, when asked for a channel there, so the
 contact's relay sees a server's address and not the phone's. The relay
 passes on only requests for a Kast relay's channels, with the secret of
 that channel, and refuses addresses inside its own network, so that an

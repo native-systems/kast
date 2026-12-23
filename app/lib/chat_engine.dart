@@ -4400,7 +4400,12 @@ class ChatEngine extends ChangeNotifier {
   /// Whether a contact's relay is reached through ours, so that it never
   /// sees this phone's address. Also while ours is paused: going direct
   /// would give the address away, which is for the user to decide.
-  bool _viaHome(Conversation c) => hasHomeRelay && c.relayUrl != homeRelayUrl;
+  ///
+  /// Not when the contact's relay is reached through Tor: Tor hides the
+  /// phone's address just as well, and our relay need not be able to
+  /// reach a hidden service.
+  bool _viaHome(Conversation c) =>
+      hasHomeRelay && c.relayUrl != homeRelayUrl && !overTor(c.relayUrl);
 
   Uri _relayUri(Conversation c, [String rest = '']) {
     final direct = Uri.parse(
@@ -4768,16 +4773,21 @@ class ChatEngine extends ChangeNotifier {
           ..relaySecret = secret
           ..relayHome = home;
         if (hasHomeRelay) {
-          // Reached through our own relay, theirs never sees this phone:
-          // nothing to ask
+          // Reached through our own relay, or through Tor, theirs never
+          // sees this phone: nothing to ask
           c
             ..relayState = 'on'
             ..relayRefused = false;
           _event(
             c,
-            'Pictures, files and calls with ${c.name} now go from your '
-            'relay to theirs at ${c.relayHost}',
+            overTor(url)
+                ? 'Pictures, files and calls with ${c.name} now go '
+                      'through their relay at ${c.relayHost}, which this '
+                      'phone reaches over Tor'
+                : 'Pictures, files and calls with ${c.name} now go from '
+                      'your relay to theirs at ${c.relayHost}',
           );
+          if (_torWanted) _warmTor();
           unawaited(_post(c, '', relay: {'t': 'accept'}));
           c.messages.toList().forEach(_autoFetch);
         } else {

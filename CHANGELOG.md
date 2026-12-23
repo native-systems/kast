@@ -8,8 +8,8 @@
   lag.
 - A relay can be a Tor hidden service: give the app its `.onion` address.
   It needs no domain name or certificate and never learns who connects. A
-  contact's Android app reaches it with its own Tor; a contact's relay
-  needs the new option `--tor`, and the Linux client `KAST_TOR`. See
+  contact's Android app reaches it with its own Tor, also when that contact
+  has a relay of their own; the Linux client needs `KAST_TOR`. See
   docs/RELAY.md.
 - The app is now compiled against Android platform 37.2, which the Tor
   library needs; install it with the SDK manager before building. The

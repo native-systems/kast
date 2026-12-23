@@ -14,6 +14,7 @@ import 'backup_page.dart';
 import 'call.dart';
 import 'chat_engine.dart';
 import 'extra_pages.dart';
+import 'logo.dart';
 import 'relay_page.dart';
 import 'search.dart';
 import 'tor.dart';
@@ -2519,18 +2520,6 @@ class SettingsPage extends StatelessWidget {
                   onTap: () => _chooseMetered(context),
                 ),
               ],
-              SwitchListTile(
-                contentPadding: pad,
-                secondary: const Icon(Icons.visibility_off_outlined),
-                title: const Text('Hide when I’m online'),
-                subtitle: const Text(
-                  'Contacts always see you as away. Messages then do not '
-                  'arrive instantly: they reach you a few seconds later, and '
-                  'the sender sees one tick, not two.',
-                ),
-                value: engine.hidePresence,
-                onChanged: engine.setHidePresence,
-              ),
               ListTile(
                 contentPadding: pad,
                 leading: const Icon(Icons.dns_outlined),
@@ -2555,7 +2544,7 @@ class SettingsPage extends StatelessWidget {
               ),
               SwitchListTile(
                 contentPadding: pad,
-                secondary: const Icon(Icons.vpn_lock_outlined),
+                secondary: const OnionIcon(),
                 title: const Text('Reach relays through Tor'),
                 subtitle: ValueListenableBuilder(
                   valueListenable: Tor.progress,
@@ -2574,6 +2563,18 @@ class SettingsPage extends StatelessWidget {
                 ),
                 value: engine.relaysOverTor,
                 onChanged: engine.setRelaysOverTor,
+              ),
+              SwitchListTile(
+                contentPadding: pad,
+                secondary: const Icon(Icons.visibility_off_outlined),
+                title: const Text('Hide when I’m online'),
+                subtitle: const Text(
+                  'Contacts always see you as away. Messages then do not '
+                  'arrive instantly: they reach you a few seconds later, and '
+                  'the sender sees one tick, not two.',
+                ),
+                value: engine.hidePresence,
+                onChanged: engine.setHidePresence,
               ),
               ListTile(
                 contentPadding: pad,

@@ -231,6 +231,9 @@ account's operations and its listening WebSocket, a channel's blobs, and a
 call's two WebSockets. An `.onion` address typed without a scheme is taken
 as `http://`.
 
-A relay reaches another relay that is a hidden service through the SOCKS
-port named with `--tor` (`via.rs`); without it, it answers 502. The Linux
-client does the same with the port named in `KAST_TOR`.
+What goes through Tor goes straight from the phone, also for someone with
+a personal relay: a contact's relay reached through Tor is not reached
+`via` their own, since Tor already hides the phone. A relay therefore never
+needs Tor, and answers 502 when asked to pass something on to an `.onion`
+address. The Linux client reaches a hidden service through the SOCKS port
+named in `KAST_TOR`.

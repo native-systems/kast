@@ -1701,7 +1701,6 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2 0.10.9",
- "socks",
  "tiny_http",
  "tokio",
  "ureq",

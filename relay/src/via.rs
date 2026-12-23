@@ -7,11 +7,11 @@
 //! goes through is as encrypted as when the phone sends it directly.
 //!
 //! A relay that is a Tor hidden service (an address ending in `.onion`) is
-//! reached through a Tor client on this machine, if the relay was told of
-//! one with `--tor`.
+//! not reached from here: the app has Tor of its own and goes there itself,
+//! which hides the phone as well as this relay would.
 
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -73,17 +73,10 @@ impl Origin {
         Ok(found)
     }
 
-    /// A connection to the origin, with TLS if it asks for it. A hidden
-    /// service is reached through `tor`, the SOCKS port of a Tor client,
-    /// which is given the name: it is never looked up here.
-    pub fn connect(&self, private: bool, tor: Option<SocketAddr>) -> io::Result<Box<dyn Stream>> {
-        let tcp = if self.is_onion() {
-            let tor = tor.ok_or_else(no_tor)?;
-            socks::Socks5Stream::connect(tor, (self.host.as_str(), self.port))?.into_inner()
-        } else {
-            let addresses = self.addresses(private)?;
-            TcpStream::connect_timeout(&addresses[0], Duration::from_secs(10))?
-        };
+    /// A connection to the origin, with TLS if it asks for it
+    pub fn connect(&self, private: bool) -> io::Result<Box<dyn Stream>> {
+        let addresses = self.addresses(private)?;
+        let tcp = TcpStream::connect_timeout(&addresses[0], Duration::from_secs(10))?;
         tcp.set_nodelay(true)?;
         if !self.tls {
             return Ok(Box::new(tcp));
@@ -105,11 +98,6 @@ impl Origin {
             rustls::ClientConnection::new(Arc::new(config), name).map_err(io::Error::other)?;
         Ok(Box::new(rustls::StreamOwned::new(session, tcp)))
     }
-}
-
-/// What is answered for a hidden service when the relay has no Tor
-pub fn no_tor() -> io::Error {
-    io::Error::new(io::ErrorKind::Unsupported, "this relay was not started with --tor")
 }
 
 pub trait Stream: Read + Write + Send {}
@@ -144,9 +132,8 @@ pub fn websocket(
     path: &str,
     authorization: &str,
     private: bool,
-    tor: Option<SocketAddr>,
 ) -> io::Result<Box<dyn Stream>> {
-    let mut stream = origin.connect(private, tor)?;
+    let mut stream = origin.connect(private)?;
     let mut key = [0u8; 16];
     getrandom::getrandom(&mut key).map_err(|e| io::Error::other(e.to_string()))?;
     let request = format!(
@@ -222,48 +209,10 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_service_is_reached_through_tor_or_not_at_all() {
-        let onion = origin("http://kastrelayabcdefgh.onion").unwrap();
-        assert!(onion.is_onion());
-        assert_eq!(onion.port, 80);
+    fn a_hidden_service_is_known_by_its_name() {
+        assert!(origin("http://kastrelayabcdefgh.onion").unwrap().is_onion());
+        assert!(origin("https://KASTRELAY.ONION:8787").unwrap().is_onion());
         assert!(!origin("https://onion.example.org").unwrap().is_onion());
-        // Never looked up here, and refused without Tor
-        let refused = onion.connect(true, None).err().unwrap();
-        assert_eq!(refused.kind(), io::ErrorKind::Unsupported);
-    }
-
-    #[test]
-    fn tor_is_given_the_name_of_a_hidden_service() {
-        // Stands in for Tor: answers the greeting, notes what is asked
-        // for, and then is the service itself
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let tor = listener.local_addr().unwrap();
-        let served = std::thread::spawn(move || {
-            let (mut s, _) = listener.accept().unwrap();
-            let mut hello = [0u8; 3];
-            s.read_exact(&mut hello).unwrap();
-            s.write_all(&[5, 0]).unwrap();
-            let mut head = [0u8; 5];
-            s.read_exact(&mut head).unwrap();
-            let mut name = vec![0u8; head[4] as usize + 2];
-            s.read_exact(&mut name).unwrap();
-            s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
-            let mut request = [0u8; 4];
-            s.read_exact(&mut request).unwrap();
-            s.write_all(b"pong").unwrap();
-            (head[3], String::from_utf8_lossy(&name[..name.len() - 2]).into_owned(), request)
-        });
-        let onion = origin("http://kastrelayabcdefgh.onion:8787").unwrap();
-        let mut stream = onion.connect(false, Some(tor)).unwrap();
-        stream.write_all(b"ping").unwrap();
-        let mut answer = [0u8; 4];
-        stream.read_exact(&mut answer).unwrap();
-        assert_eq!(&answer, b"pong");
-        let (kind, name, request) = served.join().unwrap();
-        // 3: a name, not an address
-        assert_eq!(kind, 3);
-        assert_eq!(name, "kastrelayabcdefgh.onion");
-        assert_eq!(&request, b"ping");
     }
 
     #[test]

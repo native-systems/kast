@@ -196,10 +196,12 @@ and what the contact needs depends on what they use:
   The contact is asked whether they accept, and told that their address
   stays hidden. Older versions of the app cannot reach it: pictures and
   files with them keep going over Veilid, and calls fail.
-- A contact with a **personal relay of their own** is reached relay to
-  relay, so their relay needs Tor. Whoever runs it installs Tor on that
-  machine and starts the relay with `--tor 127.0.0.1:9050`, the port Tor
-  listens on. Without it their relay answers that it has no Tor.
+- A contact with a **personal relay of their own** is not asked, as with
+  any other relay. Their phone does not go through their relay for this,
+  as it otherwise would: it connects to your hidden service itself, through
+  its own Tor, which hides it just as well. Their relay needs nothing. The
+  same holds for any relay of a contact once "Reach relays through Tor" is
+  on: what goes through Tor goes straight from the phone.
 - The **Linux client** needs a Tor on its machine, named in the environment:
   `KAST_TOR=127.0.0.1:9050 kast ...`.
 
@@ -216,7 +218,6 @@ and what the contact needs depends on what they use:
 | `--max-calls` | 16 | Voice calls at once; 0 turns calls off |
 | `--node-dir` | `<dir>/node` | Where the node keeps its data |
 | `--max-accounts` | 4 | People who can use this as their personal relay |
-| `--tor` | none | Tor's SOCKS port on this machine, such as `127.0.0.1:9050`, to reach relays that are [hidden services](#tor) |
 
 When a limit is reached the relay answers `507` and the app sends that
 picture over Veilid instead.
@@ -269,7 +270,8 @@ same way a channel is.
   has fetched for each record a phone watches, because Veilid's own change
   notices are best-effort.
 - **Requests for another relay** are passed on only if they name a channel
-  on a Kast relay, never an address inside the relay's own network. The
+  on a Kast relay, never an address inside the relay's own network, and
+  never a Tor hidden service, which the app reaches itself. The
   channel's secret travels in `X-Kast-Auth`.
 
 If the relay restarts, the node starts empty and each phone opens its
