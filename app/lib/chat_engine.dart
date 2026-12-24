@@ -5417,6 +5417,8 @@ class ChatEngine extends ChangeNotifier {
   /// of each file and its platform
   static const relayPrograms = {
     'kast-relay-windows-x86_64.zip': 'Windows (x86-64)',
+    'kast-relay-linux-x86_64.tar.gz': 'Linux (x86-64)',
+    'kast-relay-linux-aarch64.tar.gz': 'Linux (ARM64)',
   };
 
   /// Which of [relayPrograms] are in this build

@@ -4,3 +4,4 @@
 
 # Relay programs bundled into the app are built, not committed
 /app/assets/relay/*.zip
+/app/assets/relay/*.tar.gz

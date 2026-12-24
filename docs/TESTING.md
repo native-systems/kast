@@ -343,6 +343,24 @@ That was the program before it carried Tor. The one with `--onion` has been
 built (the zip grew from 15.8 MB to 22.8 MB) but never run on Windows, with
 or without that option.
 
+### The relay programs for Linux
+
+Built on Linux x86-64 with `cargo-zigbuild` against glibc 2.31, for x86-64
+and for 64-bit ARM; both ask for glibc 2.30 at most, where a plain build on
+Debian 13 asked for 2.38.
+
+The x86-64 package was unpacked on the build machine (Debian 13) and the
+program started from it: its node joined the Veilid network and it answered
+on its port. Not tested: a phone using it as its relay; `--onion`; the
+systemd unit that is in the package; a system as old as glibc 2.31.
+
+The ARM64 program has never been run, on anything.
+
+An app built with the three packages (its APK for x86-64 grew to 127 MB)
+listed Windows (x86-64), Linux (x86-64) and Linux (ARM64) under Settings →
+Personal relay on the emulator, and saved each to Downloads/Kast byte for
+byte as built.
+
 ### Share Kast
 
 On the Pixel, with a release build for 64-bit ARM: Settings → Share Kast

@@ -319,6 +319,12 @@ and stop using a relay with them. An offer tells the contact your relay's
 address, so it is not made for you; **Offer it to every contact** on the
 Personal relay page does it for all present and future contacts at once.
 
+Some builds of the app carry the relay program itself, for Windows or Linux.
+The Personal relay page then ends with **Get the relay program**: each one
+listed is saved to Downloads, in the folder Kast, to copy to the computer
+that will run it; its instructions are inside. A build that carries none
+does not show this.
+
 ## Voice calls
 
 With a contact who shares a relay with you, a phone button appears at

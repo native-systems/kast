@@ -68,8 +68,10 @@ A debug-signed build shows `CN=Android Debug`.
    content (see CONTRIBUTING.md). For a store listing, copy
    `docs/screenshots/` to
    `fastlane/metadata/android/en-US/images/phoneScreenshots/`.
-6. **Build.**
+6. **Build.** First settle which relay programs the app carries, if any
+   (see [below](#the-relay-program-inside-the-app)).
    ```
+   relay/deploy/package.sh none      # or: windows linux linux-arm64
    cd app
    STAMP="--dart-define=KAST_COMMIT=$(git describe --always --dirty) --dart-define=KAST_BUILD_TIME=$(date -u +%Y-%m-%dT%H:%MZ)"
    flutter build apk --release --target-platform android-arm64 $STAMP   # direct download
@@ -84,17 +86,45 @@ A debug-signed build shows `CN=Android Debug`.
 
 The app can carry the relay for other systems and hand it to its user
 (Settings → Personal relay → Get the relay program), for people who cannot
-download it. The programs are built, not committed. Before building the app:
+download it. Which ones it carries is decided before the app is built, by
+what is in `app/assets/relay/`. The programs are built, not committed, and
+one script puts them there:
 
 ```
-relay/deploy/package-windows.sh    # → app/assets/relay/kast-relay-windows-x86_64.zip
+relay/deploy/package.sh windows linux linux-arm64   # all three
+relay/deploy/package.sh linux                       # one
+relay/deploy/package.sh none                        # none
+relay/deploy/package.sh                             # say what is there now
 ```
 
-It needs the Rust target `x86_64-pc-windows-gnu`, the MinGW-w64 compiler
-with POSIX threads (Debian: `gcc-mingw-w64-x86-64-posix`,
-`g++-mingw-w64-x86-64-posix`) and `nasm`. An app built without the zip has
-no such section. The zip adds about 23 MB to the APK (16 MB before the relay carried Tor). The Windows program
-has never been run: see [TESTING.md](TESTING.md).
+The app carries the ones named and no others: the script first removes what
+an earlier run left. An app built with none has no such section and is no
+larger. **Run it before every release build**, with the systems that build is
+to carry or with `none`, so that a package left from an earlier build does
+not go out unnoticed; it ends by listing what the next build will carry,
+with sizes and SHA-256 sums.
+
+| Named | Package | For | Adds to the APK |
+|---|---|---|---|
+| `windows` | `kast-relay-windows-x86_64.zip` | Windows, x86-64 | 23 MB |
+| `linux` | `kast-relay-linux-x86_64.tar.gz` | Linux, x86-64, glibc 2.31 or newer | 19 MB |
+| `linux-arm64` | `kast-relay-linux-aarch64.tar.gz` | Linux, 64-bit ARM, glibc 2.31 or newer | 18 MB |
+
+What the script needs on the PATH:
+
+- `windows`: the Rust target `x86_64-pc-windows-gnu`, the MinGW-w64 compiler
+  with POSIX threads (Debian: `gcc-mingw-w64-x86-64-posix`,
+  `g++-mingw-w64-x86-64-posix`) and `nasm`.
+- `linux` and `linux-arm64`: [`cargo-zigbuild`](https://github.com/rust-cross/cargo-zigbuild)
+  and `zig` (0.13 was used), which link against an old glibc whatever the
+  build machine has: built plainly on Debian 13, the program asked for glibc
+  2.38. `KAST_GLIBC=2.28` and the like choose another version. `linux-arm64`
+  also needs the Rust target `aarch64-unknown-linux-gnu`.
+
+A first build of each takes half an hour or so. To add a system: a package in
+the script, and its file name in `relayPrograms` in
+`app/lib/chat_engine.dart`. What has and has not been run is in
+[TESTING.md](TESTING.md).
 
 ## Compatibility
 
