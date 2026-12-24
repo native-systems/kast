@@ -7,7 +7,8 @@
 
 # Kast
 
-**A private messenger with no accounts and no servers.**
+**A private messenger that works like the one you already use, with no
+accounts and no servers.**
 
 Kast sends messages directly between the people talking, over the
 [Veilid](https://veilid.com) peer-to-peer network. Nobody runs a Kast service:
@@ -16,48 +17,84 @@ your phone number, because Kast never asks for one.
 
 <p>
   <img src="docs/screenshots/01-conversations.png" width="24%" alt="The list of conversations">
-  <img src="docs/screenshots/02-chat.png" width="24%" alt="A conversation with pictures">
-  <img src="docs/screenshots/03-group.png" width="24%" alt="A group conversation">
-  <img src="docs/screenshots/10-chat-dark.png" width="24%" alt="A conversation in dark mode">
+  <img src="docs/screenshots/02-chat.png" width="24%" alt="A conversation with a voice message, an answer and reactions">
+  <img src="docs/screenshots/03-group.png" width="24%" alt="A group conversation with pictures and reactions">
+  <img src="docs/screenshots/12-chat-dark.png" width="24%" alt="A conversation in dark mode">
 </p>
 
 The people and messages in these pictures are made up; the photographs are
 credited in [docs/screenshots/CREDITS.md](docs/screenshots/CREDITS.md).
 
-## What it does
+> **Beta.** Version 1.0.0-beta.1 is the first build handed to testers. If
+> someone gave you the app, start with [docs/BETA.md](docs/BETA.md).
 
-- **Conversations and groups.** Text, pictures, voice messages and files up
-  to 8 MB. Messages wait in the network for someone who is offline and
-  arrive when they return.
+## A messenger for everyone
+
+Nothing to learn: Kast does what people expect of a messenger.
+
+- **Conversations and groups**, with names and pictures that only your
+  contacts see.
+- **Pictures, photos from the camera, voice messages and files** up to 8 MB.
+- **Replies.** Drag a message to the right to answer it; tap the quote to
+  go back to what was answered.
+- **Reactions.** Press a message long and pick an emoji.
+- **Forward, copy, save and share.** Send a message on to another
+  conversation, or hand it to another app. Kast is in other apps' share
+  sheet too, with your recent contacts offered directly.
+- **Links** open in the browser, after showing where they lead.
+- **Messages for someone who is offline** wait in the network and arrive
+  when they return.
+- **Delete for everyone**, drafts, search across every conversation, an
+  archive, and a light and a dark theme.
+- **Voice calls** between two contacts who share a relay.
 - **No sign-up.** You add someone by letting them scan a code, or by sending
   them the code as text. That is the whole of it.
-- **End-to-end encrypted.** Every message is encrypted and signed on your
-  device. A safety code lets two people check that nobody sits between them.
+
+<p>
+  <img src="docs/screenshots/04-message-menu.png" width="24%" alt="The menu of a message: reactions, reply, copy, forward, share, delete">
+  <img src="docs/screenshots/05-reply.png" width="24%" alt="Answering one message in particular">
+  <img src="docs/screenshots/11-settings.png" width="24%" alt="Settings">
+  <img src="docs/screenshots/13-conversations-dark.png" width="24%" alt="The list of conversations in dark mode">
+</p>
+
+## Private by construction
+
+The privacy does not rest on a promise, because there is nobody to make one:
+no server ever holds your messages.
+
+- **No account, no phone number, no contact upload.** Kast knows the people
+  you added and nothing else. Nobody can look you up.
+- **End-to-end encrypted** on your device: every message, picture, file and
+  call, one to one and in groups. One-to-one messages are signed as well.
+- **A safety code** per contact lets two people check that nobody sits
+  between them.
+- **Peer to peer.** Messages travel through the Veilid network, from node
+  to node, and never rest on a server of ours: there is none.
 - **Your own extra layer, if you want one.** Per contact, add a shared
-  passphrase, post-quantum keys (ML-KEM-768) or your OpenPGP keys on top.
+  passphrase, post-quantum keys (ML-KEM-768) or your OpenPGP keys on top of
+  the standard encryption.
+- **Private on the device.** Conversations are encrypted at rest and left
+  out of the phone's backups. Options hide notification text, block
+  screenshots and hide whether you are online.
 - **You decide when it is connected.** Only while open, at intervals, or all
   the time; with a separate choice for mobile data and metered Wi-Fi.
-- **Private by default on the device.** Conversations are encrypted at rest
-  and left out of backups. Options hide notification text, block screenshots
-  and hide whether you are online.
 - **A relay of your own, if you want one.** A small server you run can stay
   on the network in your phone's place: far less data and battery, and
-  messages arrive at once. It cannot read your one-to-one messages. It also
-  carries pictures and files much faster than the network does.
+  messages arrive at once. It cannot read your messages, pictures, files or
+  calls.
 - **Tor built in, for relays.** The app can reach relays through Tor, so
   that they do not see the phone's address, and a relay can be a Tor hidden
   service. Nothing else needs installing.
-- **Voice calls** between two contacts who share a relay, encrypted end
-  to end with a key made for each call.
-- **Search** across every conversation, on the device.
 - **Encrypted backups** of conversations, contacts, keys and settings, under
-  a passphrase of yours, and a summary of the **data** the app has used.
+  a passphrase of yours.
+- **Everything is written down.** What is protected, what is not, and what
+  leaves your device: [SECURITY.md](SECURITY.md) and [PRIVACY.md](PRIVACY.md).
 
 <p>
-  <img src="docs/screenshots/04-contact-details.png" width="24%" alt="Contact details with the safety code">
-  <img src="docs/screenshots/08-private-relay.png" width="24%" alt="A contact offers a relay">
-  <img src="docs/screenshots/09-settings.png" width="24%" alt="Settings">
-  <img src="docs/screenshots/11-conversations-dark.png" width="24%" alt="The list of conversations in dark mode">
+  <img src="docs/screenshots/06-contact-details.png" width="24%" alt="Contact details with the safety code">
+  <img src="docs/screenshots/09-message-details.png" width="24%" alt="Message details naming the standard and the extra encryption">
+  <img src="docs/screenshots/10-private-relay.png" width="24%" alt="A contact's details: how the conversation is encrypted, and a relay the contact offers">
+  <img src="docs/screenshots/14-privacy-settings.png" width="24%" alt="The privacy and security settings">
 </p>
 
 ### The extra layer
@@ -68,15 +105,14 @@ keys: from then on each message carries a small lock, the keys' fingerprints
 can be compared, and a message's details say which encryption protected it.
 
 <p>
-  <img src="docs/screenshots/05-extra-encryption-chat.png" width="24%" alt="A conversation where both sides exchanged post-quantum keys; later messages carry a lock">
-  <img src="docs/screenshots/06-extra-encryption.png" width="24%" alt="The extra encryption page: off, shared secret, post-quantum keys or OpenPGP keys, with both fingerprints">
-  <img src="docs/screenshots/07-message-details.png" width="24%" alt="Message details naming the standard and the extra encryption">
+  <img src="docs/screenshots/07-extra-encryption-chat.png" width="24%" alt="A conversation where both sides exchanged post-quantum keys; later messages carry a lock">
+  <img src="docs/screenshots/08-extra-encryption.png" width="24%" alt="The extra encryption page: off, shared secret, post-quantum keys or OpenPGP keys, with both fingerprints">
 </p>
 
 ## Where it stands
 
 Kast works today on Android and on Linux, and its two clients talk to each
-other. It is new, and you should know three things before you rely on it:
+other. It is a beta, and you should know three things before you rely on it:
 
 1. **Nobody outside the project has reviewed its security.** The design and
    its limits are written down in full in [SECURITY.md](SECURITY.md). Until
@@ -85,7 +121,8 @@ other. It is new, and you should know three things before you rely on it:
    Veilid node is always talking to its neighbours. That is why Kast connects
    only while it is open unless you choose otherwise, and why it treats
    metered networks separately. In that default mode, messages arrive when
-   you open the app, not before.
+   you open the app, not before. A relay of your own removes most of this
+   cost.
 3. **There is one device per person.** An encrypted backup moves everything
    to a new phone, but two phones cannot share a profile, and there is no iOS
    version.
@@ -94,7 +131,11 @@ The full list is under [Limits](#limits).
 
 ## Get it
 
-There is no store listing yet. Build the app from this repository:
+There is no store listing yet. The beta is handed out as a file,
+`kast-1.0.0-beta.1.apk`; [docs/BETA.md](docs/BETA.md) says how to install it
+and what to try.
+
+To build the app from this repository:
 
 ```
 cd app
@@ -125,6 +166,7 @@ cargo build --release --workspace
 
 | If you want to | Read |
 | --- | --- |
+| Try the beta you were given | [docs/BETA.md](docs/BETA.md) |
 | Use the app | [docs/APP.md](docs/APP.md) |
 | Use Kast from a terminal | [docs/LINUX.md](docs/LINUX.md) |
 | Run a relay for you and your contacts | [docs/RELAY.md](docs/RELAY.md) |

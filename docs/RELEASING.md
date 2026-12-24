@@ -25,7 +25,9 @@ keyPassword=…
 
 With that file present, `flutter build apk --release` signs with your key.
 Without it, the build is signed with the debug key and must not be
-distributed. Check which one a build carries:
+distributed. A phone that has a debug-signed build cannot take the signed one
+over it: `KAST_DEBUG_SIGNED=1` in the environment keeps the debug key for a
+build that goes on such a test phone. Check which one a build carries:
 
 ```
 $ANDROID_HOME/build-tools/<version>/apksigner verify --print-certs \
