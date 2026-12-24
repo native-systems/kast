@@ -1,4 +1,4 @@
-package dev.kast.kast_app
+package io.nativesystems.kast
 
 import android.Manifest
 import android.app.NotificationChannel
@@ -51,13 +51,13 @@ class MainActivity : FlutterActivity() {
 
         // A contact's shortcut: opens the conversation, and is how the
         // system's share sheet offers the contact directly
-        private const val OPEN_CONVERSATION = "dev.kast.kast_app.OPEN_CONVERSATION"
+        private const val OPEN_CONVERSATION = "io.nativesystems.kast.OPEN_CONVERSATION"
         private const val EXTRA_CONVERSATION = "conversation"
-        private const val SHARE_CATEGORY = "dev.kast.kast_app.category.SHARE"
+        private const val SHARE_CATEGORY = "io.nativesystems.kast.category.SHARE"
 
         // Marks a share that was already handed to the Dart side: Android
         // gives the same intent again when the screen is created again
-        private const val EXTRA_TAKEN = "dev.kast.kast_app.taken"
+        private const val EXTRA_TAKEN = "io.nativesystems.kast.taken"
 
         // What another app may hand over in one go
         private const val SHARE_FILES = 10

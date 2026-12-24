@@ -1,4 +1,4 @@
-package dev.kast.kast_app
+package io.nativesystems.kast
 
 import android.content.Context
 import androidx.work.CoroutineWorker

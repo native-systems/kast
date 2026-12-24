@@ -1,4 +1,4 @@
-package dev.kast.kast_app
+package io.nativesystems.kast
 
 import android.app.NotificationManager
 import android.content.BroadcastReceiver
@@ -11,8 +11,8 @@ import androidx.work.WorkManager
 /** Handles the buttons of the "use this metered network?" notification. */
 class MeteredReceiver : BroadcastReceiver() {
     companion object {
-        const val ALLOW = "dev.kast.kast_app.METERED_ALLOW"
-        const val DENY = "dev.kast.kast_app.METERED_DENY"
+        const val ALLOW = "io.nativesystems.kast.METERED_ALLOW"
+        const val DENY = "io.nativesystems.kast.METERED_DENY"
     }
 
     override fun onReceive(context: Context, intent: Intent) {

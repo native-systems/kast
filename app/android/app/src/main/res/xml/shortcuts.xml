@@ -2,8 +2,8 @@
 <!-- A contact's shortcut can take anything shared: the share sheet then
      offers recent contacts beside the apps -->
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
-    <share-target android:targetClass="dev.kast.kast_app.MainActivity">
+    <share-target android:targetClass="io.nativesystems.kast.MainActivity">
         <data android:mimeType="*/*" />
-        <category android:name="dev.kast.kast_app.category.SHARE" />
+        <category android:name="io.nativesystems.kast.category.SHARE" />
     </share-target>
 </shortcuts>

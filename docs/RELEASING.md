@@ -40,7 +40,7 @@ A debug-signed build shows `CN=Android Debug`.
 
 - **A license.** The repository has none yet; nobody else may legally
   redistribute the code until it does.
-- **The application id.** It is `dev.kast.kast_app`. It cannot change after
+- **The application id.** It is `io.nativesystems.kast`. It cannot change after
   the first public release without becoming a different app.
 - **A security contact**, to name in [SECURITY.md](../SECURITY.md).
 - **Where it is published**: a store account, F-Droid, or downloads from the

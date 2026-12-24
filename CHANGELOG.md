@@ -2,7 +2,13 @@
 
 ## 1.0.0-beta.1
 
-The first build given to testers. See docs/BETA.md.
+The first build given to testers, distributed by Native Systems. See
+docs/BETA.md.
+
+- The app's name for Android is now `io.nativesystems.kast`. A build under
+  the earlier name, `dev.kast.kast_app`, is a different app to the phone:
+  it is not updated by this one. To move, make a backup there (Settings →
+  Backup) and restore it here.
 
 - Drag a message to the right to answer it.
 - A tap on the quote in an answer leads to the message it answers, and

@@ -18,7 +18,7 @@ if (hasReleaseKey) {
 }
 
 android {
-    namespace = "dev.kast.kast_app"
+    namespace = "io.nativesystems.kast"
     // Newer than Flutter's own: the Tor library is built against it. This
     // is what the app is compiled with, not what it needs on the phone.
     compileSdk {
@@ -33,7 +33,7 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "dev.kast.kast_app"
+        applicationId = "io.nativesystems.kast"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
