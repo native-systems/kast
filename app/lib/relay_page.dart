@@ -491,7 +491,8 @@ class _RelayPrograms extends StatefulWidget {
 }
 
 class _RelayProgramsState extends State<_RelayPrograms> {
-  late final Future<List<String>> _here = widget.engine.relayProgramsHere();
+  late final Future<Map<String, int?>> _here = widget.engine
+      .relayProgramsHere();
   String? _saving;
 
   Future<void> _save(String name) async {
@@ -514,10 +515,11 @@ class _RelayProgramsState extends State<_RelayPrograms> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
-    return FutureBuilder<List<String>>(
+    return FutureBuilder<Map<String, int?>>(
       future: _here,
       builder: (context, found) {
-        final names = found.data ?? const <String>[];
+        final sizes = found.data ?? const <String, int?>{};
+        final names = sizes.keys;
         if (names.isEmpty) return const SizedBox.shrink();
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -537,7 +539,13 @@ class _RelayProgramsState extends State<_RelayPrograms> {
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.dns_outlined),
                 title: Text(ChatEngine.relayPrograms[name] ?? name),
-                subtitle: Text(name),
+                subtitle: Text(
+                  sizes[name] == null
+                      ? name
+                      : '$name\n'
+                            '${(sizes[name]! / 1000000).toStringAsFixed(1)} MB',
+                ),
+                isThreeLine: sizes[name] != null,
                 trailing: _saving == name
                     ? const SizedBox(
                         width: 24,

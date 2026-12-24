@@ -5421,17 +5421,32 @@ class ChatEngine extends ChangeNotifier {
     'kast-relay-linux-aarch64.tar.gz': 'Linux (ARM64)',
   };
 
-  /// Which of [relayPrograms] are in this build
-  Future<List<String>> relayProgramsHere() async {
+  static Map<String, int?>? _relaySizes;
+
+  /// Which of [relayPrograms] are in this build, each with its size in
+  /// bytes, or null where the size could not be read
+  Future<Map<String, int?>> relayProgramsHere() async {
+    final known = _relaySizes;
+    if (known != null) return known;
     try {
       final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
       final have = manifest.listAssets().toSet();
-      return [
-        for (final name in relayPrograms.keys)
-          if (have.contains('assets/relay/$name')) name,
-      ];
+      final sizes = <String, int?>{};
+      for (final name in relayPrograms.keys) {
+        if (!have.contains('assets/relay/$name')) continue;
+        // The bundle gives no size without the content: read one at a time
+        // and let go of it at once
+        try {
+          sizes[name] = (await rootBundle.load('assets/relay/$name'))
+              .lengthInBytes;
+          rootBundle.evict('assets/relay/$name');
+        } on Object {
+          sizes[name] = null;
+        }
+      }
+      return _relaySizes = sizes;
     } on Object {
-      return [];
+      return {};
     }
   }
 
