@@ -54,4 +54,22 @@ void main() {
     expect(isBlobId('../../etc/passwd'), isFalse);
     expect(isBlobId('0123456789ABCDEF0123456789abcdef'), isFalse);
   });
+
+  test('a hidden service is shown by the two ends of its name', () {
+    const name = '7aodabco5dbe2vytibaw7uv6xyg3vihpjbeq7lyd5cuxzcdxj6dfdvid';
+    expect(name.length, 56);
+    expect(shortOnion('$name.onion'), '7aodab…dfdvid.onion');
+    expect(
+      shortOnion('You offered Emu your relay at $name.onion · 22:25'),
+      'You offered Emu your relay at 7aodab…dfdvid.onion · 22:25',
+    );
+    expect(
+      shortOnion('http://$name.onion:8787'),
+      'http://7aodab…dfdvid.onion:8787',
+    );
+    // Anything else is left as it is, an older or shorter name included
+    expect(shortOnion('relay.example.org'), 'relay.example.org');
+    expect(shortOnion('expyuzz4wqqyqhjn.onion'), 'expyuzz4wqqyqhjn.onion');
+    expect(shortOnion(shortOnion('$name.onion')), '7aodab…dfdvid.onion');
+  });
 }

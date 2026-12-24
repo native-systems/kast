@@ -193,6 +193,224 @@ void main() {
     await _close(tester);
   });
 
+  testWidgets('a picture can be saved and shared from its menu', (
+    tester,
+  ) async {
+    final engine = _engine();
+    final maya = engine.conversations.first
+      ..messages.add(
+        ChatMessage(
+          mine: false,
+          seq: 2,
+          ts: 1750000060000,
+          text: 'Look at this',
+          media: {'t': 'img', 'u': 'veilid:x', 's': 10, 'w': 4, 'h': 3},
+          file: '/nowhere/picture',
+        ),
+      );
+    await _show(tester, engine, ChatPage(engine: engine, conversation: maya));
+    final calls = <MethodCall>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('kast/native'),
+      (call) async {
+        if (call.method == 'trafficBytes') return 0;
+        if (call.method != 'share' && call.method != 'saveImage') return null;
+        calls.add(call);
+        return true;
+      },
+    );
+    Future<void> choose(String on, String action) async {
+      await tester.longPress(find.text(on));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text(action));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    await choose('Look at this', 'Save to gallery');
+    expect(calls.last.method, 'saveImage');
+    expect(find.text('Saved to Pictures/Kast'), findsOneWidget);
+    // The picture goes with its words; nothing says it is a file
+    await choose('Look at this', 'Share');
+    expect(calls.last.method, 'share');
+    expect(calls.last.arguments, {
+      'text': 'Look at this',
+      'path': '/nowhere/picture',
+    });
+    // Words alone are shared as text, and there is nothing to save
+    await tester.longPress(find.text('Hello there'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Save to gallery'), findsNothing);
+    await tester.tap(find.text('Share'));
+    await tester.pump();
+    expect(calls.last.arguments, {'text': 'Hello there'});
+    await _close(tester);
+  });
+
+  testWidgets('text shared from another app asks for whom, then waits in '
+      'the field', (tester) async {
+    final engine = _engine()
+      ..profileLoaded = true
+      ..welcomed = true;
+    await _show(tester, engine);
+    engine
+      ..shared = SharedIn.fromNative({
+        'text': ' https://example.org/a ',
+        'files': [],
+      })
+      // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+      ..notifyListeners();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Send to…'), findsOneWidget);
+    expect(find.text('“https://example.org/a”'), findsOneWidget);
+    await tester.tap(find.text('Maya'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    // In the conversation, not sent: the text is there to be read first
+    expect(find.text('Send to…'), findsNothing);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      'https://example.org/a',
+    );
+    expect(engine.conversations.first.messages, hasLength(1));
+    expect(engine.shared, isNull);
+    await _close(tester);
+  });
+
+  testWidgets('a contact chosen in the share sheet is not asked for again', (
+    tester,
+  ) async {
+    final engine = _engine()
+      ..profileLoaded = true
+      ..welcomed = true;
+    await _show(tester, engine);
+    engine
+      ..shared = SharedIn.fromNative({
+        'conv': shortcutKey('conv-jonas'),
+        'text': 'for Jonas',
+      })
+      // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+      ..notifyListeners();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Send to…'), findsNothing);
+    expect(find.byTooltip('Contact details'), findsOneWidget);
+    expect(find.text('Jonas'), findsOneWidget);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      'for Jonas',
+    );
+    await _close(tester);
+  });
+
+  test('what Android hands over for a share is read with care', () {
+    final s = SharedIn.fromNative({
+      'conv': null,
+      'text': '   ',
+      'files': [
+        {'path': '/c/0/picture.jpg', 'name': 'a.heic', 'picture': true},
+        {'name': 'big.zip', 'error': 'too large: 8 MB at most'},
+        'nonsense',
+      ],
+      'more': 2,
+    });
+    expect(s.text, isNull);
+    expect(s.isEmpty, isFalse);
+    expect(s.files, hasLength(2));
+    expect(s.files[0].picture, isTrue);
+    expect(s.files[1].path, isNull);
+    expect(s.more, 2);
+    expect(SharedIn.fromNative({'conv': 'k'}).isEmpty, isTrue);
+    // The shortcut's name is not the conversation's id, and is stable
+    expect(shortcutKey('conv-maya'), isNot(contains('maya')));
+    expect(shortcutKey('conv-maya'), shortcutKey('conv-maya'));
+  });
+
+  testWidgets('a link opens with a tap, after a question; or from the menu', (
+    tester,
+  ) async {
+    final engine = _engine();
+    final maya = engine.conversations.first
+      ..messages.add(
+        ChatMessage(
+          mine: false,
+          seq: 2,
+          ts: 1750000060000,
+          text: 'Read https://example.org/a and www.kast.example today',
+        ),
+      );
+    await _show(tester, engine, ChatPage(engine: engine, conversation: maya));
+    final opened = <Object?>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('kast/native'),
+      (call) async {
+        if (call.method == 'trafficBytes') return 0;
+        if (call.method != 'openUrl') return null;
+        opened.add((call.arguments as Map)['url']);
+        return true;
+      },
+    );
+    final words = find.textContaining(
+      'Read https://example.org/a',
+      findRichText: true,
+    );
+    // On the address itself: near the start of the first line
+    await tester.tapAt(tester.getTopLeft(words) + const Offset(90, 10));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Open this link?'), findsOneWidget);
+    expect(find.text('https://example.org/a'), findsOneWidget);
+    expect(opened, isEmpty);
+    await tester.tap(find.widgetWithText(FilledButton, 'Open'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(opened, ['https://example.org/a']);
+
+    // With the setting off, the words are plain and the menu has the links
+    engine.tapLinks = false;
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    engine.notifyListeners();
+    await tester.pump();
+    await tester.longPress(words);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Open this link?'), findsNothing);
+    expect(find.text('Open link example.org/a'), findsOneWidget);
+    await tester.tap(find.text('Open link www.kast.example'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('https://www.kast.example'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pump();
+    expect(opened, hasLength(1));
+    // A message with one link says only "Open link"; one without has none
+    maya.messages.last = ChatMessage(
+      mine: false,
+      seq: 3,
+      ts: 1750000120000,
+      text: 'Just https://example.org',
+    );
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    engine.notifyListeners();
+    await tester.pump();
+    await tester.longPress(find.text('Just https://example.org'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Open link'), findsOneWidget);
+    await tester.tapAt(const Offset(400, 100));
+    await tester.pump();
+    await tester.longPress(find.text('Hello there'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('Open link'), findsNothing);
+    await _close(tester);
+  });
+
   testWidgets('the theme follows the phone unless one is chosen', (
     tester,
   ) async {

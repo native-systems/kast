@@ -49,6 +49,55 @@ class MainActivity : FlutterActivity() {
 
         private const val PICK_FILE = 4711
 
+        // A contact's shortcut: opens the conversation, and is how the
+        // system's share sheet offers the contact directly
+        private const val OPEN_CONVERSATION = "dev.kast.kast_app.OPEN_CONVERSATION"
+        private const val EXTRA_CONVERSATION = "conversation"
+        private const val SHARE_CATEGORY = "dev.kast.kast_app.category.SHARE"
+
+        // Marks a share that was already handed to the Dart side: Android
+        // gives the same intent again when the screen is created again
+        private const val EXTRA_TAKEN = "dev.kast.kast_app.taken"
+
+        // What another app may hand over in one go
+        private const val SHARE_FILES = 10
+        private const val SHARE_BYTES = 8L * 1024 * 1024
+        private const val PICTURE_SIDE = 1600
+
+        /** A round picture for a contact's shortcut: theirs, or their initial. */
+        private fun shortcutIcon(path: String?, name: String): androidx.core.graphics.drawable.IconCompat {
+            val side = 192
+            val out = android.graphics.Bitmap.createBitmap(side, side, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(out)
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            val photo = try {
+                path?.let { android.graphics.BitmapFactory.decodeFile(it) }
+            } catch (e: Exception) {
+                null
+            }
+            if (photo != null) {
+                val crop = minOf(photo.width, photo.height)
+                val from = android.graphics.Rect(
+                    (photo.width - crop) / 2, (photo.height - crop) / 2,
+                    (photo.width + crop) / 2, (photo.height + crop) / 2,
+                )
+                val clip = android.graphics.Path()
+                clip.addCircle(side / 2f, side / 2f, side / 2f, android.graphics.Path.Direction.CW)
+                canvas.clipPath(clip)
+                paint.isFilterBitmap = true
+                canvas.drawBitmap(photo, from, android.graphics.Rect(0, 0, side, side), paint)
+            } else {
+                paint.color = 0xFF1976D2.toInt()
+                canvas.drawCircle(side / 2f, side / 2f, side / 2f, paint)
+                paint.color = 0xFFFFFFFF.toInt()
+                paint.textSize = side * 0.46f
+                paint.textAlign = android.graphics.Paint.Align.CENTER
+                val letter = name.trim().take(1).uppercase()
+                canvas.drawText(letter, side / 2f, side / 2f - (paint.ascent() + paint.descent()) / 2, paint)
+            }
+            return androidx.core.graphics.drawable.IconCompat.createWithBitmap(out)
+        }
+
         // The Dart call waiting for the user to choose a file
         private var pendingPick: MethodChannel.Result? = null
 
@@ -222,6 +271,120 @@ class MainActivity : FlutterActivity() {
                                     Handler(Looper.getMainLooper()).post { result.success(ok) }
                                 }.start()
                             }
+                        }
+                        // Hand a message's text, picture or file to the
+                        // system's share sheet. A file is copied under a
+                        // name other apps can use, and only that copy is
+                        // lent to the app the user picks.
+                        "share" -> {
+                            val activity = current.get()
+                            val text = call.argument<String>("text")
+                            val path = call.argument<String>("path")
+                            val given = call.argument<String>("name")
+                            if (activity == null || (text == null && path == null)) {
+                                result.success(false)
+                            } else {
+                                val dir = java.io.File(app.cacheDir, "shared")
+                                Thread {
+                                    val send: Intent? = try {
+                                        val intent = Intent(Intent.ACTION_SEND)
+                                        // What was shared before is no longer needed
+                                        dir.deleteRecursively()
+                                        if (path == null) {
+                                            intent.setType("text/plain")
+                                        } else {
+                                            val types = android.webkit.MimeTypeMap.getSingleton()
+                                            val mime: String
+                                            val name: String
+                                            if (given != null) {
+                                                name = given.replace(Regex("[/\\\\\\x00-\\x1f]"), "_").ifBlank { "file" }
+                                                mime = types.getMimeTypeFromExtension(
+                                                    name.substringAfterLast('.', "").lowercase()
+                                                ) ?: "application/octet-stream"
+                                            } else {
+                                                val bounds = android.graphics.BitmapFactory.Options()
+                                                bounds.inJustDecodeBounds = true
+                                                android.graphics.BitmapFactory.decodeFile(path, bounds)
+                                                mime = bounds.outMimeType ?: "image/jpeg"
+                                                name = "kast-${System.currentTimeMillis()}." +
+                                                    (types.getExtensionFromMimeType(mime) ?: "jpg")
+                                            }
+                                            dir.mkdirs()
+                                            val copy = java.io.File(dir, name)
+                                            java.io.File(path).copyTo(copy, overwrite = true)
+                                            val uri = androidx.core.content.FileProvider.getUriForFile(
+                                                app, app.packageName + ".shared", copy
+                                            )
+                                            intent.setType(mime)
+                                            intent.putExtra(Intent.EXTRA_STREAM, uri)
+                                            intent.clipData = android.content.ClipData.newRawUri(name, uri)
+                                            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        if (text != null) intent.putExtra(Intent.EXTRA_TEXT, text)
+                                        intent
+                                    } catch (e: Exception) {
+                                        null
+                                    }
+                                    Handler(Looper.getMainLooper()).post {
+                                        val ok = send != null && try {
+                                            activity.startActivity(Intent.createChooser(send, null))
+                                            true
+                                        } catch (e: Exception) {
+                                            false
+                                        }
+                                        result.success(ok)
+                                    }
+                                }.start()
+                            }
+                        }
+                        // Open a web address from a message in the browser
+                        "openUrl" -> {
+                            val activity = current.get()
+                            val uri = call.argument<String>("url")?.let { android.net.Uri.parse(it) }
+                            val web = uri?.scheme?.lowercase().let { it == "http" || it == "https" }
+                            result.success(
+                                activity != null && uri != null && web && try {
+                                    activity.startActivity(
+                                        Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
+                                    )
+                                    true
+                                } catch (e: Exception) {
+                                    false
+                                }
+                            )
+                        }
+                        // The contacts to offer in the system's share sheet,
+                        // most recent first; an empty list offers none
+                        "shareTargets" -> {
+                            val targets = call.arguments as? List<*> ?: emptyList<Any>()
+                            Thread {
+                                try {
+                                    val shortcuts = targets.filterIsInstance<Map<*, *>>().take(5).mapIndexedNotNull { rank, t ->
+                                        val id = t["id"] as? String ?: return@mapIndexedNotNull null
+                                        val name = (t["name"] as? String)?.ifBlank { null } ?: return@mapIndexedNotNull null
+                                        androidx.core.content.pm.ShortcutInfoCompat.Builder(app, id)
+                                            .setShortLabel(name)
+                                            .setLongLived(true)
+                                            .setRank(rank)
+                                            .setCategories(setOf(SHARE_CATEGORY))
+                                            .setPerson(androidx.core.app.Person.Builder().setName(name).build())
+                                            .setIcon(shortcutIcon(t["avatar"] as? String, name))
+                                            .setIntent(
+                                                Intent(app, MainActivity::class.java)
+                                                    .setAction(OPEN_CONVERSATION)
+                                                    .putExtra(EXTRA_CONVERSATION, id)
+                                            )
+                                            .build()
+                                    }
+                                    androidx.core.content.pm.ShortcutManagerCompat.removeAllDynamicShortcuts(app)
+                                    if (shortcuts.isNotEmpty()) {
+                                        androidx.core.content.pm.ShortcutManagerCompat.addDynamicShortcuts(app, shortcuts)
+                                    }
+                                } catch (e: Exception) {
+                                    android.util.Log.w("kast", "shortcuts not set: $e")
+                                }
+                            }.start()
+                            result.success(null)
                         }
                         "saveImage" -> {
                             val path = call.argument<String>("path")
@@ -528,6 +691,132 @@ class MainActivity : FlutterActivity() {
         current = WeakReference(this)
         applySecure()
         super.onCreate(savedInstanceState)
+        takeShared(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        takeShared(intent)
+    }
+
+    /**
+     * Something shared to Kast from another app, or a contact's shortcut:
+     * tell the Dart side which conversation, what text and which files.
+     * Files are copied first, since the other app only lends them for a
+     * moment; a picture is scaled down as one picked in the app would be.
+     */
+    private fun takeShared(intent: Intent?) {
+        val action = intent?.action ?: return
+        val sharing = action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE
+        if (!sharing && action != OPEN_CONVERSATION) return
+        if (intent.getBooleanExtra(EXTRA_TAKEN, false) ||
+            intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        ) return
+        intent.putExtra(EXTRA_TAKEN, true)
+        val conversation = intent.getStringExtra(EXTRA_CONVERSATION)
+            ?: intent.getStringExtra("android.intent.extra.shortcut.ID")
+        if (!sharing) {
+            whenReady { it.invokeMethod("shared", mapOf("conv" to conversation)) }
+            return
+        }
+        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+        @Suppress("DEPRECATION")
+        val given: List<android.net.Uri> = if (action == Intent.ACTION_SEND) {
+            listOfNotNull(intent.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM))
+        } else {
+            intent.getParcelableArrayListExtra<android.net.Uri>(Intent.EXTRA_STREAM) ?: emptyList()
+        }
+        // Only what a provider lends: a file:// address could name one of
+        // Kast's own files, and would send it to a contact
+        val uris = given.filter { it.scheme == "content" }
+        val declared = intent.type
+        val resolver = applicationContext.contentResolver
+        val dir = java.io.File(cacheDir, "incoming/${System.currentTimeMillis()}")
+        Thread {
+            val files = uris.take(SHARE_FILES).mapIndexed { i, uri -> copyShared(resolver, uri, declared, java.io.File(dir, "$i")) }
+            val more = uris.size - files.size
+            Handler(Looper.getMainLooper()).post {
+                whenReady {
+                    it.invokeMethod(
+                        "shared",
+                        mapOf("conv" to conversation, "text" to text, "files" to files, "more" to more),
+                    )
+                }
+            }
+        }.start()
+    }
+
+    /** One shared file, copied into [dir]: where it is, or why it is not. */
+    private fun copyShared(
+        resolver: android.content.ContentResolver,
+        uri: android.net.Uri,
+        declared: String?,
+        dir: java.io.File,
+    ): Map<String, Any> {
+        var name = "file"
+        try {
+            resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { c -> if (c.moveToFirst()) c.getString(0)?.let { name = it } }
+        } catch (e: Exception) {
+            // A name is not owed
+        }
+        name = name.substringAfterLast('/').replace(Regex("[\\\\\\x00-\\x1f]"), "_").ifBlank { "file" }
+        return try {
+            dir.mkdirs()
+            val mime = resolver.getType(uri) ?: declared ?: ""
+            val still = mime.startsWith("image/") && mime != "image/gif" && mime != "image/svg+xml"
+            if (still && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                try {
+                    val bitmap = android.graphics.ImageDecoder.decodeBitmap(
+                        android.graphics.ImageDecoder.createSource(resolver, uri)
+                    ) { decoder, info, _ ->
+                        decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                        val longest = maxOf(info.size.width, info.size.height)
+                        if (longest > PICTURE_SIDE) {
+                            decoder.setTargetSize(
+                                maxOf(1, info.size.width * PICTURE_SIDE / longest),
+                                maxOf(1, info.size.height * PICTURE_SIDE / longest),
+                            )
+                        }
+                    }
+                    val picture = java.io.File(dir, "picture.jpg")
+                    picture.outputStream().use {
+                        bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it)
+                    }
+                    return mapOf("path" to picture.path, "name" to name, "picture" to true)
+                } catch (e: Exception) {
+                    // Not a picture after all: sent as the file it is
+                }
+            }
+            val copy = java.io.File(dir, "file")
+            var total = 0L
+            var tooLarge = false
+            resolver.openInputStream(uri)!!.use { input ->
+                copy.outputStream().use { out ->
+                    val buffer = ByteArray(65536)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        total += n
+                        if (total > SHARE_BYTES) {
+                            tooLarge = true
+                            break
+                        }
+                        out.write(buffer, 0, n)
+                    }
+                }
+            }
+            if (tooLarge) {
+                copy.delete()
+                mapOf("name" to name, "error" to "too large: 8 MB at most")
+            } else {
+                mapOf("path" to copy.path, "name" to name, "picture" to false)
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("kast", "shared file not read: ${e.javaClass.simpleName}")
+            mapOf("name" to name, "error" to "could not be read")
+        }
     }
 
     // A recording does not go on once the app has left the screen

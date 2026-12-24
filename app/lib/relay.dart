@@ -44,6 +44,22 @@ bool isLocalHost(String host) {
       (a == 169 && b == 254);
 }
 
+/// How many characters of a Tor hidden service's name are shown at each end
+const onionShown = 6;
+
+/// [text] with every Tor hidden service address in it cut down to the start
+/// and the end of its name, which is 56 characters long and says nothing:
+/// enough to tell one's own relay from another, in a line that stays short.
+/// Not for where an address is to be checked or copied.
+String shortOnion(String text) => text.replaceAllMapped(
+  RegExp(r'([a-z2-7]{56})\.onion', caseSensitive: false),
+  (m) {
+    final name = m[1]!;
+    return '${name.substring(0, onionShown)}…'
+        '${name.substring(name.length - onionShown)}.onion';
+  },
+);
+
 /// A relay's address as typed, made whole, or null if it cannot be one.
 /// Without http:// or https:// in front it is taken as HTTPS, unless it is
 /// a numeric address on the local network or a Tor hidden service, where

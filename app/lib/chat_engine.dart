@@ -90,6 +90,81 @@ class VoiceNow {
 /// Start of the address of a picture kept in a DHT record, not on a server
 const inDht = 'veilid:';
 
+/// A file another app shared to Kast, copied to this app's cache
+class SharedFile {
+  const SharedFile({
+    required this.name,
+    this.path,
+    this.picture = false,
+    this.error,
+  });
+
+  final String name;
+
+  /// Where the copy is; null if it could not be taken
+  final String? path;
+
+  /// Whether it is sent as a picture, shown in the conversation
+  final bool picture;
+
+  /// Why it could not be taken
+  final String? error;
+}
+
+/// What another app shared to Kast, or a contact's shortcut that was
+/// tapped: then there is a conversation and nothing to send.
+class SharedIn {
+  const SharedIn({this.key, this.text, this.files = const [], this.more = 0});
+
+  factory SharedIn.fromNative(Map<Object?, Object?> j) => SharedIn(
+    key: j['conv'] as String?,
+    text: switch (j['text']) {
+      final String t when t.trim().isNotEmpty => t.trim(),
+      _ => null,
+    },
+    files: [
+      for (final f in (j['files'] as List?) ?? const [])
+        if (f is Map)
+          SharedFile(
+            name: (f['name'] as String?) ?? 'file',
+            path: f['path'] as String?,
+            picture: (f['picture'] as bool?) ?? false,
+            error: f['error'] as String?,
+          ),
+    ],
+    more: (j['more'] as int?) ?? 0,
+  );
+
+  /// The shortcut of the conversation it is for, if one was chosen in the
+  /// system's share sheet: see [shortcutKey]
+  final String? key;
+  final String? text;
+  final List<SharedFile> files;
+
+  /// How many files were left out because there were too many
+  final int more;
+
+  bool get isEmpty => text == null && files.isEmpty;
+
+  /// The same, for another conversation or none
+  SharedIn only() => SharedIn(text: text, files: files, more: more);
+
+  /// Remove the copies, once sent or given up
+  void discard() {
+    for (final f in files) {
+      final p = f.path;
+      if (p != null) {
+        unawaited(File(p).delete().then((_) {}, onError: (Object _) {}));
+      }
+    }
+  }
+}
+
+/// The name Android knows a conversation's shortcut by. Not the
+/// conversation's own id, which stays inside the app.
+String shortcutKey(String conversationId) =>
+    headTag('kast-shortcut|$conversationId');
+
 /// One message as another names it, to answer it or to react to it: whose
 /// it is and its number among that person's messages
 class MessageRef {
@@ -693,8 +768,8 @@ class Conversation {
 
   bool get relayOn => relayState == 'on';
 
-  /// The relay's host, for showing
-  String get relayHost => Uri.tryParse(relayUrl ?? '')?.host ?? '';
+  /// The relay's host, for showing: a hidden service's name is shortened
+  String get relayHost => shortOnion(Uri.tryParse(relayUrl ?? '')?.host ?? '');
 
   /// Which version of our own profile the contact was last sent
   int profileSent = 0;
@@ -1047,6 +1122,68 @@ class ChatEngine extends ChangeNotifier {
   /// Whether chat bubbles show how each message travelled
   bool showDetails = false;
 
+  /// The setting: whether a web address in a message opens with a tap on
+  /// it. When off, addresses are plain text and the message's menu offers
+  /// to open each.
+  bool tapLinks = true;
+
+  Future<void> setTapLinks(bool value) async {
+    tapLinks = value;
+    await _saveProfile();
+    notifyListeners();
+  }
+
+  /// The setting: whether Android's share sheet offers recent contacts
+  /// directly. Their names and pictures are then given to the phone's
+  /// system, which also lists them under the app's icon.
+  bool shareContacts = true;
+
+  /// What another app shared to Kast, until a screen takes it
+  SharedIn? shared;
+
+  SharedIn? takeShared() {
+    final s = shared;
+    shared = null;
+    return s;
+  }
+
+  /// Whether something can be sent in a conversation at all. Not whether
+  /// it is connected right now: a share often starts the app.
+  bool canReceiveShare(Conversation c) =>
+      c.peerJoined && !(c.group?.closed ?? false) && extraReady(c);
+
+  /// The conversations to offer for something shared, most recent first
+  List<Conversation> get shareChoices =>
+      conversations.where(canReceiveShare).toList()
+        ..sort((a, b) => b.lastActivity.compareTo(a.lastActivity));
+
+  Future<void> setShareContacts(bool value) async {
+    shareContacts = value;
+    await _saveProfile();
+    notifyListeners();
+  }
+
+  String? _shortcutsPushed;
+
+  /// Tell Android which contacts to offer when something is shared: the
+  /// few written to or heard from last, and not the archived ones.
+  void _pushShortcuts() {
+    final targets = !shareContacts
+        ? const <Map<String, String>>[]
+        : [
+            for (final c in shareChoices.where((c) => !c.archived).take(4))
+              {'id': shortcutKey(c.id), 'name': c.name, 'avatar': ?c.picture},
+          ];
+    final now = jsonEncode(targets);
+    if (now == _shortcutsPushed) return;
+    _shortcutsPushed = now;
+    unawaited(
+      _native
+          .invokeMethod<void>('shareTargets', targets)
+          .catchError((Object _) {}),
+    );
+  }
+
   /// The setting: 'light', 'dark', or 'system' to follow the phone. On its
   /// own so that changing it redraws the app, and nothing else does.
   final theme = ValueNotifier<String>('system');
@@ -1164,7 +1301,10 @@ class ChatEngine extends ChangeNotifier {
 
   /// Whether a personal relay is set, in use or paused
   bool get hasHomeRelay => homeRelayUrl != null && homeRelaySecret != null;
-  String get homeRelayHost => Uri.tryParse(homeRelayUrl ?? '')?.host ?? '';
+
+  /// Our relay's host, for showing: a hidden service's name is shortened
+  String get homeRelayHost =>
+      shortOnion(Uri.tryParse(homeRelayUrl ?? '')?.host ?? '');
 
   /// Whether our relay's address is one inside a home or office network:
   /// a contact elsewhere cannot reach it, and learns an address of ours
@@ -1322,6 +1462,8 @@ class ChatEngine extends ChangeNotifier {
         ((j['metered_allowed'] as bool?) ?? false);
     _askedMetered = (j['metered_asked'] as bool?) ?? false;
     showDetails = (j['show_details'] as bool?) ?? false;
+    shareContacts = (j['share_contacts'] as bool?) ?? true;
+    tapLinks = (j['tap_links'] as bool?) ?? true;
     theme.value = switch (j['theme']) {
       'light' => 'light',
       'dark' => 'dark',
@@ -1366,6 +1508,7 @@ class ChatEngine extends ChangeNotifier {
     if (_profileLocked) {
       return;
     }
+    _pushShortcuts();
     final bytes = utf8.encode(jsonEncode(_profileJson()));
     Uint8List? sealed;
     try {
@@ -1397,6 +1540,8 @@ class ChatEngine extends ChangeNotifier {
     'metered_allowed': allowMetered,
     'metered_asked': _askedMetered,
     'show_details': showDetails,
+    'share_contacts': shareContacts,
+    'tap_links': tapLinks,
     'theme': theme.value,
     'hide_presence': hidePresence,
     'unarchive_on_message': unarchiveOnMessage,
@@ -1460,11 +1605,17 @@ class ChatEngine extends ChangeNotifier {
             await setAllowMetered(true);
           case 'callAudio':
             _callOut(call.arguments as Uint8List);
+          case 'shared':
+            // The latest wins: an earlier one nobody took is dropped
+            shared?.discard();
+            shared = SharedIn.fromNative(call.arguments as Map);
+            notifyListeners();
         }
         return null;
       });
       await _loadProfile();
       profileLoaded = true;
+      _pushShortcuts();
       if (blockScreenshots) {
         try {
           await _native.invokeMethod<void>('setSecure', {'on': true});
@@ -5113,6 +5264,46 @@ class ChatEngine extends ChangeNotifier {
           false;
     } on Object catch (e) {
       _log('file not saved: $e');
+      return false;
+    }
+  }
+
+  /// Whether a message's picture or file is on this phone, to save or share
+  bool hasAttachment(ChatMessage m) =>
+      m.media != null && m.file != null && !m.broken;
+
+  /// Copy a message's picture to the gallery, or its file to Downloads.
+  /// Returns where it went, or null if it could not be saved.
+  Future<String?> saveAttachment(ChatMessage m) async {
+    if (!hasAttachment(m)) return null;
+    if (m.isFile) return await saveFile(m) ? 'Downloads/Kast' : null;
+    return await savePicture(m.file!) ? 'Pictures/Kast' : null;
+  }
+
+  /// Open a web address in the phone's browser. False if nothing took it.
+  Future<bool> openLink(String url) async {
+    try {
+      return (await _native.invokeMethod<bool>('openUrl', {'url': url})) ??
+          false;
+    } on Object catch (e) {
+      _log('link not opened: $e');
+      return false;
+    }
+  }
+
+  /// Hand a message to the phone's own share sheet: its picture or file,
+  /// with its text, or the text alone. What is shared leaves Kast as it is
+  /// here, readable by the app that is chosen. False if it could not be.
+  Future<bool> share(ChatMessage m) async {
+    try {
+      return (await _native.invokeMethod<bool>('share', {
+            if (m.text.isNotEmpty && !m.broken) 'text': m.text,
+            if (hasAttachment(m)) 'path': m.file,
+            if (hasAttachment(m) && m.isFile) 'name': m.fileName,
+          })) ??
+          false;
+    } on Object catch (e) {
+      _log('not shared: $e');
       return false;
     }
   }

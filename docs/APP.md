@@ -80,7 +80,8 @@ under the message, with a count when several people chose the same one; tap
 it there to add yours or take yours off. Each person has one reaction per
 message.
 
-On the other side: **Reply**, **Copy**, **Details** (exact time, number,
+On the other side: **Reply**, **Copy**, **Save** for a picture (to
+Pictures/Kast) or a file (to Downloads/Kast), **Share**, **Details** (exact time, number,
 status, how it travelled, which encryption protected it, and who reacted),
 **Delete for me**, and for your own messages **Delete for everyone**. The
 last one removes the message here and sends a signed request that the other
@@ -91,6 +92,28 @@ that does not know the request ignores it.
 picture, a file or a voice message) is sent as an answer to it, and the cross
 cancels. An answer shows the name and the first words of what it answers. If
 that message has been deleted from the phone, it says so.
+
+**Share** hands the message to Android's share sheet: its picture or file
+with its text, or the text alone. What is shared leaves Kast unencrypted, for
+the app you choose.
+
+Kast is also in the share sheet of other apps. Choose Kast and then a
+conversation, or choose one of the contacts the sheet offers directly: the
+four conversations you last wrote in. Text is put in the message field for
+you to send; pictures and files are shown first and sent when you confirm.
+A picture is scaled down as one chosen in the app would be, a file can be up
+to 8 MB, and ten can be shared at a time. Sharing from Kast to Kast forwards
+a message to someone else. Settings → **Suggest contacts when sharing** turns
+the direct offers off; while it is on, Android's system holds the names and
+pictures of those four contacts, and shows them too when the Kast icon is
+pressed long.
+
+A **web address** in a message (starting with `http://`, `https://` or
+`www.`) is underlined. A tap on it shows the whole address and asks before
+opening it in the browser, since the site then sees the phone's network
+address; the same question offers to copy it. With Settings → **Open links
+with a tap** off, addresses are plain text and the message's menu has an
+**Open link** entry for each, which asks the same question.
 
 Reactions and replies need the app to be connected, and an app from before
 they existed does not understand them: it shows an answer as an ordinary
@@ -144,7 +167,8 @@ field stays disabled until the layer is fully set up. Your OpenPGP key is
 created or imported under Settings → **OpenPGP key**.
 
 Settings → **Privacy and security** also offers **Hide message text in
-notifications** and **Block screenshots**. Conversations and keys are stored
+notifications**, **Suggest contacts when sharing** and **Block
+screenshots**. Conversations and keys are stored
 encrypted with a key held by the Android Keystore, and the app is left out of
 Android backups and device transfers. Settings → **Write a debug log** (off by
 default) copies the activity log to the system log.

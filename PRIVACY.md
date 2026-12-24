@@ -20,6 +20,7 @@ your device, who can see it, and what stays.
 | Conversations, contacts, keys | On your device only | Android: encrypted with a key held by the Android Keystore, excluded from backups. Linux: plain files readable only by your user. |
 | Pictures and files you sent or received | On your device, in Kast's private storage | Not encrypted separately on the device |
 | How much data the app used per day, for Settings → Data usage | On your device, in Kast's private storage | Byte counts only, kept 90 days, excluded from backups |
+| Names and pictures of the four contacts you last wrote with, so that Android's share sheet can offer them | On your device, with Android's system | Held by Android, outside Kast's encryption; off with Settings → Suggest contacts when sharing |
 | Messages waiting for an offline contact | In the Veilid network's distributed storage | Encrypted and signed; readable only with the conversation's keys |
 | Pictures and files in transit | In the Veilid network, or on a relay if you and a contact share one | Encrypted with a key that travels only inside the conversation |
 

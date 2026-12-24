@@ -14,6 +14,21 @@
   reactions on one side and Reply, Copy, Details and the delete actions on
   the other, in place of a sheet at the bottom of the screen.
 - Settings → Theme: light, dark, or the same as the phone.
+- A message's menu has Save, for a picture (to the gallery) or a file (to
+  Downloads), and Share, which hands the text, picture or file to Android's
+  share sheet.
+- Kast is in other apps' share sheet: text, pictures and files of up to
+  8 MB, ten at a time. The sheet also offers the contacts last written
+  with, directly; Settings → Suggest contacts when sharing turns that off.
+  Pressing the Kast icon long lists the same contacts.
+- Web addresses in messages are links: a tap asks, showing the whole
+  address, and then opens it in the browser. Settings → Open links with a
+  tap turns that off; a message's menu then has an "Open link" entry for
+  each address in it.
+- The address of a Tor hidden service is shown by the first and last six
+  characters of its name, except where it is to be checked or copied.
+- The buttons that end or decline a call are the same red in dark mode as
+  in light mode.
 - Tor is built into the Android app. Settings → Reach relays through Tor
   sends every connection to a relay, yours or a contact's, through Tor, so
   that no relay sees the phone's network address. It is slower, and calls

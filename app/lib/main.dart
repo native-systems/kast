@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' show PlatformDispatcher;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -14,7 +15,9 @@ import 'backup_page.dart';
 import 'call.dart';
 import 'chat_engine.dart';
 import 'extra_pages.dart';
+import 'links.dart';
 import 'logo.dart';
+import 'relay.dart' show shortOnion;
 import 'relay_page.dart';
 import 'search.dart';
 import 'tor.dart';
@@ -43,6 +46,10 @@ String _aboutVersionLine() {
 
 const _brand = Color(0xFF1976D2);
 const _green = Color(0xFF2E9E5B);
+
+/// Ending or refusing a call: the same red in light and in dark, where the
+/// theme's own colour for errors turns pale
+const _red = Color(0xFFBA1A1A);
 
 void main() {
   final engine = ChatEngine();
@@ -104,11 +111,67 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     engine.addListener(_showCall);
+    engine.addListener(_showShared);
+  }
+
+  /// Something was shared to Kast from another app, or a contact's
+  /// shortcut was tapped: go to the conversation it names, or ask which.
+  void _showShared() {
+    final navigator = _navigator.currentState;
+    if (engine.shared == null ||
+        navigator == null ||
+        !engine.profileLoaded ||
+        !engine.welcomed) {
+      return;
+    }
+    final shared = engine.takeShared()!;
+    final conv = shared.key == null
+        ? null
+        : engine.conversations
+              .where((c) => shortcutKey(c.id) == shared.key)
+              .firstOrNull;
+    void open(Conversation c) {
+      navigator
+        ..popUntil((route) => route.isFirst)
+        ..push(
+          MaterialPageRoute<void>(
+            builder: (_) => ChatPage(
+              engine: engine,
+              conversation: c,
+              shared: shared.isEmpty ? null : shared.only(),
+            ),
+          ),
+        );
+    }
+
+    // After this frame: the listener may run while the pages are built
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      if (conv != null && (shared.isEmpty || engine.canReceiveShare(conv))) {
+        open(conv);
+      } else if (shared.isEmpty) {
+        // A shortcut to a conversation that is gone: the list is the answer
+      } else {
+        final chosen = await navigator.push(
+          MaterialPageRoute<Conversation>(
+            fullscreenDialog: true,
+            builder: (_) => ShareToPage(engine: engine, shared: shared),
+          ),
+        );
+        if (chosen == null) {
+          shared.discard();
+        } else if (mounted) {
+          open(chosen);
+        }
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   @override
   void dispose() {
     engine.removeListener(_showCall);
+    engine.removeListener(_showShared);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -788,7 +851,7 @@ Widget _conversationTile(
             ? 'You: '
             : last.from != null
             ? '${last.from}: '
-            : ''}${last.summary}';
+            : ''}${shortOnion(last.summary)}';
   final unread = c.unread > 0;
   final row = ListTile(
     contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
@@ -1095,6 +1158,88 @@ class ArchivedPage extends StatelessWidget {
                       _conversationTile(context, engine, c),
                   ],
                 ),
+        ),
+      );
+    },
+  );
+}
+
+/// What a share holds, in a line or two
+String _sharedSummary(SharedIn shared) {
+  final ready = shared.files.where((f) => f.path != null).toList();
+  final pictures = ready.where((f) => f.picture).length;
+  final files = ready.length - pictures;
+  String count(int n, String one) => n == 1 ? '1 $one' : '$n ${one}s';
+  return [
+    if (pictures > 0) count(pictures, 'picture'),
+    if (files == 1) ready.firstWhere((f) => !f.picture).name,
+    if (files > 1) count(files, 'file'),
+    if (shared.text case final t?) '“$t”',
+  ].join(' · ');
+}
+
+/// Asks which conversation gets what another app shared to Kast. Pops with
+/// the conversation, or with nothing.
+class ShareToPage extends StatelessWidget {
+  const ShareToPage({required this.engine, required this.shared, super.key});
+
+  final ChatEngine engine;
+  final SharedIn shared;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: engine,
+    builder: (context, _) {
+      final scheme = Theme.of(context).colorScheme;
+      final choices = engine.shareChoices;
+      return Scaffold(
+        appBar: AppBar(title: const Text('Send to…')),
+        body: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+              child: Text(
+                _sharedSummary(shared),
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: scheme.onSurfaceVariant),
+              ),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: choices.isEmpty
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(40),
+                        child: Text(
+                          'There is nobody to send this to yet.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: scheme.onSurfaceVariant),
+                        ),
+                      ),
+                    )
+                  : ListView.builder(
+                      itemCount: choices.length,
+                      itemBuilder: (context, i) => ListTile(
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 2,
+                        ),
+                        leading: _Avatar(choices[i]),
+                        title: Text(
+                          choices[i].name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: choices[i].isGroup
+                            ? const Text('Group')
+                            : null,
+                        onTap: () => Navigator.of(context).pop(choices[i]),
+                      ),
+                    ),
+            ),
+          ],
         ),
       );
     },
@@ -2712,6 +2857,19 @@ class SettingsPage extends StatelessWidget {
               ),
               SwitchListTile(
                 contentPadding: pad,
+                secondary: const Icon(Icons.share_outlined),
+                title: const Text('Suggest contacts when sharing'),
+                subtitle: const Text(
+                  'When you share something from another app, Android '
+                  'offers the contacts you wrote with last. Their names and '
+                  'pictures are given to the phone’s system for that, and '
+                  'also appear when the Kast icon is pressed long.',
+                ),
+                value: engine.shareContacts,
+                onChanged: engine.setShareContacts,
+              ),
+              SwitchListTile(
+                contentPadding: pad,
                 secondary: const Icon(Icons.screenshot_monitor_outlined),
                 title: const Text('Block screenshots'),
                 subtitle: const Text(
@@ -2757,6 +2915,19 @@ class SettingsPage extends StatelessWidget {
                 onTap: () => _chooseTheme(context),
               ),
               _section(context, 'Conversations'),
+              SwitchListTile(
+                contentPadding: pad,
+                secondary: const Icon(Icons.link),
+                title: const Text('Open links with a tap'),
+                subtitle: const Text(
+                  'A web address in a message is underlined and opens when '
+                  'tapped, after a question. When off, addresses are plain '
+                  'text, and a long press on the message offers to open '
+                  'them.',
+                ),
+                value: engine.tapLinks,
+                onChanged: engine.setTapLinks,
+              ),
               SwitchListTile(
                 contentPadding: pad,
                 secondary: const Icon(Icons.unarchive_outlined),
@@ -2899,10 +3070,19 @@ class LogPage extends StatelessWidget {
 // -------------------------------------------------------------------- chat
 
 class ChatPage extends StatefulWidget {
-  const ChatPage({required this.engine, required this.conversation, super.key});
+  const ChatPage({
+    required this.engine,
+    required this.conversation,
+    this.shared,
+    super.key,
+  });
 
   final ChatEngine engine;
   final Conversation conversation;
+
+  /// What another app shared to Kast for this conversation: its text is
+  /// put in the message field, and its files are sent once confirmed
+  final SharedIn? shared;
 
   @override
   State<ChatPage> createState() => _ChatPageState();
@@ -3023,6 +3203,17 @@ class _ChatPageState extends State<ChatPage> {
   void initState() {
     super.initState();
     engine.viewing = conv;
+    if (widget.shared case final shared?) {
+      if (shared.text case final t?) {
+        _textController.text = t;
+        _hasText = true;
+      }
+      if (shared.files.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback(
+          (_) => _sendShared(shared),
+        );
+      }
+    }
     _textController.addListener(() {
       final has = _textController.text.trim().isNotEmpty;
       if (has != _hasText) setState(() => _hasText = has);
@@ -3104,6 +3295,115 @@ class _ChatPageState extends State<ChatPage> {
     );
     if (send != true || !mounted) return;
     await _sendAttachment(path);
+  }
+
+  /// Whether the connection is on its way: not when it is switched off or
+  /// held back, which waiting does not change
+  bool get _connecting =>
+      engine.link == Link.connecting ||
+      (engine.link == Link.online && !conv.open);
+
+  /// Files another app shared for this conversation: say what they are,
+  /// and send them if that is confirmed.
+  Future<void> _sendShared(SharedIn shared) async {
+    if (!mounted) return;
+    final ready = shared.files.where((f) => f.path != null).toList();
+    final failed = shared.files.where((f) => f.path == null).toList();
+    final text = Theme.of(context).textTheme;
+    final send = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          ready.isEmpty ? 'Nothing to send' : 'Send to ${conv.name}?',
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (ready.length == 1 && ready.single.picture)
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Image.file(
+                    File(ready.single.path!),
+                    height: 260,
+                    fit: BoxFit.contain,
+                  ),
+                )
+              else
+                for (final f in ready)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Row(
+                      children: [
+                        Icon(
+                          f.picture
+                              ? Icons.image_outlined
+                              : Icons.insert_drive_file_outlined,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            f.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              for (final f in failed)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    '${f.name}: ${f.error ?? 'could not be read'}',
+                    style: text.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
+              if (shared.more > 0)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    '${shared.more} more left out: ten at a time at most',
+                    style: text.bodySmall,
+                  ),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(ready.isEmpty ? 'Close' : 'Cancel'),
+          ),
+          if (ready.isNotEmpty)
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Send'),
+            ),
+        ],
+      ),
+    );
+    if (send ?? false) {
+      // A share often starts the app: give the connection time to come up
+      for (var i = 0; i < 120 && mounted && _connecting; i++) {
+        if (!_sendingPicture) {
+          setState(() {
+            _sendingPicture = true;
+            _pictureNote = 'Connecting…';
+          });
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+      for (final f in ready) {
+        if (!mounted) break;
+        await _sendAttachment(f.path!, fileName: f.picture ? null : f.name);
+      }
+    }
+    shared.discard();
   }
 
   /// Offer the two kinds of attachment
@@ -3596,7 +3896,8 @@ class _DayChip extends StatelessWidget {
 /// What to say about a message that is an event and not something said: a
 /// public key for the extra encryption, or an invitation to a group
 String? _noticeOf(Conversation conv, ChatMessage m) {
-  if (m.event) return m.text;
+  // Notices from before addresses were shortened hold them in full
+  if (m.event) return shortOnion(m.text);
   if (m.broken) return null;
   final key = m.keyLabel;
   if (key != null) {
@@ -3826,8 +4127,15 @@ class _Bubble extends StatelessWidget {
                 ),
                 child: _withQuote(
                   picture ? null : message.reply,
-                  Text(
+                  _LinkedText(
                     _shown,
+                    // Only in what someone wrote, not in what stands in for it
+                    links:
+                        engine.tapLinks &&
+                        !message.broken &&
+                        message.keyLabel == null,
+                    linkColor: mine ? scheme.onPrimary : scheme.primary,
+                    onOpen: (url) => _openLink(context, engine, url),
                     style: text.bodyLarge?.copyWith(
                       color: mine ? scheme.onPrimary : scheme.onSurface,
                       fontStyle: message.broken || message.keyLabel != null
@@ -3900,6 +4208,147 @@ class _Bubble extends StatelessWidget {
             ),
           ),
       ],
+    );
+  }
+}
+
+/// Ask before a link leaves Kast for the browser, showing where it goes
+Future<void> _openLink(
+  BuildContext context,
+  ChatEngine engine,
+  String url,
+) async {
+  final choice = await showDialog<String>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Open this link?'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(url, maxLines: 6, overflow: TextOverflow.ellipsis),
+          const SizedBox(height: 12),
+          Text(
+            'It opens in your browser, outside Kast. The site sees this '
+            'phone’s network address.',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop('copy'),
+          child: const Text('Copy'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop('open'),
+          child: const Text('Open'),
+        ),
+      ],
+    ),
+  );
+  if (choice == 'copy') {
+    await Clipboard.setData(ClipboardData(text: url));
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Link copied')));
+    }
+  } else if (choice == 'open') {
+    if (!await engine.openLink(url) && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No app could open this link')),
+      );
+    }
+  }
+}
+
+/// A message's words, with the web addresses in them underlined and open to
+/// a tap. A tap elsewhere, and a long press anywhere, are left to whatever
+/// is around.
+class _LinkedText extends StatefulWidget {
+  const _LinkedText(
+    this.text, {
+    required this.links,
+    required this.linkColor,
+    required this.onOpen,
+    this.style,
+  });
+
+  final String text;
+  final bool links;
+  final Color linkColor;
+  final void Function(String url) onOpen;
+  final TextStyle? style;
+
+  @override
+  State<_LinkedText> createState() => _LinkedTextState();
+}
+
+class _LinkedTextState extends State<_LinkedText> {
+  List<TextPiece> _pieces = const [];
+  final _taps = <TapGestureRecognizer>[];
+
+  @override
+  void initState() {
+    super.initState();
+    _cut();
+  }
+
+  @override
+  void didUpdateWidget(_LinkedText old) {
+    super.didUpdateWidget(old);
+    if (old.text != widget.text || old.links != widget.links) _cut();
+  }
+
+  void _cut() {
+    for (final t in _taps) {
+      t.dispose();
+    }
+    _taps.clear();
+    _pieces = widget.links ? textPieces(widget.text) : const [];
+    for (final p in _pieces) {
+      if (p.url case final url?) {
+        _taps.add(TapGestureRecognizer()..onTap = () => widget.onOpen(url));
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final t in _taps) {
+      t.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_taps.isEmpty) return Text(widget.text, style: widget.style);
+    var link = 0;
+    return Text.rich(
+      TextSpan(
+        style: widget.style,
+        children: [
+          for (final p in _pieces)
+            p.url == null
+                ? TextSpan(text: p.text)
+                : TextSpan(
+                    text: p.text,
+                    recognizer: _taps[link++],
+                    style: TextStyle(
+                      color: widget.linkColor,
+                      decoration: TextDecoration.underline,
+                      decorationColor: widget.linkColor,
+                    ),
+                  ),
+        ],
+      ),
     );
   }
 }
@@ -4659,6 +5108,10 @@ Future<void> _messageMenu(
       message.answerable &&
       _noticeOf(conv, message) == null &&
       !(message.mine && message.extra == 'failed');
+  // With links that do not open at a tap, the menu is where they open
+  final links = said && !engine.tapLinks
+      ? linksIn(message.text)
+      : const <String>[];
   unawaited(HapticFeedback.mediumImpact());
   final choice = await _bubbleMenu(
     context,
@@ -4670,6 +5123,20 @@ Future<void> _messageMenu(
       if (said && onReply != null) ('reply', Icons.reply, 'Reply'),
       if (message.text.isNotEmpty && !message.broken)
         ('copy', Icons.copy_outlined, 'Copy'),
+      for (final (i, url) in links.indexed)
+        (
+          '$_linkChoice$i',
+          Icons.open_in_new,
+          links.length == 1 ? 'Open link' : 'Open link ${linkLabel(url)}',
+        ),
+      if (engine.hasAttachment(message))
+        (
+          'save',
+          Icons.download_outlined,
+          message.isFile ? 'Save to Downloads' : 'Save to gallery',
+        ),
+      if (said && (engine.hasAttachment(message) || message.text.isNotEmpty))
+        ('share', Icons.share_outlined, 'Share'),
       ('details', Icons.info_outline, 'Details'),
       ('local', Icons.delete_outline, 'Delete for me'),
       if (message.mine && message.extra != 'failed')
@@ -4687,6 +5154,11 @@ Future<void> _messageMenu(
     );
     return;
   }
+  if (choice.startsWith(_linkChoice)) {
+    final i = int.parse(choice.substring(_linkChoice.length));
+    await _openLink(context, engine, links[i]);
+    return;
+  }
   switch (choice) {
     case 'reply':
       onReply?.call(message);
@@ -4695,6 +5167,27 @@ Future<void> _messageMenu(
       if (context.mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('Message copied')));
+      }
+    case 'save':
+      final where = await engine.saveAttachment(message);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              where != null
+                  ? 'Saved to $where'
+                  : message.isFile
+                  ? 'The file could not be saved'
+                  : 'The picture could not be saved',
+            ),
+          ),
+        );
+      }
+    case 'share':
+      if (!await engine.share(message) && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('This could not be shared')),
+        );
       }
     case 'details':
       await _messageDetails(context, engine, conv, message);
@@ -4741,6 +5234,9 @@ Future<void> _messageMenu(
 
 /// How [_bubbleMenu] says that an emoji was chosen: this, then the emoji
 const _reactChoice = 'react:';
+
+/// And that a link was: this, then its place among the message's links
+const _linkChoice = 'link:';
 
 /// The reactions one tap away, and the ones behind the "more" button
 const _quickReactions = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
@@ -5033,9 +5529,13 @@ class _BubbleMenuState extends State<_BubbleMenu> {
                       children: [
                         Icon(icon, size: 22, color: scheme.onSurfaceVariant),
                         const SizedBox(width: 14),
-                        Text(
-                          label,
-                          style: Theme.of(context).textTheme.bodyLarge,
+                        Flexible(
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodyLarge,
+                          ),
                         ),
                       ],
                     ),
@@ -6149,8 +6649,8 @@ class _CallPageState extends State<CallPage> {
                       _CallButton(
                         label: 'Decline',
                         icon: Icons.call_end,
-                        background: scheme.error,
-                        foreground: scheme.onError,
+                        background: _red,
+                        foreground: Colors.white,
                         onPressed: engine.declineCall,
                       ),
                       _CallButton(
@@ -6177,8 +6677,8 @@ class _CallPageState extends State<CallPage> {
                       _CallButton(
                         label: 'Hang up',
                         icon: Icons.call_end,
-                        background: scheme.error,
-                        foreground: scheme.onError,
+                        background: _red,
+                        foreground: Colors.white,
                         onPressed: engine.hangUp,
                       ),
                       _CallButton(

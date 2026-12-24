@@ -4,6 +4,7 @@
 import 'package:flutter/material.dart';
 
 import 'chat_engine.dart';
+import 'relay.dart' show shortOnion;
 import 'tor.dart';
 
 /// Settings → Personal relay: set one up, see how it is doing, or leave it.
@@ -393,8 +394,8 @@ class _RelayPageState extends State<RelayPage> {
                         ? 'Pictures, files and calls with ${conv.name} go through your relay at ${conv.relayHost}.'
                         : direct
                         ? engine.overTor(conv.relayUrl)
-                              ? 'Pictures, files and calls with ${conv.name} go through ${conv.relayUrl}, which this phone reaches over Tor: that relay does not see this phone’s network address. Calls lag.'
-                              : 'Pictures, files and calls with ${conv.name} go through ${conv.relayUrl}. That relay sees this phone’s network address.'
+                              ? 'Pictures, files and calls with ${conv.name} go through ${shortOnion(conv.relayUrl!)}, which this phone reaches over Tor: that relay does not see this phone’s network address. Calls lag.'
+                              : 'Pictures, files and calls with ${conv.name} go through ${shortOnion(conv.relayUrl!)}. That relay sees this phone’s network address.'
                         : 'Pictures, files and calls with ${conv.name} go from your relay to ${conv.relayHost}. That relay sees your relay’s address, not this phone’s.'} '
                     'If it cannot be reached, pictures and files go over '
                     'Veilid instead, and calls are not possible.',
@@ -409,7 +410,7 @@ class _RelayPageState extends State<RelayPage> {
                 icon: Icons.hourglass_empty,
                 title: 'Waiting for ${conv.name}',
                 body:
-                    'You offered ${mine ? 'your relay' : conv.relayUrl}. It '
+                    'You offered ${mine ? 'your relay' : shortOnion(conv.relayUrl!)}. It '
                     'will be used once ${conv.name} accepts.',
                 actions: [
                   OutlinedButton(
