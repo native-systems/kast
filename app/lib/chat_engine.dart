@@ -782,6 +782,9 @@ class Conversation {
   /// phone and is shown instead of the contact's own.
   String? chosenAvatar;
 
+  /// What was typed here and not sent. Kept while the app runs, not saved.
+  String draft = '';
+
   /// The picture to show: ours if we chose one, else the contact's own
   String? get picture => chosenAvatar ?? avatar;
 
@@ -5271,6 +5274,37 @@ class ChatEngine extends ChangeNotifier {
   /// Whether a message's picture or file is on this phone, to save or share
   bool hasAttachment(ChatMessage m) =>
       m.media != null && m.file != null && !m.broken;
+
+  /// Have the pages drawn again after a change that is theirs alone, such
+  /// as a draft
+  void redraw() => notifyListeners();
+
+  /// A message as something to send to another conversation: its text, and
+  /// a copy of its picture or file. Null if there is nothing to pass on.
+  Future<SharedIn?> forwardCopy(ChatMessage m) async {
+    final text = m.text.trim().isEmpty ? null : m.text;
+    if (m.media == null) return text == null ? null : SharedIn(text: text);
+    if (!hasAttachment(m) || m.isVoice) return null;
+    try {
+      final dir = Directory('${Directory.systemTemp.path}/forward');
+      await dir.create(recursive: true);
+      final copy = await File(m.file!)
+          .copy('${dir.path}/fwd-${_nowMs()}${m.isFile ? '' : '.jpg'}');
+      return SharedIn(
+        text: text,
+        files: [
+          SharedFile(
+            name: m.isFile ? m.fileName : 'Picture',
+            path: copy.path,
+            picture: !m.isFile,
+          ),
+        ],
+      );
+    } on Object catch (e) {
+      _log('nothing to forward: $e');
+      return null;
+    }
+  }
 
   /// Copy a message's picture to the gallery, or its file to Downloads.
   /// Returns where it went, or null if it could not be saved.

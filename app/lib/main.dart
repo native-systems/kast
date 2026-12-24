@@ -26,7 +26,7 @@ import 'usage_page.dart';
 import 'welcome.dart';
 
 /// Kept equal to the version in pubspec.yaml by a test
-const kastVersion = '1.0.0';
+const kastVersion = '1.0.0-beta.1';
 
 /// Which build this is: the commit it was made from and when, passed at build
 /// time with --dart-define (see README). Both are empty in a build made
@@ -822,10 +822,13 @@ void _openChat(
   final route = MaterialPageRoute<void>(
     builder: (_) => ChatPage(engine: engine, conversation: c),
   );
+  // On the way back the list shows what was left unsent
   if (replace) {
-    unawaited(Navigator.of(context).pushReplacement(route));
+    unawaited(
+      Navigator.of(context).pushReplacement(route).then((_) => engine.redraw()),
+    );
   } else {
-    unawaited(Navigator.of(context).push(route));
+    unawaited(Navigator.of(context).push(route).then((_) => engine.redraw()));
   }
 }
 
@@ -853,6 +856,7 @@ Widget _conversationTile(
             ? '${last.from}: '
             : ''}${shortOnion(last.summary)}';
   final unread = c.unread > 0;
+  final draft = unread ? '' : c.draft.trim();
   final row = ListTile(
     contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
     leading: _Avatar(c),
@@ -864,13 +868,26 @@ Widget _conversationTile(
         fontWeight: unread ? FontWeight.w700 : FontWeight.w500,
       ),
     ),
-    subtitle: Text(
-      preview,
+    subtitle: Text.rich(
+      draft.isEmpty
+          ? TextSpan(text: preview)
+          : TextSpan(
+              children: [
+                TextSpan(
+                  text: 'Draft: ',
+                  style: TextStyle(
+                    color: scheme.primary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                TextSpan(text: draft.replaceAll('\n', ' ')),
+              ],
+            ),
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: text.bodyMedium?.copyWith(
         color: unread ? scheme.onSurface : scheme.onSurfaceVariant,
-        fontStyle: last == null ? FontStyle.italic : null,
+        fontStyle: last == null && draft.isEmpty ? FontStyle.italic : null,
       ),
     ),
     trailing: Column(
@@ -3045,7 +3062,31 @@ class LogPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Activity log')),
+    appBar: AppBar(
+      title: const Text('Activity log'),
+      actions: [
+        Builder(
+          builder: (context) => IconButton(
+            tooltip: 'Copy the log',
+            icon: const Icon(Icons.copy_outlined),
+            onPressed: () async {
+              await Clipboard.setData(
+                ClipboardData(text: engine.log.join('\n')),
+              );
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text(
+                      'Log copied. Read it before you send it to anyone.',
+                    ),
+                  ),
+                );
+              }
+            },
+          ),
+        ),
+      ],
+    ),
     body: SafeArea(
       child: ListenableBuilder(
         listenable: engine,
@@ -3103,6 +3144,83 @@ class _ChatPageState extends State<ChatPage> {
   void _reply(ChatMessage m) {
     setState(() => _replyTo = m);
     _messageFocus.requestFocus();
+  }
+
+  // The list of messages: where it is scrolled, and each message's place
+  final _scroll = ScrollController();
+  final _places = Expando<GlobalKey>();
+  GlobalKey _placeOf(ChatMessage m) => _places[m] ??= GlobalKey();
+
+  // Scrolled away from the newest message: a button leads back, and counts
+  // what arrived since
+  bool _away = false;
+  int _awayFrom = 0;
+
+  // The message a quote led to, lit for a moment
+  ChatMessage? _lit;
+  Timer? _litTimer;
+
+  void _scrolled() {
+    final away = _scroll.hasClients && _scroll.position.pixels > 240;
+    if (away == _away) return;
+    setState(() {
+      _away = away;
+      _awayFrom = conv.messages.length;
+    });
+  }
+
+  /// What others wrote since the view left the newest message
+  int get _arrived => !_away || _awayFrom >= conv.messages.length
+      ? 0
+      : conv.messages
+            .skip(_awayFrom)
+            .where((m) => !m.mine && _noticeOf(conv, m) == null)
+            .length;
+
+  void _toLatest() {
+    if (!_scroll.hasClients) return;
+    if (_scroll.position.pixels > 4000) {
+      _scroll.jumpTo(0);
+    } else {
+      unawaited(
+        _scroll.animateTo(
+          0,
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeOutCubic,
+        ),
+      );
+    }
+  }
+
+  /// Bring a message into view and light it: where a tapped quote leads.
+  /// The list only builds what is near the screen, so it is searched for a
+  /// screen at a time, towards the older messages.
+  Future<void> _showMessage(MessageRef ref) async {
+    final m = conv.find(ref);
+    if (m == null || !_scroll.hasClients) return;
+    final place = _placeOf(m);
+    for (var i = 0; i < 400 && place.currentContext == null; i++) {
+      final p = _scroll.position;
+      if (p.pixels >= p.maxScrollExtent) break;
+      _scroll.jumpTo(
+        math.min(p.maxScrollExtent, p.pixels + p.viewportDimension * 0.8),
+      );
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || !_scroll.hasClients) return;
+    }
+    final found = place.currentContext;
+    if (found == null || !found.mounted) return;
+    setState(() => _lit = m);
+    _litTimer?.cancel();
+    _litTimer = Timer(const Duration(milliseconds: 1500), () {
+      if (mounted) setState(() => _lit = null);
+    });
+    await Scrollable.ensureVisible(
+      found,
+      alignment: 0.5,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   /// The message being answered, to send with the next one: once
@@ -3203,6 +3321,12 @@ class _ChatPageState extends State<ChatPage> {
   void initState() {
     super.initState();
     engine.viewing = conv;
+    _scroll.addListener(_scrolled);
+    // What was left unsent here last time
+    if (conv.draft.trim().isNotEmpty) {
+      _textController.text = conv.draft;
+      _hasText = true;
+    }
     if (widget.shared case final shared?) {
       if (shared.text case final t?) {
         _textController.text = t;
@@ -3215,6 +3339,7 @@ class _ChatPageState extends State<ChatPage> {
       }
     }
     _textController.addListener(() {
+      conv.draft = _textController.text;
       final has = _textController.text.trim().isNotEmpty;
       if (has != _hasText) setState(() => _hasText = has);
     });
@@ -3234,7 +3359,9 @@ class _ChatPageState extends State<ChatPage> {
     }
     _presenceTimer?.cancel();
     _recordTimer?.cancel();
+    _litTimer?.cancel();
     if (_recording) engine.voiceCancel();
+    _scroll.dispose();
     _textController.dispose();
     _messageFocus.dispose();
     super.dispose();
@@ -3257,18 +3384,23 @@ class _ChatPageState extends State<ChatPage> {
     unawaited(engine.send(conv, text, reply: _takeReply()));
   }
 
-  Future<void> _pickPicture() async {
+  Future<void> _pickPicture({bool camera = false}) async {
     final XFile? picked;
     try {
       // Scaled down by the system: a photo straight from the camera is
       // several megabytes
       picked = await ImagePicker().pickImage(
-        source: ImageSource.gallery,
+        source: camera ? ImageSource.camera : ImageSource.gallery,
         maxWidth: 1600,
         maxHeight: 1600,
         imageQuality: 80,
       );
     } on PlatformException {
+      if (camera && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('The camera could not be opened')),
+        );
+      }
       return;
     }
     if (picked == null || !mounted) return;
@@ -3406,7 +3538,7 @@ class _ChatPageState extends State<ChatPage> {
     shared.discard();
   }
 
-  /// Offer the two kinds of attachment
+  /// Offer the kinds of attachment
   Future<void> _attach() async {
     final choice = await showModalBottomSheet<String>(
       context: context,
@@ -3415,6 +3547,12 @@ class _ChatPageState extends State<ChatPage> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('Camera'),
+              subtitle: const Text('Take a photo and send it'),
+              onTap: () => Navigator.of(context).pop('camera'),
+            ),
             ListTile(
               leading: const Icon(Icons.image_outlined),
               title: const Text('Picture'),
@@ -3433,6 +3571,7 @@ class _ChatPageState extends State<ChatPage> {
       ),
     );
     if (!mounted) return;
+    if (choice == 'camera') await _pickPicture(camera: true);
     if (choice == 'picture') await _pickPicture();
     if (choice == 'file') await _pickFile();
   }
@@ -3635,20 +3774,41 @@ class _ChatPageState extends State<ChatPage> {
           );
           continue;
         }
+        final onReply = closed || !conv.peerJoined ? null : _reply;
+        final lit = identical(_lit, m);
         items.add(
-          _Appear(
-            // Keyed by the message, so that it plays once, when it arrives
-            key: ObjectKey(m),
-            fresh: DateTime.now().millisecondsSinceEpoch - m.ts < 3000,
-            fromRight: m.mine,
-            child: _Bubble(
-              engine: engine,
-              conv: conv,
-              message: m,
-              showDetails: engine.showDetails,
-              onReply: closed || !conv.peerJoined ? null : _reply,
-              first: i == 0 || !together(all[i - 1], m),
-              last: i == all.length - 1 || !together(m, all[i + 1]),
+          AnimatedContainer(
+            // The message's place in the list, for a quote to lead to
+            key: _placeOf(m),
+            duration: Duration(milliseconds: lit ? 150 : 600),
+            curve: Curves.easeOut,
+            decoration: BoxDecoration(
+              color: scheme.primary.withValues(alpha: lit ? 0.16 : 0),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: _Appear(
+              // Keyed by the message, so that it plays once, when it arrives
+              key: ObjectKey(m),
+              fresh: DateTime.now().millisecondsSinceEpoch - m.ts < 3000,
+              fromRight: m.mine,
+              child: _SwipeReply(
+                onReply:
+                    onReply != null &&
+                        m.answerable &&
+                        !(m.mine && m.extra == 'failed')
+                    ? () => onReply(m)
+                    : null,
+                child: _Bubble(
+                  engine: engine,
+                  conv: conv,
+                  message: m,
+                  showDetails: engine.showDetails,
+                  onReply: onReply,
+                  onShow: _showMessage,
+                  first: i == 0 || !together(all[i - 1], m),
+                  last: i == all.length - 1 || !together(m, all[i + 1]),
+                ),
+              ),
             ),
           ),
         );
@@ -3746,13 +3906,27 @@ class _ChatPageState extends State<ChatPage> {
                     ? _waitingCard(context)
                     : items.isEmpty
                     ? _emptyChat(context)
-                    : ListView.builder(
-                        // Newest at the bottom, and the view stays there
-                        reverse: true,
-                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-                        itemCount: items.length,
-                        itemBuilder: (context, i) =>
-                            items[items.length - 1 - i],
+                    : Stack(
+                        children: [
+                          ListView.builder(
+                            controller: _scroll,
+                            // Newest at the bottom, and the view stays there
+                            reverse: true,
+                            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                            itemCount: items.length,
+                            itemBuilder: (context, i) =>
+                                items[items.length - 1 - i],
+                          ),
+                          Positioned(
+                            right: 12,
+                            bottom: 8,
+                            child: _LatestButton(
+                              shown: _away,
+                              count: _arrived,
+                              onTap: _toLatest,
+                            ),
+                          ),
+                        ],
                       ),
               ),
               AnimatedSize(
@@ -3772,13 +3946,20 @@ class _ChatPageState extends State<ChatPage> {
                         ),
                       ),
               ),
-              if (_replyTo case final replyTo?
-                  when conv.messages.contains(replyTo))
-                _ReplyStrip(
-                  conv: conv,
-                  message: replyTo,
-                  onCancel: () => setState(() => _replyTo = null),
-                ),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOut,
+                alignment: Alignment.bottomCenter,
+                child: switch (_replyTo) {
+                  final replyTo? when conv.messages.contains(replyTo) =>
+                    _ReplyStrip(
+                      conv: conv,
+                      message: replyTo,
+                      onCancel: () => setState(() => _replyTo = null),
+                    ),
+                  _ => const SizedBox(width: double.infinity),
+                },
+              ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(4, 4, 8, 8),
                 child: _recording
@@ -3837,25 +4018,37 @@ class _ChatPageState extends State<ChatPage> {
                             ),
                           ),
                           const SizedBox(width: 6),
-                          if (_hasText)
-                            IconButton.filled(
-                              tooltip: 'Send',
-                              icon: const Icon(Icons.send_rounded),
-                              onPressed: canSend ? _send : null,
-                            )
-                          else
-                            IconButton.filled(
-                              tooltip: 'Record a voice message',
-                              icon: const Icon(Icons.mic_rounded),
-                              onPressed:
-                                  !closed &&
-                                      conv.open &&
-                                      conv.peerJoined &&
-                                      extraReady &&
-                                      !_sendingPicture
-                                  ? _recordStart
-                                  : null,
-                            ),
+                          AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 160),
+                            transitionBuilder: (child, animation) =>
+                                ScaleTransition(
+                                  scale: animation,
+                                  child: FadeTransition(
+                                    opacity: animation,
+                                    child: child,
+                                  ),
+                                ),
+                            child: _hasText
+                                ? IconButton.filled(
+                                    key: const ValueKey('send'),
+                                    tooltip: 'Send',
+                                    icon: const Icon(Icons.send_rounded),
+                                    onPressed: canSend ? _send : null,
+                                  )
+                                : IconButton.filled(
+                                    key: const ValueKey('mic'),
+                                    tooltip: 'Record a voice message',
+                                    icon: const Icon(Icons.mic_rounded),
+                                    onPressed:
+                                        !closed &&
+                                            conv.open &&
+                                            conv.peerJoined &&
+                                            extraReady &&
+                                            !_sendingPicture
+                                        ? _recordStart
+                                        : null,
+                                  ),
+                          ),
                         ],
                       ),
               ),
@@ -3964,12 +4157,16 @@ class _Bubble extends StatelessWidget {
     required this.first,
     required this.last,
     this.onReply,
+    this.onShow,
   });
 
   final ChatEngine engine;
   final Conversation conv;
   final ChatMessage message;
   final bool showDetails;
+
+  /// Leads to the message a quote stands for, when the quote is tapped
+  final void Function(MessageRef)? onShow;
 
   /// Starts an answer to a message; null where none can be written
   final void Function(ChatMessage)? onReply;
@@ -4003,7 +4200,12 @@ class _Bubble extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _Quote(conv: conv, reply: reply, onPrimary: message.mine),
+              _Quote(
+                conv: conv,
+                reply: reply,
+                onPrimary: message.mine,
+                onTap: onShow,
+              ),
               const SizedBox(height: 6),
               words,
             ],
@@ -4084,7 +4286,12 @@ class _Bubble extends StatelessWidget {
             padding: const EdgeInsets.only(bottom: 2),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 260),
-              child: _Quote(conv: conv, reply: reply, onPrimary: false),
+              child: _Quote(
+                conv: conv,
+                reply: reply,
+                onPrimary: false,
+                onTap: onShow,
+              ),
             ),
           ),
         if (picture)
@@ -4355,7 +4562,7 @@ class _LinkedTextState extends State<_LinkedText> {
 
 /// The emoji put on a message, under it: one pill for each, with how many
 /// people chose it. A tap adds ours to it, or takes ours off.
-class _Reactions extends StatelessWidget {
+class _Reactions extends StatefulWidget {
   const _Reactions({
     required this.engine,
     required this.conv,
@@ -4365,6 +4572,34 @@ class _Reactions extends StatelessWidget {
   final ChatEngine engine;
   final Conversation conv;
   final ChatMessage message;
+
+  @override
+  State<_Reactions> createState() => _ReactionsState();
+}
+
+class _ReactionsState extends State<_Reactions> {
+  ChatEngine get engine => widget.engine;
+  Conversation get conv => widget.conv;
+  ChatMessage get message => widget.message;
+
+  // What was there when the message came into view: only an emoji put on
+  // after that pops in
+  late final Set<String> _already = {
+    ?message.myReaction,
+    ...message.reactions.values,
+  };
+
+  Widget _pop(String emoji, Widget chip) => _already.contains(emoji)
+      ? chip
+      : TweenAnimationBuilder<double>(
+          key: ValueKey(emoji),
+          tween: Tween(begin: 0.3, end: 1),
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOutBack,
+          builder: (context, scale, child) =>
+              Transform.scale(scale: scale, child: child),
+          child: chip,
+        );
 
   @override
   Widget build(BuildContext context) {
@@ -4380,37 +4615,180 @@ class _Reactions extends StatelessWidget {
         runSpacing: 4,
         children: [
           for (final MapEntry(key: emoji, value: count) in counts.entries)
-            Material(
-              color: emoji == message.myReaction
-                  ? scheme.primaryContainer
-                  : scheme.surfaceContainerHigh,
-              shape: StadiumBorder(
-                side: BorderSide(
-                  color: emoji == message.myReaction
-                      ? scheme.primary
-                      : scheme.outlineVariant,
-                ),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                onTap: () => _react(context, engine, conv, message, emoji),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
+            _pop(
+              emoji,
+              Material(
+                color: emoji == message.myReaction
+                    ? scheme.primaryContainer
+                    : scheme.surfaceContainerHigh,
+                shape: StadiumBorder(
+                  side: BorderSide(
+                    color: emoji == message.myReaction
+                        ? scheme.primary
+                        : scheme.outlineVariant,
                   ),
-                  child: Text(
-                    count > 1 ? '$emoji $count' : emoji,
-                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                      color: emoji == message.myReaction
-                          ? scheme.onPrimaryContainer
-                          : scheme.onSurface,
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: () => _react(context, engine, conv, message, emoji),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    child: Text(
+                      count > 1 ? '$emoji $count' : emoji,
+                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                        color: emoji == message.myReaction
+                            ? scheme.onPrimaryContainer
+                            : scheme.onSurface,
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// Dragging a message to the right starts an answer to it
+class _SwipeReply extends StatefulWidget {
+  const _SwipeReply({required this.onReply, required this.child});
+
+  /// Null where the message cannot be answered: it then does not move
+  final VoidCallback? onReply;
+  final Widget child;
+
+  @override
+  State<_SwipeReply> createState() => _SwipeReplyState();
+}
+
+class _SwipeReplyState extends State<_SwipeReply>
+    with SingleTickerProviderStateMixin {
+  // How far the finger went, and how far before letting go answers
+  static const _enough = 64.0;
+  double _dragged = 0;
+  double _from = 0;
+  late final AnimationController _back =
+      AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 180),
+      )..addListener(() {
+        setState(
+          () => _dragged =
+              _from * (1 - Curves.easeOutCubic.transform(_back.value)),
+        );
+      });
+
+  @override
+  void dispose() {
+    _back.dispose();
+    super.dispose();
+  }
+
+  void _update(DragUpdateDetails d) {
+    final before = _dragged;
+    setState(() => _dragged = (_dragged + d.delta.dx).clamp(0.0, 110.0));
+    if (before < _enough && _dragged >= _enough) {
+      unawaited(HapticFeedback.selectionClick());
+    }
+  }
+
+  void _end([DragEndDetails? _]) {
+    if (_dragged >= _enough) widget.onReply?.call();
+    _from = _dragged;
+    unawaited(_back.forward(from: 0));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.onReply == null) return widget.child;
+    final scheme = Theme.of(context).colorScheme;
+    // The message follows the finger, more slowly
+    final moved = _dragged * 0.6;
+    final ready = _dragged >= _enough;
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onHorizontalDragUpdate: _update,
+      onHorizontalDragEnd: _end,
+      onHorizontalDragCancel: _end,
+      child: Stack(
+        alignment: Alignment.centerLeft,
+        children: [
+          if (_dragged > 0)
+            Positioned(
+              left: 4,
+              child: Opacity(
+                opacity: (_dragged / _enough).clamp(0.0, 1.0),
+                child: Transform.scale(
+                  scale: ready ? 1.0 : 0.8,
+                  child: CircleAvatar(
+                    radius: 15,
+                    backgroundColor: ready
+                        ? scheme.primary
+                        : scheme.surfaceContainerHigh,
+                    child: Icon(
+                      Icons.reply,
+                      size: 18,
+                      color: ready ? scheme.onPrimary : scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          Transform.translate(offset: Offset(moved, 0), child: widget.child),
+        ],
+      ),
+    );
+  }
+}
+
+/// Over the messages once the view has left the newest one: leads back to
+/// it, and counts what arrived meanwhile
+class _LatestButton extends StatelessWidget {
+  const _LatestButton({
+    required this.shown,
+    required this.count,
+    required this.onTap,
+  });
+
+  final bool shown;
+  final int count;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return IgnorePointer(
+      ignoring: !shown,
+      child: AnimatedScale(
+        scale: shown ? 1 : 0.6,
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOut,
+        child: AnimatedOpacity(
+          opacity: shown ? 1 : 0,
+          duration: const Duration(milliseconds: 160),
+          child: Badge(
+            isLabelVisible: count > 0,
+            label: Text('$count'),
+            backgroundColor: scheme.primary,
+            textColor: scheme.onPrimary,
+            child: Material(
+              color: scheme.surfaceContainerHighest,
+              shape: const CircleBorder(),
+              elevation: 2,
+              clipBehavior: Clip.antiAlias,
+              child: IconButton(
+                tooltip: 'Latest messages',
+                icon: const Icon(Icons.keyboard_arrow_down_rounded),
+                onPressed: onTap,
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -4427,10 +4805,14 @@ class _Quote extends StatelessWidget {
     required this.conv,
     required this.reply,
     required this.onPrimary,
+    this.onTap,
   });
 
   final Conversation conv;
   final MessageRef reply;
+
+  /// Leads to the message itself, if it is still on this phone
+  final void Function(MessageRef)? onTap;
 
   /// Whether it sits inside one of our own bubbles, which has the accent's
   /// colour
@@ -4443,6 +4825,18 @@ class _Quote extends StatelessWidget {
     final fg = onPrimary ? scheme.onPrimary : scheme.onSurface;
     final accent = onPrimary ? scheme.onPrimary : scheme.primary;
     final target = conv.find(reply);
+    return GestureDetector(
+      onTap: target == null || onTap == null ? null : () => onTap!(reply),
+      child: _quoteBox(text, fg, accent, target),
+    );
+  }
+
+  Widget _quoteBox(
+    TextTheme text,
+    Color fg,
+    Color accent,
+    ChatMessage? target,
+  ) {
     return ClipRRect(
       borderRadius: BorderRadius.circular(8),
       child: Container(
@@ -5096,6 +5490,42 @@ Future<void> _react(
 
 /// What can be done with one message: react, reply, copy, details, delete.
 /// The choices appear beside the message itself, which [context] is.
+/// Send a message on to another conversation: choose which, and it opens
+/// with the text in the message field and the picture or file to confirm
+Future<void> _forward(
+  BuildContext context,
+  ChatEngine engine,
+  ChatMessage message,
+) async {
+  final navigator = Navigator.of(context);
+  final messenger = ScaffoldMessenger.of(context);
+  final shared = await engine.forwardCopy(message);
+  if (shared == null) {
+    messenger.showSnackBar(
+      const SnackBar(content: Text('This could not be forwarded')),
+    );
+    return;
+  }
+  final chosen = await navigator.push(
+    MaterialPageRoute<Conversation>(
+      fullscreenDialog: true,
+      builder: (_) => ShareToPage(engine: engine, shared: shared),
+    ),
+  );
+  if (chosen == null) {
+    shared.discard();
+    return;
+  }
+  navigator
+    ..popUntil((route) => route.isFirst)
+    ..push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            ChatPage(engine: engine, conversation: chosen, shared: shared),
+      ),
+    );
+}
+
 Future<void> _messageMenu(
   BuildContext context,
   ChatEngine engine,
@@ -5135,6 +5565,11 @@ Future<void> _messageMenu(
           Icons.download_outlined,
           message.isFile ? 'Save to Downloads' : 'Save to gallery',
         ),
+      if (said &&
+          !message.isVoice &&
+          (engine.hasAttachment(message) ||
+              message.media == null && message.text.isNotEmpty))
+        ('forward', Icons.shortcut_rounded, 'Forward'),
       if (said && (engine.hasAttachment(message) || message.text.isNotEmpty))
         ('share', Icons.share_outlined, 'Share'),
       ('details', Icons.info_outline, 'Details'),
@@ -5183,6 +5618,8 @@ Future<void> _messageMenu(
           ),
         );
       }
+    case 'forward':
+      await _forward(context, engine, message);
     case 'share':
       if (!await engine.share(message) && context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

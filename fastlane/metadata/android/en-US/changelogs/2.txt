@@ -1,0 +1,4 @@
+First beta for testers.
+Reactions, replies (drag a message to the right), forward, save and share.
+Kast in other apps' share sheet; links; camera; drafts.
+Light, dark or system theme. Tor for relays, and voice calls through a relay.

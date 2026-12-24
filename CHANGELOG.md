@@ -1,7 +1,22 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-beta.1
 
+The first build given to testers. See docs/BETA.md.
+
+- Drag a message to the right to answer it.
+- A tap on the quote in an answer leads to the message it answers, and
+  lights it for a moment.
+- Scrolled up in a conversation, a button leads back to the newest message
+  and counts what arrived meanwhile.
+- Attach → Camera takes a photo and sends it.
+- A message's menu has Forward: choose a conversation, and the text waits
+  in its message field, or the picture or file is shown to confirm.
+- What is typed and not sent stays in its conversation, and the list marks
+  it as a draft, until the app is closed.
+- Settings → Activity log has a button that copies the log.
+- Smaller things: the reply strip slides in, the send and microphone
+  buttons change with a short animation, a new reaction pops in.
 - Reactions: put an emoji on a message, in a conversation or a group. It
   shows under the message with how many chose it; a tap on it adds yours
   or takes it off. Everyone needs this version: an older app ignores a

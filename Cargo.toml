@@ -1,6 +1,6 @@
 [package]
 name = "kast"
-version = "1.0.0"
+version = "1.0.0-beta.1"
 edition = "2021"
 description = "Kast: a private messenger with no accounts and no servers, on the Veilid network (Linux client)"
 publish = false

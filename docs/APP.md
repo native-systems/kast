@@ -88,10 +88,20 @@ last one removes the message here and sends a signed request that the other
 side's app removes it too; it cannot undo what was already read, and a client
 that does not know the request ignores it.
 
-**Reply** shows the message above the field; what you send next (text, a
+**Reply**, or dragging a message to the right, shows the message above the field; what you send next (text, a
 picture, a file or a voice message) is sent as an answer to it, and the cross
-cancels. An answer shows the name and the first words of what it answers. If
+cancels. An answer shows the name and the first words of what it answers; a
+tap on that quote leads to the message itself and lights it for a moment. If
 that message has been deleted from the phone, it says so.
+
+**Forward** sends a message on inside Kast: choose a conversation, and the
+text waits in its message field for you to send, or the picture or file is
+shown for you to confirm. A voice message cannot be forwarded.
+
+When you have scrolled up, a round button at the bottom leads back to the
+newest message, and counts what others wrote meanwhile. What you typed and
+did not send stays in its conversation, and the list shows it as a draft,
+until the app is closed.
 
 **Share** hands the message to Android's share sheet: its picture or file
 with its text, or the text alone. What is shared leaves Kast unencrypted, for
@@ -124,7 +134,8 @@ Public keys for extra encryption and invitations to groups appear as centred
 notices, not as messages. Pictures keep their own proportions, within a maximum
 width and height.
 
-The paperclip beside the message field sends a **picture** or a **file**. A
+The paperclip beside the message field sends a photo taken on the spot
+(**Camera**), a **picture** or a **file**. A
 file of up to 8 MB travels like a picture, encrypted under a key of its own, and
 is shown with its name and size; tapping a received file saves it to
 Downloads/Kast.

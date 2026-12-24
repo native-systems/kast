@@ -147,11 +147,106 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('Reply'));
     await tester.pump();
+    // The strip slides in
+    await tester.pump(const Duration(milliseconds: 250));
     expect(find.text('Replying to Maya'), findsOneWidget);
     expect(find.text('Hello there'), findsNWidgets(2));
     await tester.tap(find.byTooltip('Cancel reply'));
     await tester.pump();
     expect(find.text('Replying to Maya'), findsNothing);
+    await _close(tester);
+  });
+
+  testWidgets('dragging a message to the right starts an answer to it', (
+    tester,
+  ) async {
+    final engine = _engine();
+    final maya = engine.conversations.first;
+    await _show(tester, engine, ChatPage(engine: engine, conversation: maya));
+    // A short drag does nothing
+    await tester.drag(find.text('Hello there'), const Offset(40, 0));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Replying to Maya'), findsNothing);
+    await tester.drag(find.text('Hello there'), const Offset(120, 0));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Replying to Maya'), findsOneWidget);
+    await _close(tester);
+  });
+
+  testWidgets('a tapped quote leads to the message, far up the conversation', (
+    tester,
+  ) async {
+    final engine = _engine();
+    final maya = engine.conversations.first;
+    final old = DateTime.now().millisecondsSinceEpoch - 86400000;
+    maya.messages
+      ..clear()
+      ..addAll([
+        for (var i = 1; i <= 80; i++)
+          ChatMessage(
+            mine: false,
+            seq: i,
+            ts: old + i * 61000,
+            text: i == 2 ? 'The very old one' : 'Line $i',
+          ),
+        ChatMessage(
+          mine: true,
+          seq: 1,
+          ts: old + 81 * 61000,
+          text: 'About that',
+          reply: const MessageRef(mine: false, seq: 2),
+        ),
+      ]);
+    await _show(tester, engine, ChatPage(engine: engine, conversation: maya));
+    // Too far up to be on the screen, or even built
+    expect(find.text('Line 3'), findsNothing);
+    expect(find.byTooltip('Latest messages').hitTestable(), findsNothing);
+    // The quote shows how it began; a tap goes there
+    await tester.tap(find.text('The very old one'));
+    await tester.pumpAndSettle();
+    expect(find.text('Line 3'), findsOneWidget);
+    expect(find.text('The very old one').hitTestable(), findsOneWidget);
+    // Away from the newest message, a button leads back
+    await tester.pump(const Duration(seconds: 2));
+    await tester.tap(find.byTooltip('Latest messages'));
+    await tester.pumpAndSettle();
+    expect(find.text('About that'), findsOneWidget);
+    expect(find.text('Line 3'), findsNothing);
+    await _close(tester);
+  });
+
+  testWidgets('what is typed and not sent waits in the conversation', (
+    tester,
+  ) async {
+    final engine = _engine();
+    final maya = engine.conversations.first..unread = 0;
+    await _show(tester, engine, ChatPage(engine: engine, conversation: maya));
+    await tester.enterText(find.byType(TextField), 'Half a thought');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(maya.draft, 'Half a thought');
+    await _close(tester);
+    // The list says so, and the conversation has it back
+    await _show(tester, engine, ContactsPage(engine: engine));
+    expect(find.textContaining('Draft: ', findRichText: true), findsOneWidget);
+    await _close(tester);
+    await _show(tester, engine, ChatPage(engine: engine, conversation: maya));
+    expect(find.text('Half a thought'), findsOneWidget);
+    expect(find.byTooltip('Send'), findsOneWidget);
+    await _close(tester);
+  });
+
+  testWidgets('a message can be forwarded to another conversation', (
+    tester,
+  ) async {
+    final engine = _engine();
+    final maya = engine.conversations.first;
+    await _show(tester, engine, ChatPage(engine: engine, conversation: maya));
+    await tester.longPress(find.text('Hello there'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Forward'));
+    await tester.pumpAndSettle();
+    expect(find.text('Send to…'), findsOneWidget);
     await _close(tester);
   });
 

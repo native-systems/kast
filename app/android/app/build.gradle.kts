@@ -10,7 +10,9 @@ plugins {
 // never committed, names the keystore and its passwords.
 val keyProperties = Properties()
 val keyPropertiesFile = rootProject.file("key.properties")
-val hasReleaseKey = keyPropertiesFile.exists()
+// KAST_DEBUG_SIGNED in the environment keeps the debug key anyway, for a
+// build that goes over a debug-signed one on a test phone.
+val hasReleaseKey = keyPropertiesFile.exists() && System.getenv("KAST_DEBUG_SIGNED") == null
 if (hasReleaseKey) {
     keyPropertiesFile.inputStream().use { keyProperties.load(it) }
 }
