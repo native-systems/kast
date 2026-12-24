@@ -798,6 +798,14 @@ struct Message {
     /// About a private relay for this conversation
     #[serde(default, skip_serializing_if = "Option::is_none")]
     r: Option<RelayCtl>,
+    /// The earlier message this one answers: `s` is its number and `a` its
+    /// writer, as a side of the record or, in a group, a head record's tag
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    re: Option<serde_json::Value>,
+    /// A reaction to an earlier message, named the same way: `e` is the
+    /// emoji, empty to take it off again
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rx: Option<serde_json::Value>,
 }
 
 /// What a contact says about themselves.
@@ -833,6 +841,10 @@ struct Inner {
     text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     m: Option<Media>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    re: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rx: Option<serde_json::Value>,
 }
 
 /// How a conversation's extra layer is set up on this side.
@@ -944,8 +956,14 @@ fn seal_extra(
     m: Option<Media>,
 ) -> AnyResult<Extra> {
     let b64 = &data_encoding::BASE64;
-    let inner =
-        serde_json::to_vec(&Inner { c: contact.id.clone(), seq, text: text.to_owned(), m })?;
+    let inner = serde_json::to_vec(&Inner {
+        c: contact.id.clone(),
+        seq,
+        text: text.to_owned(),
+        m,
+        re: None,
+        rx: None,
+    })?;
     let kind = conf.kind.as_str();
     if kind == "pgp" {
         let to = conf.peer_key.as_deref().ok_or("the contact's OpenPGP key is not set")?;
@@ -985,14 +1003,14 @@ fn seal_extra(
     Ok(Extra { t: kind.to_owned(), n: b64.encode(nonce.as_ref()), e, d: b64.encode(&body) })
 }
 
-/// Open a message's extra layer. Returns the text, the picture and a note on
-/// what protected it.
+/// Open a message's extra layer. Returns what it held and a note on what
+/// protected it.
 fn open_extra(
     api: &VeilidAPI,
     contact: &Contact,
     seq: u64,
     x: &Extra,
-) -> AnyResult<(String, Option<Media>, String)> {
+) -> AnyResult<(Inner, String)> {
     use ml_kem::kem::Decapsulate;
     let b64 = &data_encoding::BASE64;
     let conf = contact.extra.as_ref().filter(|c| c.kind == x.t).ok_or_else(|| {
@@ -1045,7 +1063,7 @@ fn open_extra(
     if inner.c != contact.id || inner.seq != seq {
         return Err("it was made for another message".into());
     }
-    Ok((inner.text, inner.m, note))
+    Ok((inner, note))
 }
 
 /// A picture or file held outside the message, encrypted with a key of its own.
@@ -1326,13 +1344,30 @@ fn silent(msg: &Message, from: &str) -> bool {
         status(format!("{from} deleted their message #{seq}"));
         return true;
     }
+    if let Some(rx) = &msg.rx {
+        // Only said: this client keeps no history to put it on
+        let emoji: String =
+            rx["e"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(16).collect();
+        let seq = rx["s"].as_u64().unwrap_or(0);
+        status(if emoji.is_empty() {
+            format!("{from} took back their reaction to message #{seq}")
+        } else {
+            format!("{from} reacted {emoji} to message #{seq}")
+        });
+        return true;
+    }
     msg.r.is_some()
         || (msg.text.is_empty() && msg.m.is_none() && msg.x.is_none() && msg.g.is_none())
 }
 
 fn shown(node: &Node, msg: &Message, relay: Option<&RelayConf>) -> String {
+    // An answer says which message it answers, by number
+    let answers = match msg.re.as_ref().and_then(|re| re["s"].as_u64()) {
+        Some(seq) => format!("[answers #{seq}] "),
+        None => String::new(),
+    };
     let Some(m) = &msg.m else {
-        return msg.text.clone();
+        return format!("{answers}{}", msg.text);
     };
     // Called from code that is not async: wait here for the fetch
     let fetched = tokio::task::block_in_place(|| {
@@ -1344,9 +1379,9 @@ fn shown(node: &Node, msg: &Message, relay: Option<&RelayConf>) -> String {
         Err(e) => format!("[{what} could not be fetched: {e}]"),
     };
     if msg.text.is_empty() {
-        picture
+        format!("{answers}{picture}")
     } else {
-        format!("{picture} {}", msg.text)
+        format!("{answers}{picture} {}", msg.text)
     }
 }
 
@@ -2352,9 +2387,16 @@ impl Chat {
                 // Open the extra layer, or say plainly that it is missing
                 let (msg, mark) = match (&msg.x, &self.contact.extra) {
                     (Some(x), _) => match open_extra(&self.node.api, &self.contact, msg.seq, x) {
-                        Ok((text, m, note)) => {
-                            (Message { text, m, ..msg.clone() }, format!("[extra: {note}] "))
-                        }
+                        Ok((inner, note)) => (
+                            Message {
+                                text: inner.text,
+                                m: inner.m,
+                                re: inner.re,
+                                rx: inner.rx,
+                                ..msg.clone()
+                            },
+                            format!("[extra: {note}] "),
+                        ),
                         Err(e) => (
                             Message { text: String::new(), m: None, ..msg.clone() },
                             format!("[this message cannot be read: {e}] "),
@@ -2536,6 +2578,8 @@ impl Chat {
                 d: None,
                 p: self.pending_profile.take(),
                 r: None,
+                re: None,
+                rx: None,
             },
             _ if self.pending_relay.is_some() => Message {
                 seq,
@@ -2547,6 +2591,8 @@ impl Chat {
                 d: None,
                 p: None,
                 r: self.pending_relay.take(),
+                re: None,
+                rx: None,
             },
             // A request to delete carries nothing to protect
             _ if d.is_some() => Message {
@@ -2559,6 +2605,8 @@ impl Chat {
                 d,
                 p: None,
                 r: None,
+                re: None,
+                rx: None,
             },
             (Some(conf), None) => {
                 let x = seal_extra(&self.node.api, &self.contact, conf, seq, text, m)?;
@@ -2572,6 +2620,8 @@ impl Chat {
                     d: None,
                     p: None,
                     r: None,
+                    re: None,
+                    rx: None,
                 }
             }
             _ => Message {
@@ -2584,6 +2634,8 @@ impl Chat {
                 d: None,
                 p: None,
                 r: None,
+                re: None,
+                rx: None,
             },
         };
         let env = seal(&self.node.api, &self.contact, &serde_json::to_vec(&msg)?)?;
@@ -2944,6 +2996,8 @@ impl GroupChat {
             d: None,
             p: None,
             r: None,
+            re: None,
+            rx: None,
         };
         let mut bytes = serde_json::to_vec(&msg)?;
         if self.group.key.is_some() {

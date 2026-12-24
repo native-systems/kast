@@ -99,6 +99,19 @@ sequence number:
 - *dht*: the message is written to the sender's side of the record. The peer
   reads it whenever it is next online.
 
+**Replies and reactions.** Both name an earlier message by its number and
+its writer: `{"s": <number>, "a": <writer>}`, where the writer is the side of
+the record (0 or 1) in a conversation, and in a group the tag of the writer's
+head record, the first 16 hex digits of the SHA-256 of its key as text. A
+member is also recognised by the tag of the record they had before the
+group's last move. A reply is an ordinary message that carries this as `re`.
+A reaction is a message with empty text that carries it as `rx`, with `e`:
+the emoji, or an empty string to take the reaction back. Each person has one
+reaction per message, so a new one replaces the last. With extra encryption,
+`re` and `rx` travel inside it beside the text, and a reaction that arrives
+outside it is ignored. Nothing of the quoted message is sent: each app shows
+its own copy, and says so when it has none.
+
 ## Pictures, files and relays
 
 A picture or file is encrypted with a fresh random key (Veilid's

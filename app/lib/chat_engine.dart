@@ -90,6 +90,33 @@ class VoiceNow {
 /// Start of the address of a picture kept in a DHT record, not on a server
 const inDht = 'veilid:';
 
+/// One message as another names it, to answer it or to react to it: whose
+/// it is and its number among that person's messages
+class MessageRef {
+  const MessageRef({required this.mine, required this.seq, this.from});
+
+  factory MessageRef.fromJson(Map<String, dynamic> j) => MessageRef(
+    mine: (j['me'] as bool?) ?? false,
+    seq: j['s'] as int,
+    from: j['f'] as String?,
+  );
+
+  /// The message [m] itself
+  MessageRef.of(ChatMessage m) : mine = m.mine, seq = m.seq, from = m.from;
+
+  final bool mine;
+  final int seq;
+
+  /// In a group, the name of the member who wrote it, unless it is ours
+  final String? from;
+
+  Map<String, dynamic> toJson() => {'s': seq, if (mine) 'me': true, 'f': ?from};
+}
+
+/// The longest reaction taken from the other side, in UTF-16 units: room for
+/// an emoji made of several joined ones
+const maxReaction = 32;
+
 class ChatMessage {
   ChatMessage({
     required this.mine,
@@ -103,6 +130,8 @@ class ChatMessage {
     this.extra,
     this.event = false,
     this.quiet = false,
+    this.reply,
+    this.myReaction,
   });
 
   factory ChatMessage.fromJson(Map<String, dynamic> j) => ChatMessage(
@@ -120,7 +149,11 @@ class ChatMessage {
     quiet:
         (j['q'] as bool?) ??
         ((j['ev'] as bool?) ?? false) && !_noticed(j['text'] as String),
-  );
+    reply: j['re'] is Map<String, dynamic>
+        ? MessageRef.fromJson(j['re'] as Map<String, dynamic>)
+        : null,
+    myReaction: j['rm'] as String?,
+  )..reactions.addAll(((j['rt'] as Map?) ?? const {}).cast<String, String>());
 
   static bool _noticed(String text) =>
       text.toLowerCase().contains('call') ||
@@ -143,6 +176,20 @@ class ChatMessage {
 
   /// In a group, the name of the member who sent it
   final String? from;
+
+  /// The earlier message this one answers
+  final MessageRef? reply;
+
+  /// The emoji we put on this message
+  String? myReaction;
+
+  /// The emoji the others put on it: by member name in a group, and under
+  /// the empty name for the contact of a conversation
+  final Map<String, String> reactions = {};
+
+  /// Whether it can be answered and reacted to: something a person said,
+  /// that was sent and could be read
+  bool get answerable => !event && !broken && keyLabel == null && seq > 0;
 
   /// A picture: where its encrypted form is held, and the key to it
   final Map<String, dynamic>? media;
@@ -255,6 +302,9 @@ class ChatMessage {
     if (extra != null) 'x': extra,
     if (event) 'ev': true,
     if (event) 'q': quiet,
+    're': ?reply?.toJson(),
+    'rm': ?myReaction,
+    if (reactions.isNotEmpty) 'rt': reactions,
   };
 }
 
@@ -696,6 +746,86 @@ class Conversation {
 
   int get peerSide => 1 - side;
 
+  /// The message another one names, if this phone still has it
+  ChatMessage? find(MessageRef r) {
+    for (var i = messages.length - 1; i >= 0; i--) {
+      final m = messages[i];
+      if (m.seq == r.seq &&
+          m.mine == r.mine &&
+          !m.event &&
+          (r.mine || m.from == r.from)) {
+        return m;
+      }
+    }
+    return null;
+  }
+
+  /// How a message is named to the other side: its number and who wrote
+  /// it. In a conversation that is the writer's side of the record; in a
+  /// group, the tag of the writer's head record. Null for a group member
+  /// who is no longer known.
+  Map<String, dynamic>? wireRef(ChatMessage m) {
+    final g = group;
+    if (g == null) {
+      return {'s': m.seq, 'a': m.mine ? side : peerSide};
+    }
+    if (m.mine) {
+      return {'s': m.seq, 'a': headTag(record)};
+    }
+    final member = [
+      ...g.members.values,
+      ...g.old.values,
+    ].where((o) => o.name == m.from).firstOrNull;
+    return member == null ? null : {'s': m.seq, 'a': headTag(member.head)};
+  }
+
+  /// The message the other side names with [wire], in this phone's terms;
+  /// null if it makes no sense here.
+  MessageRef? readRef(Object? wire) {
+    if (wire is! Map<String, dynamic>) return null;
+    final seq = wire['s'];
+    final author = wire['a'];
+    if (seq is! int || seq < 1) return null;
+    final g = group;
+    if (g == null) {
+      return author == side || author == peerSide
+          ? MessageRef(mine: author == side, seq: seq)
+          : null;
+    }
+    if (author is! String) return null;
+    if (author == headTag(record)) return MessageRef(mine: true, seq: seq);
+    final member = [
+      ...g.members.values,
+      ...g.old.values,
+    ].where((o) => headTag(o.head) == author || o.was == author).firstOrNull;
+    return member == null
+        ? null
+        : MessageRef(mine: false, seq: seq, from: member.name);
+  }
+
+  /// Someone else put an emoji on a message, or with an empty one took
+  /// theirs off; [from] is the member's name in a group. Returns the
+  /// message, or null if nothing changed.
+  ChatMessage? takeReaction(Map<String, dynamic> rx, String? from) {
+    final ref = readRef(rx);
+    final emoji = rx['e'];
+    final m = ref == null ? null : find(ref);
+    if (m == null ||
+        !m.answerable ||
+        emoji is! String ||
+        emoji.length > maxReaction ||
+        emoji.contains(RegExp(r'[\x00-\x20\x7f]'))) {
+      return null;
+    }
+    final who = from ?? '';
+    if (emoji.isEmpty) {
+      return m.reactions.remove(who) == null ? null : m;
+    }
+    if (m.reactions[who] == emoji) return null;
+    m.reactions[who] = emoji;
+    return m;
+  }
+
   /// The newest thing worth showing for the conversation in a list: a
   /// message, a call, or an event the user has to know about. Bookkeeping
   /// events only count when there is nothing else.
@@ -916,6 +1046,16 @@ class ChatEngine extends ChangeNotifier {
 
   /// Whether chat bubbles show how each message travelled
   bool showDetails = false;
+
+  /// The setting: 'light', 'dark', or 'system' to follow the phone. On its
+  /// own so that changing it redraws the app, and nothing else does.
+  final theme = ValueNotifier<String>('system');
+
+  Future<void> setTheme(String value) async {
+    theme.value = value;
+    await _saveProfile();
+    notifyListeners();
+  }
 
   /// Whether a new message brings an archived conversation back to the main list
   bool unarchiveOnMessage = true;
@@ -1182,6 +1322,11 @@ class ChatEngine extends ChangeNotifier {
         ((j['metered_allowed'] as bool?) ?? false);
     _askedMetered = (j['metered_asked'] as bool?) ?? false;
     showDetails = (j['show_details'] as bool?) ?? false;
+    theme.value = switch (j['theme']) {
+      'light' => 'light',
+      'dark' => 'dark',
+      _ => 'system',
+    };
     hidePresence = (j['hide_presence'] as bool?) ?? false;
     if (j['home_relay'] case final Map<String, dynamic> home) {
       homeRelayUrl = home['url'] as String?;
@@ -1252,6 +1397,7 @@ class ChatEngine extends ChangeNotifier {
     'metered_allowed': allowMetered,
     'metered_asked': _askedMetered,
     'show_details': showDetails,
+    'theme': theme.value,
     'hide_presence': hidePresence,
     'unarchive_on_message': unarchiveOnMessage,
     if (relaysOverTor) 'relays_over_tor': true,
@@ -2164,8 +2310,10 @@ class ChatEngine extends ChangeNotifier {
     Conversation c,
     int seq,
     String text,
-    Map<String, dynamic>? media,
-  ) async {
+    Map<String, dynamic>? media, {
+    Map<String, dynamic>? reply,
+    Map<String, dynamic>? react,
+  }) async {
     final kind = c.extraKind!;
     if (!extraReady(c)) {
       throw StateError('extra encryption is not fully set up');
@@ -2175,6 +2323,8 @@ class ChatEngine extends ChangeNotifier {
       'seq': seq,
       'text': text,
       'm': ?media,
+      're': ?reply,
+      'rx': ?react,
     });
     if (kind == 'pgp') {
       final (peer, own, pass) = (c.extraPeerKey!, pgpKey!, pgpPassphrase!);
@@ -2206,8 +2356,8 @@ class ChatEngine extends ChangeNotifier {
     };
   }
 
-  /// Open a message's extra layer: its text and its picture.
-  Future<(String, Map<String, dynamic>?)> _openExtra(
+  /// Open a message's extra layer: its text, its picture, and all it held.
+  Future<(String, Map<String, dynamic>?, Map<String, dynamic>)> _openExtra(
     Conversation c,
     int seq,
     Map<String, dynamic> x,
@@ -2258,7 +2408,11 @@ class ChatEngine extends ChangeNotifier {
     if (inner['c'] != c.id || inner['seq'] != seq) {
       throw StateError('made for another message');
     }
-    return (inner['text'] as String, inner['m'] as Map<String, dynamic>?);
+    return (
+      inner['text'] as String,
+      inner['m'] as Map<String, dynamic>?,
+      inner,
+    );
   }
 
   Future<void> setShowDetails(bool value) async {
@@ -3528,19 +3682,30 @@ class ChatEngine extends ChangeNotifier {
         : 'Added you to the group “${ctl['name']}”';
     var media = ctl == null ? msg['m'] as Map<String, dynamic>? : null;
     String? extra;
+    // Where an answer or a reaction is said: inside the extra layer when
+    // the message has one
+    var said = msg;
     if (ctl == null) {
       final x = msg['x'] as Map<String, dynamic>?;
       if (x != null) {
         try {
-          (text, media) = await _openExtra(c, seq, x);
+          (text, media, said) = await _openExtra(c, seq, x);
           extra = x['t'] as String;
         } on Object catch (e) {
           _log('${c.name}: #$seq extra encryption not opened: $e');
           text = '';
           media = null;
+          said = const {};
           // They turned the layer on and we have not, or not the same one:
           // that is something to finish here, not a damaged message
           extra = x['t'] != c.extraKind || !extraReady(c) ? 'notset' : 'failed';
+        }
+      } else if (msg['rx'] != null) {
+        if (c.extraKind != null) {
+          // Like a message, a reaction is only taken inside the layer
+          _log('${c.name}: #$seq is a reaction outside the extra encryption');
+          await _saveProfile();
+          return;
         }
       } else if (text.isEmpty && media == null) {
         // Sent in place of a message whose extra encryption failed, so that
@@ -3564,6 +3729,12 @@ class ChatEngine extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    if (said['rx'] case final Map<String, dynamic> rx) {
+      _reacted(c, rx, null);
+      await _saveProfile();
+      notifyListeners();
+      return;
+    }
     c.messages.add(
       ChatMessage(
         mine: false,
@@ -3573,6 +3744,7 @@ class ChatEngine extends ChangeNotifier {
         info: 'via $path, $lag ms',
         media: media,
         extra: extra,
+        reply: c.readRef(said['re']),
       ),
     );
     _autoFetch(c.messages.last);
@@ -3819,6 +3991,12 @@ class ChatEngine extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    if (msg['rx'] case final Map<String, dynamic> rx) {
+      _reacted(c, rx, m.name);
+      await _saveProfile();
+      notifyListeners();
+      return;
+    }
     final ts = msg['ts'] as int;
     final lag = _nowMs() - ts;
     final text = msg['text'] as String;
@@ -3831,6 +4009,7 @@ class ChatEngine extends ChangeNotifier {
         info: 'via dht, $lag ms',
         from: m.name,
         media: msg['m'] as Map<String, dynamic>?,
+        reply: c.readRef(msg['re']),
       ),
     );
     _autoFetch(c.messages.last);
@@ -4289,11 +4468,16 @@ class ChatEngine extends ChangeNotifier {
 
   /// How many bytes too long a message is for a conversation; 0 if it fits.
   /// The limit is on the stored, encrypted form, so this works that size out.
-  int excessBytes(Conversation c, String text) {
+  /// With [reply], room is kept for naming the message it answers.
+  int excessBytes(Conversation c, String text, {bool reply = false}) {
     final trimmed = text.trim();
-    final plain = utf8
-        .encode(jsonEncode({'seq': c.nextSeq, 'ts': _nowMs(), 'text': trimmed}))
-        .length;
+    final plain =
+        utf8
+            .encode(
+              jsonEncode({'seq': c.nextSeq, 'ts': _nowMs(), 'text': trimmed}),
+            )
+            .length +
+        (reply ? 48 : 0);
     if (c.isGroup) {
       // Sealed with the group key: its tag, base64 and a small envelope
       final stored = c.group!.key == null
@@ -5712,6 +5896,53 @@ class ChatEngine extends ChangeNotifier {
     }
   }
 
+  // ---------------------------------------------------------------- reactions
+  /// Put [emoji] on a message, where the others see it; the emoji already
+  /// there takes it off again. Returns what stands in the way, or null.
+  Future<String?> react(Conversation c, ChatMessage m, String emoji) async {
+    if (!c.open ||
+        !c.peerJoined ||
+        offline ||
+        meteredHold ||
+        link != Link.online ||
+        (c.group?.closed ?? false)) {
+      return 'Connect first to react';
+    }
+    if (!extraReady(c)) {
+      return 'Extra encryption is not fully set up';
+    }
+    final ref = c.wireRef(m);
+    if (ref == null || !m.answerable) {
+      return 'This message cannot be reacted to';
+    }
+    final next = m.myReaction == emoji ? null : emoji;
+    m.myReaction = next;
+    unawaited(_post(c, '', react: {...ref, 'e': next ?? ''}));
+    return null;
+  }
+
+  /// A reaction arrived; [from] is the member's name in a group.
+  void _reacted(Conversation c, Map<String, dynamic> rx, String? from) {
+    final m = c.takeReaction(rx, from);
+    if (m == null) return;
+    final emoji = rx['e'] as String;
+    _log('${c.name}: ${from ?? c.name} reacted to #${m.seq}');
+    // Worth a notification only when it is about something we said
+    if (!inForeground && m.mine && emoji.isNotEmpty) {
+      unawaited(
+        _native
+            .invokeMethod<void>('notify', {
+              'id': c.notificationId,
+              'title': c.name,
+              'body': _notice(
+                '${from ?? c.name} reacted $emoji to “${m.summary}”',
+              ),
+            })
+            .catchError((Object _) {}),
+      );
+    }
+  }
+
   void _forget(Conversation c, ChatMessage m) {
     c.messages.remove(m);
     final f = m.file;
@@ -5855,6 +6086,7 @@ class ChatEngine extends ChangeNotifier {
     void Function(String)? progress,
     String? fileName,
     int? voiceMs,
+    ChatMessage? reply,
   }) async {
     final what = voiceMs != null
         ? 'voice message'
@@ -5961,16 +6193,18 @@ class ChatEngine extends ChangeNotifier {
         if (count > 0) 'c': count,
       },
       file: file.path,
+      reply: reply,
     );
     return null;
   }
 
-  Future<void> send(Conversation c, String text) async {
+  /// Send what was typed; with [reply], as an answer to that message.
+  Future<void> send(Conversation c, String text, {ChatMessage? reply}) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty) {
       return;
     }
-    if (excessBytes(c, trimmed) > 0) {
+    if (excessBytes(c, trimmed, reply: reply != null) > 0) {
       _log('message too long for this conversation; not sent');
       return;
     }
@@ -5978,7 +6212,7 @@ class ChatEngine extends ChangeNotifier {
       _log('${c.name}: extra encryption is not set up; not sent');
       return;
     }
-    await _post(c, trimmed);
+    await _post(c, trimmed, reply: reply);
   }
 
   /// Send one of our public keys for the extra layer. It is public, and the
@@ -6000,6 +6234,8 @@ class ChatEngine extends ChangeNotifier {
     Map<String, dynamic>? profile,
     Map<String, dynamic>? relay,
     bool hidden = false,
+    ChatMessage? reply,
+    Map<String, dynamic>? react,
   }) async {
     if (!c.open ||
         !c.peerJoined ||
@@ -6010,10 +6246,13 @@ class ChatEngine extends ChangeNotifier {
     }
     final seq = c.nextSeq++;
     final ts = _nowMs();
+    // An answer to a message that cannot be named goes out as a plain one
+    final re = reply != null && reply.answerable ? c.wireRef(reply) : null;
     ChatMessage? entry;
     if (del == null &&
         profile == null &&
         relay == null &&
+        react == null &&
         !hidden &&
         (ctl == null || shown != null)) {
       entry = ChatMessage(
@@ -6024,6 +6263,7 @@ class ChatEngine extends ChangeNotifier {
         info: 'sending…',
         media: media,
         file: file,
+        reply: re == null ? null : MessageRef.of(reply!),
       );
       c.messages.add(entry);
     }
@@ -6038,6 +6278,8 @@ class ChatEngine extends ChangeNotifier {
       'd': ?del,
       'p': ?profile,
       'r': ?relay,
+      're': ?re,
+      'rx': ?react,
     };
     // Group invitations stay outside the extra layer: they carry no text,
     // and the other side must be able to act on them
@@ -6052,7 +6294,10 @@ class ChatEngine extends ChangeNotifier {
       // sequence: it must never go out without the layer
       final empty = <String, dynamic>{'seq': seq, 'ts': ts, 'text': ''};
       try {
-        body = {...empty, 'x': await _sealExtra(c, seq, text, media)};
+        body = {
+          ...empty,
+          'x': await _sealExtra(c, seq, text, media, reply: re, react: react),
+        };
         // The stored form: encryption tag, base64 and the envelope around it
         if (4 * ((utf8.encode(jsonEncode(body)).length + 18) ~/ 3) + 150 >
             c.maxValue) {

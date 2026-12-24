@@ -209,12 +209,22 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
   }
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: engine.theme,
+    builder: (context, theme, _) => _app(theme),
+  );
+
+  Widget _app(String theme) => MaterialApp(
     title: 'Kast',
     navigatorKey: _navigator,
     debugShowCheckedModeBanner: false,
     theme: _theme(Brightness.light),
     darkTheme: _theme(Brightness.dark),
+    themeMode: switch (theme) {
+      'light' => ThemeMode.light,
+      'dark' => ThemeMode.dark,
+      _ => ThemeMode.system,
+    },
     // Above every page: the way back to a call whose page was left
     builder: (context, child) => ListenableBuilder(
       listenable: engine,
@@ -2229,6 +2239,53 @@ class SettingsPage extends StatelessWidget {
 
   String _meteredLabel() => _policyLabel(engine.meteredPolicy);
 
+  static String _themeLabel(String theme) => switch (theme) {
+    'light' => 'Light',
+    'dark' => 'Dark',
+    _ => 'Same as the phone',
+  };
+
+  Future<void> _chooseTheme(BuildContext context) async {
+    final scheme = Theme.of(context).colorScheme;
+    Widget option(BuildContext context, String value, IconData icon) {
+      final selected = engine.theme.value == value;
+      return ListTile(
+        leading: Icon(
+          selected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+          color: selected ? scheme.primary : null,
+        ),
+        title: Text(_themeLabel(value)),
+        trailing: Icon(icon),
+        onTap: () => Navigator.of(context).pop(value),
+      );
+    }
+
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+              child: Text(
+                'Theme',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+            ),
+            option(context, 'system', Icons.brightness_auto_outlined),
+            option(context, 'light', Icons.light_mode_outlined),
+            option(context, 'dark', Icons.dark_mode_outlined),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (choice != null) await engine.setTheme(choice);
+  }
+
   Future<void> _chooseMetered(BuildContext context) async {
     final scheme = Theme.of(context).colorScheme;
     Widget option(BuildContext context, MeteredPolicy value, String hint) {
@@ -2690,6 +2747,15 @@ class SettingsPage extends StatelessWidget {
                   'conversation.',
                 ),
               ),
+              _section(context, 'Appearance'),
+              ListTile(
+                contentPadding: pad,
+                leading: const Icon(Icons.palette_outlined),
+                title: const Text('Theme'),
+                subtitle: Text(_themeLabel(engine.theme.value)),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _chooseTheme(context),
+              ),
               _section(context, 'Conversations'),
               SwitchListTile(
                 contentPadding: pad,
@@ -2851,6 +2917,22 @@ class _ChatPageState extends State<ChatPage> {
   // Whether something is typed: the send button then replaces the microphone
   bool _hasText = false;
 
+  // The message being answered by what is typed, recorded or attached next
+  ChatMessage? _replyTo;
+
+  void _reply(ChatMessage m) {
+    setState(() => _replyTo = m);
+    _messageFocus.requestFocus();
+  }
+
+  /// The message being answered, to send with the next one: once
+  ChatMessage? _takeReply() {
+    final m = _replyTo;
+    if (m == null) return null;
+    setState(() => _replyTo = null);
+    return conv.messages.contains(m) ? m : null;
+  }
+
   // A voice message being recorded: how long it is and how loud right now
   bool _recording = false;
   int _recordedMs = 0;
@@ -2970,7 +3052,7 @@ class _ChatPageState extends State<ChatPage> {
   void _send() {
     final text = _textController.text;
     if (text.trim().isEmpty) return;
-    final excess = engine.excessBytes(conv, text);
+    final excess = engine.excessBytes(conv, text, reply: _replyTo != null);
     if (excess > 0) {
       // Leave the text in the field so it can be shortened or split
       ScaffoldMessenger.of(context).showSnackBar(
@@ -2981,7 +3063,7 @@ class _ChatPageState extends State<ChatPage> {
     _textController.clear();
     // Keep the keyboard up so several messages can be typed in a row
     _messageFocus.requestFocus();
-    unawaited(engine.send(conv, text));
+    unawaited(engine.send(conv, text, reply: _takeReply()));
   }
 
   Future<void> _pickPicture() async {
@@ -3111,6 +3193,7 @@ class _ChatPageState extends State<ChatPage> {
       path,
       fileName: fileName,
       voiceMs: voiceMs,
+      reply: _takeReply(),
       progress: (note) {
         if (mounted) setState(() => _pictureNote = note);
       },
@@ -3247,7 +3330,7 @@ class _ChatPageState extends State<ChatPage> {
           items.add(
             _Notice(
               label: '$notice · ${_time(context, m.ts)}',
-              onTap: () => _messageMenu(context, engine, conv, m),
+              onTap: (context) => _messageMenu(context, engine, conv, m),
             ),
           );
           continue;
@@ -3263,6 +3346,7 @@ class _ChatPageState extends State<ChatPage> {
               conv: conv,
               message: m,
               showDetails: engine.showDetails,
+              onReply: closed || !conv.peerJoined ? null : _reply,
               first: i == 0 || !together(all[i - 1], m),
               last: i == all.length - 1 || !together(m, all[i + 1]),
             ),
@@ -3388,6 +3472,13 @@ class _ChatPageState extends State<ChatPage> {
                         ),
                       ),
               ),
+              if (_replyTo case final replyTo?
+                  when conv.messages.contains(replyTo))
+                _ReplyStrip(
+                  conv: conv,
+                  message: replyTo,
+                  onCancel: () => setState(() => _replyTo = null),
+                ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(4, 4, 8, 8),
                 child: _recording
@@ -3535,7 +3626,9 @@ class _Notice extends StatelessWidget {
   const _Notice({required this.label, this.onTap});
 
   final String label;
-  final VoidCallback? onTap;
+
+  /// Called with the notice's own place on the screen
+  final void Function(BuildContext)? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -3545,7 +3638,7 @@ class _Notice extends StatelessWidget {
         padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 24),
         child: InkWell(
           borderRadius: BorderRadius.circular(12),
-          onTap: onTap,
+          onTap: onTap == null ? null : () => onTap!(context),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             child: Text(
@@ -3569,12 +3662,20 @@ class _Bubble extends StatelessWidget {
     required this.showDetails,
     required this.first,
     required this.last,
+    this.onReply,
   });
 
   final ChatEngine engine;
   final Conversation conv;
   final ChatMessage message;
   final bool showDetails;
+
+  /// Starts an answer to a message; null where none can be written
+  final void Function(ChatMessage)? onReply;
+
+  /// The menu, beside the piece of the message that was pressed
+  void _menu(BuildContext context) =>
+      _messageMenu(context, engine, conv, message, onReply: onReply);
 
   /// Whether the message starts, and ends, a run of messages sent together
   final bool first;
@@ -3592,6 +3693,21 @@ class _Bubble extends StatelessWidget {
     'unreadable' => 'This message could not be read',
     _ => message.keyLabel ?? message.text,
   };
+
+  /// The bubble's words, under the message they answer if there is one
+  Widget _withQuote(MessageRef? reply, Widget words) => reply == null
+      ? words
+      : IntrinsicWidth(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _Quote(conv: conv, reply: reply, onPrimary: message.mine),
+              const SizedBox(height: 6),
+              words,
+            ],
+          ),
+        );
 
   /// Corners are large on the outside of a run and small where two of its
   /// pieces meet, on the sender's side.
@@ -3662,52 +3778,69 @@ class _Bubble extends StatelessWidget {
               ),
             ),
           ),
+        if (message.reply case final reply? when picture)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 2),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 260),
+              child: _Quote(conv: conv, reply: reply, onPrimary: false),
+            ),
+          ),
         if (picture)
-          GestureDetector(
-            onLongPress: () => _messageMenu(context, engine, conv, message),
-            child: message.isVoice
-                ? _VoiceTile(
-                    engine: engine,
-                    message: message,
-                    shape: _shape(top: first, bottom: last && !words),
-                  )
-                : message.isFile
-                ? _FileTile(
-                    engine: engine,
-                    message: message,
-                    shape: _shape(top: first, bottom: last && !words),
-                  )
-                : _Picture(
-                    engine: engine,
-                    message: message,
-                    shape: _shape(top: first, bottom: last && !words),
-                  ),
+          Builder(
+            builder: (context) => GestureDetector(
+              onLongPress: () => _menu(context),
+              child: message.isVoice
+                  ? _VoiceTile(
+                      engine: engine,
+                      message: message,
+                      shape: _shape(top: first, bottom: last && !words),
+                    )
+                  : message.isFile
+                  ? _FileTile(
+                      engine: engine,
+                      message: message,
+                      shape: _shape(top: first, bottom: last && !words),
+                    )
+                  : _Picture(
+                      engine: engine,
+                      message: message,
+                      shape: _shape(top: first, bottom: last && !words),
+                    ),
+            ),
           ),
         if (picture && words) const SizedBox(height: 2),
         if (words || !picture)
-          GestureDetector(
-            onTap: () => _messageMenu(context, engine, conv, message),
-            onLongPress: () => _messageMenu(context, engine, conv, message),
-            child: Container(
-              constraints: BoxConstraints(
-                maxWidth: MediaQuery.sizeOf(context).width * 0.78,
-              ),
-              padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
-              decoration: BoxDecoration(
-                color: mine ? scheme.primary : scheme.surfaceContainerHigh,
-                borderRadius: _shape(top: first && !picture, bottom: last),
-              ),
-              child: Text(
-                _shown,
-                style: text.bodyLarge?.copyWith(
-                  color: mine ? scheme.onPrimary : scheme.onSurface,
-                  fontStyle: message.broken || message.keyLabel != null
-                      ? FontStyle.italic
-                      : null,
+          Builder(
+            builder: (context) => GestureDetector(
+              onTap: () => _menu(context),
+              onLongPress: () => _menu(context),
+              child: Container(
+                constraints: BoxConstraints(
+                  maxWidth: MediaQuery.sizeOf(context).width * 0.78,
+                ),
+                padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+                decoration: BoxDecoration(
+                  color: mine ? scheme.primary : scheme.surfaceContainerHigh,
+                  borderRadius: _shape(top: first && !picture, bottom: last),
+                ),
+                child: _withQuote(
+                  picture ? null : message.reply,
+                  Text(
+                    _shown,
+                    style: text.bodyLarge?.copyWith(
+                      color: mine ? scheme.onPrimary : scheme.onSurface,
+                      fontStyle: message.broken || message.keyLabel != null
+                          ? FontStyle.italic
+                          : null,
+                    ),
+                  ),
                 ),
               ),
             ),
           ),
+        if (message.myReaction != null || message.reactions.isNotEmpty)
+          _Reactions(engine: engine, conv: conv, message: message),
         if (message.extra == 'missing')
           Padding(
             padding: const EdgeInsets.fromLTRB(6, 3, 6, 0),
@@ -3767,6 +3900,193 @@ class _Bubble extends StatelessWidget {
             ),
           ),
       ],
+    );
+  }
+}
+
+/// The emoji put on a message, under it: one pill for each, with how many
+/// people chose it. A tap adds ours to it, or takes ours off.
+class _Reactions extends StatelessWidget {
+  const _Reactions({
+    required this.engine,
+    required this.conv,
+    required this.message,
+  });
+
+  final ChatEngine engine;
+  final Conversation conv;
+  final ChatMessage message;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final counts = <String, int>{};
+    for (final e in [?message.myReaction, ...message.reactions.values]) {
+      counts[e] = (counts[e] ?? 0) + 1;
+    }
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 3, 4, 0),
+      child: Wrap(
+        spacing: 4,
+        runSpacing: 4,
+        children: [
+          for (final MapEntry(key: emoji, value: count) in counts.entries)
+            Material(
+              color: emoji == message.myReaction
+                  ? scheme.primaryContainer
+                  : scheme.surfaceContainerHigh,
+              shape: StadiumBorder(
+                side: BorderSide(
+                  color: emoji == message.myReaction
+                      ? scheme.primary
+                      : scheme.outlineVariant,
+                ),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: () => _react(context, engine, conv, message, emoji),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  child: Text(
+                    count > 1 ? '$emoji $count' : emoji,
+                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                      color: emoji == message.myReaction
+                          ? scheme.onPrimaryContainer
+                          : scheme.onSurface,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Whose message it is, in words
+String _author(Conversation conv, bool mine, String? from) =>
+    mine ? 'You' : from ?? conv.name;
+
+/// The message that another one answers, in short: who said it and how it
+/// began
+class _Quote extends StatelessWidget {
+  const _Quote({
+    required this.conv,
+    required this.reply,
+    required this.onPrimary,
+  });
+
+  final Conversation conv;
+  final MessageRef reply;
+
+  /// Whether it sits inside one of our own bubbles, which has the accent's
+  /// colour
+  final bool onPrimary;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final fg = onPrimary ? scheme.onPrimary : scheme.onSurface;
+    final accent = onPrimary ? scheme.onPrimary : scheme.primary;
+    final target = conv.find(reply);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(8, 5, 10, 6),
+        decoration: BoxDecoration(
+          color: fg.withValues(alpha: onPrimary ? 0.16 : 0.07),
+          border: Border(left: BorderSide(color: accent, width: 3)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              _author(conv, reply.mine, reply.from),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: text.labelMedium?.copyWith(
+                color: accent,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            Text(
+              target?.summary ?? 'Message no longer on this phone',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: text.bodySmall?.copyWith(
+                color: fg.withValues(alpha: 0.85),
+                fontStyle: target == null ? FontStyle.italic : null,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Above the message field while an answer is being written: what it answers
+class _ReplyStrip extends StatelessWidget {
+  const _ReplyStrip({
+    required this.conv,
+    required this.message,
+    required this.onCancel,
+  });
+
+  final Conversation conv;
+  final ChatMessage message;
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 4, 0),
+      child: Row(
+        children: [
+          Icon(Icons.reply, size: 20, color: scheme.primary),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  message.mine
+                      ? 'Replying to yourself'
+                      : 'Replying to ${message.from ?? conv.name}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: text.labelMedium?.copyWith(
+                    color: scheme.primary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                Text(
+                  message.summary,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: text.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: 'Cancel reply',
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.close),
+            onPressed: onCancel,
+          ),
+        ],
+      ),
     );
   }
 }
@@ -4310,55 +4630,66 @@ class _FileTile extends StatelessWidget {
   }
 }
 
-/// What can be done with one message: copy, details, delete
-Future<void> _messageMenu(
+/// Put an emoji on a message, or take ours off, and say so if it cannot be
+Future<void> _react(
   BuildContext context,
   ChatEngine engine,
   Conversation conv,
   ChatMessage message,
+  String emoji,
 ) async {
-  final choice = await showModalBottomSheet<String>(
-    context: context,
-    showDragHandle: true,
-    builder: (context) => SafeArea(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (message.text.isNotEmpty && !message.broken)
-            ListTile(
-              leading: const Icon(Icons.copy_outlined),
-              title: const Text('Copy'),
-              onTap: () => Navigator.of(context).pop('copy'),
-            ),
-          ListTile(
-            leading: const Icon(Icons.info_outline),
-            title: const Text('Message details'),
-            onTap: () => Navigator.of(context).pop('details'),
-          ),
-          ListTile(
-            leading: const Icon(Icons.delete_outline),
-            title: const Text('Delete for me'),
-            subtitle: const Text('Removes it from this phone only'),
-            onTap: () => Navigator.of(context).pop('local'),
-          ),
-          if (message.mine && message.extra != 'failed')
-            ListTile(
-              leading: const Icon(Icons.delete_sweep_outlined),
-              title: const Text('Delete for everyone'),
-              subtitle: Text(
-                conv.isGroup
-                    ? 'Also asks the members’ apps to remove it'
-                    : 'Also asks ${conv.name}’s app to remove it',
-              ),
-              onTap: () => Navigator.of(context).pop('both'),
-            ),
-          const SizedBox(height: 8),
-        ],
-      ),
-    ),
+  final problem = await engine.react(conv, message, emoji);
+  if (problem != null && context.mounted) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(problem)));
+  }
+}
+
+/// What can be done with one message: react, reply, copy, details, delete.
+/// The choices appear beside the message itself, which [context] is.
+Future<void> _messageMenu(
+  BuildContext context,
+  ChatEngine engine,
+  Conversation conv,
+  ChatMessage message, {
+  void Function(ChatMessage)? onReply,
+}) async {
+  // Something said, as opposed to a notice such as a key or an invitation
+  final said =
+      message.answerable &&
+      _noticeOf(conv, message) == null &&
+      !(message.mine && message.extra == 'failed');
+  unawaited(HapticFeedback.mediumImpact());
+  final choice = await _bubbleMenu(
+    context,
+    engine: engine,
+    mine: message.mine && _noticeOf(conv, message) == null,
+    reaction: message.myReaction,
+    reactions: said && onReply != null,
+    actions: [
+      if (said && onReply != null) ('reply', Icons.reply, 'Reply'),
+      if (message.text.isNotEmpty && !message.broken)
+        ('copy', Icons.copy_outlined, 'Copy'),
+      ('details', Icons.info_outline, 'Details'),
+      ('local', Icons.delete_outline, 'Delete for me'),
+      if (message.mine && message.extra != 'failed')
+        ('both', Icons.delete_sweep_outlined, 'Delete for everyone'),
+    ],
   );
   if (choice == null || !context.mounted) return;
+  if (choice.startsWith(_reactChoice)) {
+    await _react(
+      context,
+      engine,
+      conv,
+      message,
+      choice.substring(_reactChoice.length),
+    );
+    return;
+  }
   switch (choice) {
+    case 'reply':
+      onReply?.call(message);
     case 'copy':
       await Clipboard.setData(ClipboardData(text: message.text));
       if (context.mounted) {
@@ -4408,6 +4739,406 @@ Future<void> _messageMenu(
   }
 }
 
+/// How [_bubbleMenu] says that an emoji was chosen: this, then the emoji
+const _reactChoice = 'react:';
+
+/// The reactions one tap away, and the ones behind the "more" button
+const _quickReactions = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+const _moreReactions = [
+  '👍',
+  '👎',
+  '❤️',
+  '🔥',
+  '🎉',
+  '👏',
+  '🙏',
+  '💪',
+  '😂',
+  '🤣',
+  '😊',
+  '😍',
+  '😘',
+  '😉',
+  '😎',
+  '🤗',
+  '😮',
+  '🤔',
+  '🙄',
+  '😅',
+  '😬',
+  '😴',
+  '🤯',
+  '🥳',
+  '😢',
+  '😭',
+  '😡',
+  '😱',
+  '🤦',
+  '🤷',
+  '👀',
+  '💯',
+  '✅',
+  '❌',
+  '❓',
+  '❗',
+  '☕',
+  '🍻',
+  '🌹',
+  '💔',
+];
+
+/// Show a menu beside the widget [anchor] is: a row of reactions on one side
+/// of it and a short list of actions on the other, with the rest of the
+/// screen dimmed. Returns the action chosen, or [_reactChoice] and an emoji.
+///
+/// It is drawn over the page, not as a page of its own, so the keyboard
+/// stays as it is and the message stays where it was pressed.
+Future<String?> _bubbleMenu(
+  BuildContext anchor, {
+  required ChatEngine engine,
+  required bool mine,
+  required bool reactions,
+  required String? reaction,
+  required List<(String, IconData, String)> actions,
+}) {
+  final overlay = Overlay.of(anchor);
+  final route = ModalRoute.of(anchor);
+  final done = Completer<String?>();
+  late final OverlayEntry entry;
+  late final LocalHistoryEntry history;
+  void close(String? choice) {
+    if (done.isCompleted) return;
+    done.complete(choice);
+    entry.remove();
+    history.remove();
+  }
+
+  // The back button closes the menu, not the conversation
+  history = LocalHistoryEntry(onRemove: () => close(null));
+  entry = OverlayEntry(
+    builder: (_) => _BubbleMenu(
+      anchor: anchor,
+      route: route,
+      engine: engine,
+      mine: mine,
+      reactions: reactions,
+      reaction: reaction,
+      actions: actions,
+      onDone: close,
+    ),
+  );
+  route?.addLocalHistoryEntry(history);
+  overlay.insert(entry);
+  return done.future.whenComplete(entry.dispose);
+}
+
+class _BubbleMenu extends StatefulWidget {
+  const _BubbleMenu({
+    required this.anchor,
+    required this.route,
+    required this.engine,
+    required this.mine,
+    required this.reactions,
+    required this.reaction,
+    required this.actions,
+    required this.onDone,
+  });
+
+  final BuildContext anchor;
+  final ModalRoute<dynamic>? route;
+  final ChatEngine engine;
+  final bool mine;
+  final bool reactions;
+  final String? reaction;
+  final List<(String, IconData, String)> actions;
+  final void Function(String?) onDone;
+
+  @override
+  State<_BubbleMenu> createState() => _BubbleMenuState();
+}
+
+class _BubbleMenuState extends State<_BubbleMenu> {
+  /// Where the message is, within the menu's own full-screen box
+  Rect? _rect;
+
+  /// Whether the full set of reactions is shown
+  bool _more = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // New messages move the one the menu belongs to
+    widget.engine.addListener(_changed);
+  }
+
+  @override
+  void dispose() {
+    widget.engine.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  /// Find the message again; it moves when the keyboard does, and it may
+  /// be gone
+  void _measure() {
+    if (!mounted) return;
+    final anchor = widget.anchor;
+    final box = anchor.mounted ? anchor.findRenderObject() : null;
+    final own = context.findRenderObject();
+    if (box is! RenderBox ||
+        !box.attached ||
+        !box.hasSize ||
+        own is! RenderBox ||
+        !(widget.route?.isCurrent ?? true)) {
+      widget.onDone(null);
+      return;
+    }
+    final rect = box.localToGlobal(Offset.zero, ancestor: own) & box.size;
+    if (rect != _rect) setState(() => _rect = rect);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final media = MediaQuery.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _measure());
+    final rect = _rect;
+    // Not placed before the first measure, which the first frame brings
+    if (rect == null) return const SizedBox.expand();
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 140),
+      curve: Curves.easeOut,
+      builder: (context, t, child) => Opacity(opacity: t, child: child),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Semantics(
+            label: 'Close the menu',
+            button: true,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => widget.onDone(null),
+              child: CustomPaint(
+                painter: _Spotlight(
+                  rect.inflate(3),
+                  scheme.scrim.withValues(alpha: 0.45),
+                ),
+              ),
+            ),
+          ),
+          CustomMultiChildLayout(
+            delegate: _MenuPlace(
+              anchor: rect,
+              safe: media.padding + media.viewInsets,
+              right: widget.mine,
+            ),
+            children: [
+              if (widget.reactions)
+                LayoutId(id: _MenuPart.reactions, child: _reactions(scheme)),
+              LayoutId(id: _MenuPart.actions, child: _actions(scheme)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _emoji(ColorScheme scheme, String emoji) {
+    final chosen = emoji == widget.reaction;
+    return Semantics(
+      label: chosen ? 'Remove $emoji' : 'React $emoji',
+      button: true,
+      child: InkResponse(
+        radius: 22,
+        onTap: () => widget.onDone('$_reactChoice$emoji'),
+        child: Container(
+          width: 42,
+          height: 42,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: chosen ? scheme.primaryContainer : null,
+          ),
+          child: ExcludeSemantics(
+            child: Text(emoji, style: const TextStyle(fontSize: 24)),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _reactions(ColorScheme scheme) => Material(
+    elevation: 6,
+    color: scheme.surfaceContainer,
+    surfaceTintColor: Colors.transparent,
+    borderRadius: BorderRadius.circular(_more ? 20 : 28),
+    child: Padding(
+      padding: const EdgeInsets.all(4),
+      child: _more
+          ? ConstrainedBox(
+              // Eight to a row
+              constraints: const BoxConstraints(maxWidth: 8 * 42),
+              child: SingleChildScrollView(
+                child: Wrap(
+                  children: [for (final e in _moreReactions) _emoji(scheme, e)],
+                ),
+              ),
+            )
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final e in _quickReactions) _emoji(scheme, e),
+                // Ours, when it is not one of the usual ones
+                if (widget.reaction case final r?
+                    when !_quickReactions.contains(r))
+                  _emoji(scheme, r),
+                IconButton(
+                  tooltip: 'More reactions',
+                  icon: const Icon(Icons.add_reaction_outlined),
+                  onPressed: () => setState(() => _more = true),
+                ),
+              ],
+            ),
+    ),
+  );
+
+  Widget _actions(ColorScheme scheme) => Material(
+    elevation: 6,
+    color: scheme.surfaceContainer,
+    surfaceTintColor: Colors.transparent,
+    borderRadius: BorderRadius.circular(16),
+    clipBehavior: Clip.antiAlias,
+    child: IntrinsicWidth(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 200),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final (id, icon, label) in widget.actions)
+                InkWell(
+                  onTap: () => widget.onDone(id),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(icon, size: 22, color: scheme.onSurfaceVariant),
+                        const SizedBox(width: 14),
+                        Text(
+                          label,
+                          style: Theme.of(context).textTheme.bodyLarge,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+enum _MenuPart { reactions, actions }
+
+/// Dims everything but the message the menu is about
+class _Spotlight extends CustomPainter {
+  const _Spotlight(this.hole, this.color);
+
+  final Rect hole;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) => canvas.drawPath(
+    Path()
+      ..fillType = PathFillType.evenOdd
+      ..addRect(Offset.zero & size)
+      ..addRRect(RRect.fromRectAndRadius(hole, const Radius.circular(20))),
+    Paint()..color = color,
+  );
+
+  @override
+  bool shouldRepaint(_Spotlight old) => old.hole != hole || old.color != color;
+}
+
+/// Puts the two parts of the menu around the message: reactions above it and
+/// actions below when both fit, otherwise both on the side that has room,
+/// reactions nearest. Over the message only when it leaves no room at all.
+class _MenuPlace extends MultiChildLayoutDelegate {
+  _MenuPlace({required this.anchor, required this.safe, required this.right});
+
+  final Rect anchor;
+
+  /// What the system bars and the keyboard take
+  final EdgeInsets safe;
+
+  /// Whether the menu lines up with the message's right edge: our own
+  final bool right;
+
+  @override
+  void performLayout(Size size) {
+    const gap = 8.0;
+    const edge = 8.0;
+    final top = safe.top + edge;
+    final bottom = math.max(top, size.height - safe.bottom - edge);
+    final width = math.max(0.0, size.width - 2 * edge);
+    var bar = Size.zero;
+    if (hasChild(_MenuPart.reactions)) {
+      bar = layoutChild(
+        _MenuPart.reactions,
+        BoxConstraints.loose(Size(width, (bottom - top) / 2)),
+      );
+    }
+    final between = bar.height > 0 ? gap : 0.0;
+    final menu = layoutChild(
+      _MenuPart.actions,
+      BoxConstraints.loose(
+        Size(width, math.max(0.0, bottom - top - bar.height - between)),
+      ),
+    );
+    final both = bar.height + between + menu.height;
+    final above = anchor.top - top;
+    final below = bottom - anchor.bottom;
+    final double barY;
+    final double menuY;
+    if (bar.height + gap <= above && menu.height + gap <= below) {
+      barY = anchor.top - gap - bar.height;
+      menuY = anchor.bottom + gap;
+    } else if (both + gap <= below) {
+      barY = anchor.bottom + gap;
+      menuY = barY + bar.height + between;
+    } else if (both + gap <= above) {
+      barY = anchor.top - gap - bar.height;
+      menuY = barY - between - menu.height;
+    } else {
+      barY = below >= above ? bottom - both : top;
+      menuY = barY + bar.height + between;
+    }
+    double x(Size s) => (right ? anchor.right - s.width : anchor.left).clamp(
+      edge,
+      math.max(edge, size.width - edge - s.width),
+    );
+    if (hasChild(_MenuPart.reactions)) {
+      positionChild(_MenuPart.reactions, Offset(x(bar), barY));
+    }
+    positionChild(_MenuPart.actions, Offset(x(menu), menuY));
+  }
+
+  @override
+  bool shouldRelayout(_MenuPlace old) =>
+      old.anchor != anchor || old.safe != safe || old.right != right;
+}
+
 Future<void> _messageDetails(
   BuildContext context,
   ChatEngine engine,
@@ -4432,6 +5163,15 @@ Future<void> _messageDetails(
             : 'Being sent',
       ),
     if (m.info.isNotEmpty) ('How it travelled', m.info),
+    if (m.myReaction != null || m.reactions.isNotEmpty)
+      (
+        'Reactions',
+        [
+          if (m.myReaction case final mine?) '$mine You',
+          for (final MapEntry(key: who, value: emoji) in m.reactions.entries)
+            '$emoji ${who.isEmpty ? conv.name : who}',
+        ].join('\n'),
+      ),
     (
       'Encryption',
       conv.isGroup

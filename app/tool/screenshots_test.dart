@@ -274,8 +274,10 @@ void main() {
           m: {'t': 'img', 'u': 'veilid:x', 's': 412000, 'w': 1600, 'h': 1067},
           file: photo,
         ),
-        _mine('Wow. Ok, I am properly excited now', _at(8, 44)),
-        _theirs('Here is the route, it works offline', _at(8, 51)),
+        _mine('Wow. Ok, I am properly excited now', _at(8, 44))
+          ..reactions[''] = '😂',
+        _theirs('Here is the route, it works offline', _at(8, 51))
+          ..myReaction = '👍',
         _theirs(
           '',
           _at(8, 51),
@@ -284,6 +286,17 @@ void main() {
         ),
         _mine('Got it. See you at the trailhead', _at(9, 41), read: false),
       ]);
+    // An answer to the first message
+    chat.messages.insert(
+      2,
+      ChatMessage(
+        mine: false,
+        seq: _seq++,
+        ts: _at(8, 39),
+        text: 'Before 8 it is',
+        reply: MessageRef.of(chat.messages[1]),
+      ),
+    );
 
     final group = Conversation(
       name: 'Hiking weekend',
@@ -439,6 +452,21 @@ void main() {
 
     await open(ChatPage(engine: engine, conversation: chat));
     await shoot('02-chat');
+    // The menu of a message in the middle, of the newest one, and a reply
+    await tester.longPress(find.text('Wow. Ok, I am properly excited now'));
+    await shoot('08-message-menu');
+    await tester.tap(find.byTooltip('More reactions'));
+    await shoot('09-more-reactions');
+    await tester.tapAt(const Offset(10, 60));
+    await tester.pump();
+    await tester.longPress(find.text('Got it. See you at the trailhead'));
+    await shoot('10-menu-newest');
+    await tester.tapAt(const Offset(10, 60));
+    await tester.pump();
+    await tester.longPress(find.text('Here is the route, it works offline'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Reply'));
+    await shoot('11-replying');
     await back();
 
     await open(ChatPage(engine: engine, conversation: group));

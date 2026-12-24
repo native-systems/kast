@@ -73,12 +73,29 @@ public keys of both sides and the record's address (tap to copy), and the
 archive and delete actions. A group has the same page with its members, from
 which the creator adds members or sends an invitation again.
 
-Tapping a message opens a menu: **Copy**, **Message details** (exact time,
-number, status, how it travelled and which encryption protected it), **Delete
-for me**, and for your own messages **Delete for everyone**. The last one
-removes the message here and sends a signed request that the other side's app
-removes it too; it cannot undo what was already read, and a client that does
-not know the request ignores it.
+A long press on a message opens a menu beside it (a tap does too, on a
+message that is text). On one side is a row of **reactions**: tap an emoji to
+put it on the message, or the last button for more of them. A reaction shows
+under the message, with a count when several people chose the same one; tap
+it there to add yours or take yours off. Each person has one reaction per
+message.
+
+On the other side: **Reply**, **Copy**, **Details** (exact time, number,
+status, how it travelled, which encryption protected it, and who reacted),
+**Delete for me**, and for your own messages **Delete for everyone**. The
+last one removes the message here and sends a signed request that the other
+side's app removes it too; it cannot undo what was already read, and a client
+that does not know the request ignores it.
+
+**Reply** shows the message above the field; what you send next (text, a
+picture, a file or a voice message) is sent as an answer to it, and the cross
+cancels. An answer shows the name and the first words of what it answers. If
+that message has been deleted from the phone, it says so.
+
+Reactions and replies need the app to be connected, and an app from before
+they existed does not understand them: it shows an answer as an ordinary
+message, ignores a reaction in a conversation, and shows an empty message for
+a reaction in a group or under extra encryption.
 
 Public keys for extra encryption and invitations to groups appear as centred
 notices, not as messages. Pictures keep their own proportions, within a maximum
@@ -97,6 +114,9 @@ leave the app or a call begins. A voice message travels like a file, at about
 120 kB a minute, and is played from its bubble; drag the dot to move within
 it. The Linux client and older versions of the app receive it as a sound
 file. The first time, Android asks whether Kast may use the microphone.
+
+Settings → **Theme** chooses light, dark, or the same as the phone, which is
+how it starts.
 
 Settings → **Your profile** sets the name and picture your contacts see. They
 are sent to each contact inside the encrypted conversation; a contact keeps the

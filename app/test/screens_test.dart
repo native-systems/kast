@@ -97,6 +97,124 @@ void main() {
     await _close(tester);
   });
 
+  testWidgets('a long press opens a menu beside the message', (tester) async {
+    final engine = _engine();
+    final maya = engine.conversations.first;
+    await _show(tester, engine, ChatPage(engine: engine, conversation: maya));
+    await tester.longPress(find.text('Hello there'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    // Beside the message, not in a sheet across the bottom of the screen
+    expect(find.byType(BottomSheet), findsNothing);
+    final menu = tester.getRect(find.text('Delete for me'));
+    final bubble = tester.getRect(find.text('Hello there'));
+    // The newest message has no room under it: the menu sits just above
+    expect(menu.bottom, lessThan(bubble.top));
+    expect(bubble.top - menu.bottom, lessThan(120));
+    expect(find.text('Copy'), findsOneWidget);
+    expect(find.text('Details'), findsOneWidget);
+    // Someone else's message cannot be deleted for everyone
+    expect(find.text('Delete for everyone'), findsNothing);
+    expect(find.bySemanticsLabel('React 👍'), findsOneWidget);
+    await tester.tap(find.byTooltip('More reactions'));
+    await tester.pump();
+    expect(find.bySemanticsLabel('React 🎉'), findsOneWidget);
+    // A tap elsewhere closes it and does nothing
+    await tester.tapAt(const Offset(400, 300));
+    await tester.pump();
+    expect(find.text('Delete for me'), findsNothing);
+    expect(maya.messages, hasLength(1));
+    // Back closes the menu, not the conversation
+    await tester.longPress(find.text('Hello there'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Reply'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(find.text('Reply'), findsNothing);
+    expect(find.text('Hello there'), findsOneWidget);
+    await _close(tester);
+  });
+
+  testWidgets('Reply puts the message above the field, until cancelled', (
+    tester,
+  ) async {
+    final engine = _engine();
+    final maya = engine.conversations.first;
+    await _show(tester, engine, ChatPage(engine: engine, conversation: maya));
+    await tester.longPress(find.text('Hello there'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Reply'));
+    await tester.pump();
+    expect(find.text('Replying to Maya'), findsOneWidget);
+    expect(find.text('Hello there'), findsNWidgets(2));
+    await tester.tap(find.byTooltip('Cancel reply'));
+    await tester.pump();
+    expect(find.text('Replying to Maya'), findsNothing);
+    await _close(tester);
+  });
+
+  testWidgets('a bubble shows what it answers and the reactions on it', (
+    tester,
+  ) async {
+    final engine = _engine();
+    final maya = engine.conversations.first
+      ..messages.addAll([
+        ChatMessage(
+          mine: true,
+          seq: 1,
+          ts: 1750000060000,
+          text: 'Hi Maya',
+          reply: const MessageRef(mine: false, seq: 1),
+          myReaction: '👍',
+        )..reactions[''] = '👍',
+        ChatMessage(
+          mine: false,
+          seq: 2,
+          ts: 1750000120000,
+          text: 'What was that?',
+          reply: const MessageRef(mine: true, seq: 7),
+        ),
+      ]);
+    await _show(tester, engine, ChatPage(engine: engine, conversation: maya));
+    // The answered message appears twice: itself, and quoted
+    expect(find.text('Hello there'), findsNWidgets(2));
+    expect(find.text('Maya'), findsNWidgets(2));
+    expect(find.text('👍 2'), findsOneWidget);
+    // An answer to a message that was deleted here says so
+    expect(find.text('Message no longer on this phone'), findsOneWidget);
+    // Not connected: a reaction is refused, in words
+    engine.offlineChosen = true;
+    await tester.tap(find.text('👍 2'));
+    await tester.pump();
+    expect(find.text('Connect first to react'), findsOneWidget);
+    expect(maya.messages[1].myReaction, '👍');
+    await _close(tester);
+  });
+
+  testWidgets('the theme follows the phone unless one is chosen', (
+    tester,
+  ) async {
+    final engine = _engine();
+    await _show(tester, engine, SettingsPage(engine: engine));
+    MaterialApp app() => tester.widget<MaterialApp>(find.byType(MaterialApp));
+    expect(app().themeMode, ThemeMode.system);
+    await tester.dragUntilVisible(
+      find.text('Theme'),
+      find.byType(ListView),
+      const Offset(0, -300),
+    );
+    expect(find.text('Same as the phone'), findsOneWidget);
+    engine.theme.value = 'dark';
+    await tester.pump();
+    expect(app().themeMode, ThemeMode.dark);
+    engine.theme.value = 'light';
+    await tester.pump();
+    expect(app().themeMode, ThemeMode.light);
+    await _close(tester);
+  });
+
   testWidgets('contact details show the safety code', (tester) async {
     final engine = _engine();
     await _show(

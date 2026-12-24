@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Reactions: put an emoji on a message, in a conversation or a group. It
+  shows under the message with how many chose it; a tap on it adds yours
+  or takes it off. Everyone needs this version: an older app ignores a
+  reaction in a conversation, and shows an empty message for one in a group
+  or under extra encryption. The Linux client says who reacted.
+- Replies: answer one message in particular, with text, a picture, a file
+  or a voice message. The answer shows who and what it answers. An older
+  app shows it as an ordinary message.
+- Pressing a message long opens its menu beside the message, with the
+  reactions on one side and Reply, Copy, Details and the delete actions on
+  the other, in place of a sheet at the bottom of the screen.
+- Settings → Theme: light, dark, or the same as the phone.
 - Tor is built into the Android app. Settings → Reach relays through Tor
   sends every connection to a relay, yours or a contact's, through Tor, so
   that no relay sees the phone's network address. It is slower, and calls
