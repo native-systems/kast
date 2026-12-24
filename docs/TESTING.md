@@ -342,3 +342,16 @@ SmartScreen makes of an unsigned program.
 That was the program before it carried Tor. The one with `--onion` has been
 built (the zip grew from 15.8 MB to 22.8 MB) but never run on Windows, with
 or without that option.
+
+### Share Kast
+
+On the Pixel, with a release build for 64-bit ARM: Settings → Share Kast
+showed the SHA-256 that `sha256sum` gives for the APK that was installed, and
+the certificate's SHA-256 that `apksigner verify --print-certs` gives. "Save
+to Downloads" wrote `Downloads/Kast/kast-1.0.0-beta.1.apk`, byte for byte the
+APK. "Share the app" opened Android's share sheet with that file.
+
+Not tested: sending it to a second phone and installing it there; what Play
+Protect says on that phone; an app installed from a store in several parts
+(the page's refusal is covered by a screen test only); Android 9 and older,
+where saving to Downloads is not offered by the system call used.

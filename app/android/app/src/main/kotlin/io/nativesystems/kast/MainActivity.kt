@@ -272,6 +272,53 @@ class MainActivity : FlutterActivity() {
                                 }.start()
                             }
                         }
+                        // The app's own installation file, to pass to
+                        // another phone: where it is, its size, its SHA-256
+                        // and that of the certificate it is signed with.
+                        // "single" is false for an app installed in several
+                        // parts, which one file cannot stand for.
+                        "appPackage" -> {
+                            Thread {
+                                val info: Map<String, Any?>? = try {
+                                    val about = app.applicationInfo
+                                    val file = java.io.File(about.sourceDir)
+                                    val sum = java.security.MessageDigest.getInstance("SHA-256")
+                                    file.inputStream().use { input ->
+                                        val buf = ByteArray(1 shl 16)
+                                        while (true) {
+                                            val n = input.read(buf)
+                                            if (n < 0) break
+                                            sum.update(buf, 0, n)
+                                        }
+                                    }
+                                    val hex = { bytes: ByteArray ->
+                                        bytes.joinToString("") { "%02x".format(it) }
+                                    }
+                                    val signer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                        app.packageManager.getPackageInfo(
+                                            app.packageName, PackageManager.GET_SIGNING_CERTIFICATES
+                                        ).signingInfo?.apkContentsSigners?.firstOrNull()?.let {
+                                            hex(
+                                                java.security.MessageDigest.getInstance("SHA-256")
+                                                    .digest(it.toByteArray())
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    }
+                                    mapOf(
+                                        "path" to file.path,
+                                        "size" to file.length(),
+                                        "sha256" to hex(sum.digest()),
+                                        "signer" to signer,
+                                        "single" to about.splitSourceDirs.isNullOrEmpty(),
+                                    )
+                                } catch (e: Exception) {
+                                    null
+                                }
+                                Handler(Looper.getMainLooper()).post { result.success(info) }
+                            }.start()
+                        }
                         // Hand a message's text, picture or file to the
                         // system's share sheet. A file is copied under a
                         // name other apps can use, and only that copy is

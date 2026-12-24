@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart' hide EnginePhase;
 import 'package:kast_app/chat_engine.dart';
 import 'package:kast_app/main.dart';
 import 'package:kast_app/relay_page.dart';
+import 'package:kast_app/share_app_page.dart';
 import 'package:kast_app/welcome.dart';
 
 const _a = 'VLD0:KOLgabi9_VOROD-TZ1C1YCEc1mYPMCinPYf-ghFt7GM';
@@ -168,10 +169,7 @@ void main() {
     await _show(tester, engine, ChatPage(engine: engine, conversation: maya));
     final width = tester.getSize(find.byType(ChatPage)).width;
     expect(tester.getRect(find.text('Hello there')).left, lessThan(60));
-    expect(
-      tester.getRect(find.text('Hi Maya')).right,
-      greaterThan(width - 60),
-    );
+    expect(tester.getRect(find.text('Hi Maya')).right, greaterThan(width - 60));
     await _close(tester);
   });
 
@@ -583,6 +581,94 @@ void main() {
     expect(find.widgetWithText(OutlinedButton, 'Decline'), findsOneWidget);
     // Nothing is in use before the answer
     expect(engine.conversations.last.relayOn, isFalse);
+    await _close(tester);
+  });
+
+  testWidgets('Share Kast shows the file and its numbers, and hands it on', (
+    tester,
+  ) async {
+    final engine = _engine();
+    await _show(tester, engine);
+    final calls = <MethodCall>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('kast/native'),
+      (call) async {
+        calls.add(call);
+        return switch (call.method) {
+          'appPackage' => {
+            'path': '/data/app/base.apk',
+            'size': 80000000,
+            'sha256': 'ab' * 32,
+            'signer': 'cd' * 32,
+            'single': true,
+          },
+          'share' || 'saveFile' => true,
+          _ => null,
+        };
+      },
+    );
+    tester
+        .state<NavigatorState>(find.byType(Navigator))
+        .push(
+          MaterialPageRoute<void>(
+            builder: (_) => ShareAppPage(engine: engine, version: '9.9.9'),
+          ),
+        );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('kast-9.9.9.apk'), findsOneWidget);
+    expect(find.text('Version 9.9.9 · 80.0 MB'), findsOneWidget);
+    expect(find.text(hexGroups('ab' * 32)), findsOneWidget);
+    expect(find.text(hexGroups('cd' * 32)), findsOneWidget);
+    await tester.tap(find.text('Share the app'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    final share = calls.singleWhere((c) => c.method == 'share');
+    expect(share.arguments, {
+      'path': '/data/app/base.apk',
+      'name': 'kast-9.9.9.apk',
+    });
+    await tester.tap(find.text('Save to Downloads'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(
+      find.text('Saved to Downloads/Kast as kast-9.9.9.apk'),
+      findsOneWidget,
+    );
+    await tester.dragUntilVisible(
+      find.text('Checking it'),
+      find.byType(ListView),
+      const Offset(0, -400),
+    );
+    await _close(tester);
+  });
+
+  testWidgets('an app installed in parts cannot be shared', (tester) async {
+    final engine = _engine();
+    await _show(tester, engine);
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('kast/native'),
+      (call) async => call.method == 'appPackage'
+          ? {
+              'path': '/data/app/base.apk',
+              'size': 1,
+              'sha256': 'ab' * 32,
+              'signer': null,
+              'single': false,
+            }
+          : null,
+    );
+    tester
+        .state<NavigatorState>(find.byType(Navigator))
+        .push(
+          MaterialPageRoute<void>(
+            builder: (_) => ShareAppPage(engine: engine, version: '9.9.9'),
+          ),
+        );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.textContaining('installed in several parts'), findsOneWidget);
+    expect(find.text('Share the app'), findsNothing);
     await _close(tester);
   });
 

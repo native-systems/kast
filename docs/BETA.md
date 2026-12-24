@@ -30,6 +30,10 @@ You do not give a phone number or an email address, and nobody can look you up.
 A later beta installs over this one and keeps your conversations. Still, make
 a backup first: Settings → Backup.
 
+Someone who already has Kast can give it to you without the internet, from
+Settings → Share Kast; that page also says how to check the file you
+received.
+
 ## Your first conversation
 
 1. One of you taps the button with a person and a plus at the top, chooses

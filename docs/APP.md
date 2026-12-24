@@ -239,6 +239,33 @@ while it runs and keeps the difference per day, on the phone only. What the
 app used before this page existed is not in it. **Reset the count** starts
 again from zero.
 
+## Passing the app on
+
+Settings → **Share Kast** hands the app's own installation file to another
+phone with no internet: **Share the app** opens Android's share sheet (Quick
+Share, Bluetooth and so on), **Save to Downloads** writes
+`kast-<version>.apk` into Downloads, in the folder Kast, to copy by cable or
+memory card. It is the app exactly as installed, with nothing of yours in it.
+The page then says how to install it on the other phone, and how to check it.
+
+It shows two numbers: the SHA-256 of the file and the SHA-256 of the
+certificate the app is signed with (the one `apksigner verify --print-certs`
+prints).
+
+- The check that counts is made before installing, on a computer:
+  `sha256sum kast-<version>.apk` must give the first number, and the one
+  published with the release. Android has no tool of its own for this.
+- Without a computer, the two phones' Share Kast pages can be compared after
+  installing. Equal numbers mean the file arrived whole and is the same
+  build. They prove nothing against a file replaced on purpose, since a
+  forged app can show whatever it likes.
+- Over a Kast that is already installed, Android refuses a file signed with
+  another certificate.
+
+A Kast installed in several parts, as stores do with app bundles, cannot be
+shared this way, and the page says so. The file installs on phones of the
+same kind as the build: 64-bit ARM for the builds that are distributed.
+
 ## Personal relay
 
 Settings → **Personal relay** moves the phone's connection to a server of

@@ -20,6 +20,7 @@ import 'logo.dart';
 import 'relay.dart' show shortOnion;
 import 'relay_page.dart';
 import 'search.dart';
+import 'share_app_page.dart';
 import 'tor.dart';
 import 'usage.dart';
 import 'usage_page.dart';
@@ -3038,6 +3039,22 @@ class SettingsPage extends StatelessWidget {
                   'outside the project, so do not rely on it yet where your '
                   'safety depends on it. The project’s SECURITY document lists '
                   'what it protects and where the protection stops.',
+                ),
+              ),
+              ListTile(
+                contentPadding: pad,
+                leading: const Icon(Icons.offline_share_outlined),
+                title: const Text('Share Kast'),
+                subtitle: const Text(
+                  'Give this app to someone beside you, without the '
+                  'internet, and see how to check it',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) =>
+                        ShareAppPage(engine: engine, version: kastVersion),
+                  ),
                 ),
               ),
               ListTile(

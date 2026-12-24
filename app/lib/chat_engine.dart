@@ -1037,6 +1037,30 @@ class Call {
   int received = 0;
 }
 
+/// The app's own installation file, as it is on this phone
+class AppPackage {
+  const AppPackage({
+    required this.path,
+    required this.size,
+    required this.sha256,
+    required this.signer,
+    required this.single,
+  });
+
+  final String path;
+  final int size;
+
+  /// SHA-256 of the file, in hex
+  final String sha256;
+
+  /// SHA-256 of the certificate the app is signed with, in hex, if known
+  final String? signer;
+
+  /// False when the app was installed in several parts: this file alone
+  /// does not install on another phone
+  final bool single;
+}
+
 class ChatEngine extends ChangeNotifier {
   /// Record an error that nothing else caught. Only its kind and message are
   /// kept, never a message's text.
@@ -5267,6 +5291,53 @@ class ChatEngine extends ChangeNotifier {
           false;
     } on Object catch (e) {
       _log('file not saved: $e');
+      return false;
+    }
+  }
+
+  /// This app's own installation file, to pass to another phone. Null when
+  /// the phone would not say.
+  Future<AppPackage?> appPackage() async {
+    try {
+      final m = await _native.invokeMapMethod<String, Object?>('appPackage');
+      if (m == null) return null;
+      return AppPackage(
+        path: m['path']! as String,
+        size: (m['size']! as num).toInt(),
+        sha256: m['sha256']! as String,
+        signer: m['signer'] as String?,
+        single: m['single'] as bool? ?? true,
+      );
+    } on Object catch (e) {
+      _log('the app\'s own file was not found: $e');
+      return null;
+    }
+  }
+
+  /// Copy the app's installation file to Downloads, under Kast, as [name]
+  Future<bool> saveApp(AppPackage app, String name) async {
+    try {
+      return (await _native.invokeMethod<bool>('saveFile', {
+            'path': app.path,
+            'name': name,
+          })) ??
+          false;
+    } on Object catch (e) {
+      _log('the app was not saved: $e');
+      return false;
+    }
+  }
+
+  /// Hand the app's installation file to the phone's share sheet, as [name]
+  Future<bool> shareApp(AppPackage app, String name) async {
+    try {
+      return (await _native.invokeMethod<bool>('share', {
+            'path': app.path,
+            'name': name,
+          })) ??
+          false;
+    } on Object catch (e) {
+      _log('the app was not shared: $e');
       return false;
     }
   }
