@@ -4716,6 +4716,9 @@ class _SwipeReplyState extends State<_SwipeReply>
       onHorizontalDragEnd: _end,
       onHorizontalDragCancel: _end,
       child: Stack(
+        // The message keeps the full width it had without this, so that
+        // our own stay on the right
+        fit: StackFit.passthrough,
         alignment: Alignment.centerLeft,
         children: [
           if (_dragged > 0)

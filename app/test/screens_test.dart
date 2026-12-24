@@ -157,6 +157,24 @@ void main() {
     await _close(tester);
   });
 
+  testWidgets('our messages are on the right, theirs on the left', (
+    tester,
+  ) async {
+    final engine = _engine();
+    final maya = engine.conversations.first
+      ..messages.add(
+        ChatMessage(mine: true, seq: 1, ts: 1750000100000, text: 'Hi Maya'),
+      );
+    await _show(tester, engine, ChatPage(engine: engine, conversation: maya));
+    final width = tester.getSize(find.byType(ChatPage)).width;
+    expect(tester.getRect(find.text('Hello there')).left, lessThan(60));
+    expect(
+      tester.getRect(find.text('Hi Maya')).right,
+      greaterThan(width - 60),
+    );
+    await _close(tester);
+  });
+
   testWidgets('dragging a message to the right starts an answer to it', (
     tester,
   ) async {
