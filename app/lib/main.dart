@@ -245,6 +245,7 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
         );
     return ThemeData(
       colorScheme: scheme,
+      fontFamily: 'IBM Plex Sans',
       // Material's type scale spreads letters apart (up to half a pixel each);
       // keep the font's own spacing instead
       typography: Typography.material2021(
