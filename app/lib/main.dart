@@ -336,7 +336,7 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
 
 // ------------------------------------------------------------------ helpers
 
-/// A blend of two or three colours that is always the same for the same
+/// A blend of two colours that is always the same for the same
 /// [seed]: the picture of a contact or group that has none.
 Gradient avatarBlend(String seed) {
   // FNV-1a: the same on every run, unlike String.hashCode
@@ -354,12 +354,11 @@ Gradient avatarBlend(String seed) {
     0.62,
     lightness,
   ).toColor();
-  final three = (h >> 20) % 3 != 0;
   final angle = ((h >> 24) % 8) * math.pi / 4;
   return LinearGradient(
     begin: Alignment(-math.cos(angle), -math.sin(angle)),
     end: Alignment(math.cos(angle), math.sin(angle)),
-    colors: [at(0, 0.56), at(step, 0.52), if (three) at(step * 2.1, 0.5)],
+    colors: [at(0, 0.56), at(step, 0.52)],
   );
 }
 

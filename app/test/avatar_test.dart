@@ -10,11 +10,11 @@ void main() {
     expect(a.begin, b.begin);
   });
 
-  test('it blends two or three colours, and conversations differ', () {
+  test('it blends two colours, and conversations differ', () {
     final seen = <String>{};
     for (var i = 0; i < 200; i++) {
       final g = avatarBlend('conversation-$i') as LinearGradient;
-      expect(g.colors.length, anyOf(2, 3));
+      expect(g.colors.length, 2);
       // Dark enough for the white initial on top
       for (final c in g.colors) {
         expect(HSLColor.fromColor(c).lightness, lessThan(0.6));
