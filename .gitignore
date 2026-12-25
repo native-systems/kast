@@ -5,3 +5,16 @@
 # Relay programs bundled into the app are built, not committed
 /app/assets/relay/*.zip
 /app/assets/relay/*.tar.gz
+
+# Local only, never committed: what the beta test needs, a relay's setup key
+# among it, and the demo build with its made-up contacts
+/beta-test/
+/demo/
+/app/assets/demo/
+/app/lib/demo.dart
+
+# Keys and files that hold secrets, wherever they are put
+*.jks
+*.keystore
+key.properties
+*.env
