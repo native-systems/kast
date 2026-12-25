@@ -1,0 +1,1172 @@
+// What comes from outside this phone, checked before anything acts on it.
+//
+// A header in a DHT record, a message, a group's member list and an invite
+// code are all written by someone else: the contact, any member of a group,
+// or whoever holds a record's writer key, which an old invite code contains.
+// None of it is signed as a whole, and all of it is JSON that can say
+// anything. This file turns each of these into a value with a type and a
+// range, or into a [WireError]; the engine uses nothing of a peer's that did
+// not pass through here.
+//
+// Nothing here needs the network, Veilid or the phone.
+
+import 'dart:convert';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'relay.dart' show inRelay, isBlobId;
+
+/// Something from the network is not what the protocol says it is
+class WireError extends FormatException {
+  const WireError(super.message);
+
+  @override
+  String toString() => message;
+}
+
+// ------------------------------------------------------------------ limits
+
+/// No count of messages comes near this. A larger number is not a number of
+/// a message, and everything that is added to one stays far from overflow.
+const maxSeq = 1 << 40;
+
+/// Subkeys per side of a conversation, and of a group member's record: at
+/// least a header and one message, at most what Veilid gives one record
+/// (1024 subkeys, shared by the two sides of a conversation)
+const minSlots = 2;
+const maxSideSlots = 512;
+const maxGroupSlots = 1024;
+
+/// Extra records a header may list. A writer keeps eight at most; a reader
+/// follows no more than this.
+const maxPagesListed = 16;
+
+/// Members a group's list may name
+const maxMembers = 256;
+
+/// The longest value read as JSON: twice what Veilid stores in one subkey
+const maxWireBytes = 65536;
+
+/// The longest text of a message, in UTF-16 units; more than fits any record
+const maxTextUnits = 32768;
+
+/// The longest names taken from others, in characters
+const maxNameLength = 60;
+const maxMemberNameLength = 40;
+const maxFileNameLength = 100;
+
+/// Largest picture or file sent or fetched
+const maxMediaBytes = 8 * 1024 * 1024;
+
+/// Largest profile picture accepted, ours or a contact's
+const maxAvatarBytes = 250000;
+
+/// A picture kept in the DHT is cut into values of this size, this many to
+/// a record
+const mediaChunk = 32768 - 64;
+const mediaChunks = 32;
+
+/// Start of the address of a picture kept in DHT records, not on a server
+const inDht = 'veilid:';
+
+/// A message's clock may be this far ahead of ours before ours is used
+const _clockSkewMs = 10 * 60 * 1000;
+
+// -------------------------------------------------------------------- keys
+
+const _b43 = '[A-Za-z0-9_-]{43}';
+final _recordKey = RegExp('^VLD0:$_b43(:$_b43)?\$');
+final _publicKey = RegExp('^VLD0:$_b43\$');
+final _keyPair = RegExp('^VLD0:$_b43:$_b43\$');
+final _hex64 = RegExp(r'^[0-9a-f]{64}$');
+final _tag = RegExp(r'^[0-9a-f]{16}$');
+final _id = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
+
+/// Whether a text is the key of a DHT record, with or without the record's
+/// encryption key: 32 bytes each, as Veilid writes them
+bool isRecordKey(String s) => s.length <= 100 && _recordKey.hasMatch(s);
+
+/// Whether a text is a public key as Veilid writes it
+bool isPublicKey(String s) => s.length <= 60 && _publicKey.hasMatch(s);
+
+/// Whether a text is a key pair as Veilid writes it
+bool isKeyPair(String s) => s.length <= 100 && _keyPair.hasMatch(s);
+
+/// Whether a text can be the id of a conversation or a group
+bool isConversationId(String s) => _id.hasMatch(s);
+
+/// Whether two record key strings name the same record, whether or not each
+/// carries the record's encryption key as its last part.
+bool sameRecord(String a, String b) {
+  String base(String s) => s.split(':').take(2).join(':');
+  return base(a) == base(b);
+}
+
+// ------------------------------------------------------------------- names
+
+// Characters that are not shown but change what is: controls, the marks
+// that set the direction of text or override it, invisible spaces, and the
+// tag characters beyond the basic plane (written here as their two halves)
+final _unseen = RegExp(
+  '[\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u061c\\u180e\\u200b\\u200e\\u200f'
+  '\\u202a-\\u202e\\u2060-\\u206f\\ufeff\\ufff9-\\ufffb]'
+  '|\\udb40[\\udc00-\\udc7f]',
+);
+
+// The two joiners, which some scripts and many emoji need between letters:
+// kept in a name that is shown, left out when two names are compared
+final _joiners = RegExp('[\\u200c\\u200d]');
+
+// Everything that is a space or ends a line
+final _spaces = RegExp(
+  '[\\t\\n\\x0b\\x0c\\r \\x85\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029'
+  '\\u202f\\u205f\\u3000]+',
+);
+
+/// At most [max] characters of [s], never half of a pair
+String _cap(String s, int max) {
+  if (s.length <= max) return s;
+  final runes = s.runes;
+  return runes.length <= max ? s : String.fromCharCodes(runes.take(max));
+}
+
+/// The start of [s], at most [units] long and never ending in half a pair
+String _start(String s, int units) {
+  if (s.length <= units) return s;
+  final high = s.codeUnitAt(units - 1) & 0xfc00 == 0xd800;
+  return s.substring(0, high ? units - 1 : units);
+}
+
+/// A name someone else chose, made fit to show on one line: no control or
+/// direction characters, no line breaks, spaces single, and no longer than
+/// [max] characters. May be empty.
+String cleanName(String raw, {int max = maxNameLength}) => _cap(
+  // Cut first, so that the work is bounded by what can be kept
+  _start(raw, 8 * max).replaceAll(_spaces, ' ').replaceAll(_unseen, '').trim(),
+  max,
+).trim();
+
+/// What two names are compared by: the same for names that look the same
+/// though they differ in case, in spaces or in characters that are not shown
+String nameKey(String name) => name
+    .replaceAll(_spaces, '')
+    .replaceAll(_unseen, '')
+    .replaceAll(_joiners, '')
+    .toLowerCase();
+
+// ---------------------------------------------------------------- the JSON
+
+Object? _decode(List<int> bytes) {
+  if (bytes.length > maxWireBytes) {
+    throw const WireError('too large to be read');
+  }
+  try {
+    return jsonDecode(utf8.decode(bytes));
+  } on FormatException {
+    throw const WireError('not JSON');
+  }
+}
+
+/// The JSON object in [bytes]
+Map<String, dynamic> decodeObject(List<int> bytes) =>
+    _object(_decode(bytes), 'the value');
+
+Map<String, dynamic> _object(Object? v, String what) {
+  if (v is Map<String, dynamic>) return v;
+  throw WireError('$what is not an object');
+}
+
+int _int(
+  Map<String, dynamic> j,
+  String key, {
+  required int min,
+  required int max,
+  int? orElse,
+}) {
+  final v = j[key];
+  if (v == null && orElse != null) return orElse;
+  if (v is! int) throw WireError('"$key" is not a whole number');
+  if (v < min || v > max) throw WireError('"$key" is out of range');
+  return v;
+}
+
+String _string(Map<String, dynamic> j, String key, {required int max}) {
+  final v = j[key];
+  if (v is! String) throw WireError('"$key" is not a text');
+  if (v.length > max) throw WireError('"$key" is too long');
+  return v;
+}
+
+String? _stringOrNull(Map<String, dynamic> j, String key, {required int max}) =>
+    j[key] == null ? null : _string(j, key, max: max);
+
+/// Bytes written in base64, of exactly [length] if one is given
+Uint8List _bytes(
+  Map<String, dynamic> j,
+  String key, {
+  int? length,
+  int max = maxWireBytes,
+}) {
+  final text = _string(j, key, max: 4 * ((max + 2) ~/ 3) + 4);
+  final Uint8List raw;
+  try {
+    raw = base64.decode(text);
+  } on FormatException {
+    throw WireError('"$key" is not base64');
+  }
+  if (length != null && raw.length != length) {
+    throw WireError('"$key" has the wrong length');
+  }
+  return raw;
+}
+
+String _recordKeyOf(Map<String, dynamic> j, String key) {
+  final v = j[key];
+  if (v is! String || !isRecordKey(v)) {
+    throw WireError('"$key" is not a record key');
+  }
+  return v;
+}
+
+/// A group's key as it travels: 32 bytes in base64, or none
+String? _groupKey(Map<String, dynamic> j) {
+  if (j['key'] == null) return null;
+  _bytes(j, 'key', length: 32);
+  return _string(j, 'key', max: 64);
+}
+
+// ------------------------------------------------- what has been received
+
+/// The messages of one writer that have been received: all up to a floor,
+/// and some above it
+abstract interface class SeenState {
+  int get seenFloor;
+  set seenFloor(int value);
+  Set<int> get seenExtra;
+}
+
+extension Seen on SeenState {
+  bool seen(int seq) => seq <= seenFloor || seenExtra.contains(seq);
+
+  void _absorb() {
+    while (seenExtra.remove(seenFloor + 1)) {
+      seenFloor++;
+    }
+  }
+
+  /// Note message [seq] as received. A number no message can have is not
+  /// noted.
+  void markSeen(int seq) {
+    if (seq <= seenFloor || seq > maxSeq) return;
+    seenExtra.add(seq);
+    _absorb();
+  }
+
+  /// Everything up to [floor] counts as received
+  void raiseSeen(int floor) {
+    if (floor <= seenFloor) return;
+    seenFloor = floor;
+    seenExtra.removeWhere((s) => s <= floor);
+    _absorb();
+  }
+
+  /// Count as received what the writer of [box] no longer keeps anywhere,
+  /// as far as nothing that can still be fetched is passed over. Returns
+  /// how many messages were given up. The work does not grow with the
+  /// numbers in the header: what is lost is a difference, never a list.
+  int skipLost(Outbox box, int per) {
+    final held = box.held(per);
+    var lost = 0;
+    while (seenFloor + 1 < box.next) {
+      final want = seenFloor + 1;
+      final at = held.where((r) => r.$2 >= want).firstOrNull;
+      if (at != null && at.$1 <= want) {
+        // Still there: the floor passes it only once it has been received
+        if (!seenExtra.remove(want)) break;
+        seenFloor = want;
+        continue;
+      }
+      // From here to the next thing kept, or to the end, nothing is left
+      final last = at == null ? box.next - 1 : at.$1 - 1;
+      lost +=
+          last -
+          want +
+          1 -
+          seenExtra.where((s) => s >= want && s <= last).length;
+      seenFloor = last;
+      seenExtra.removeWhere((s) => s <= last);
+    }
+    return lost;
+  }
+
+  /// The messages of [box] still to fetch, lowest first: at most what its
+  /// records can hold, however large the numbers in it
+  List<int> missing(Outbox box, int per) => [
+    for (final (first, last) in box.held(per))
+      for (var seq = max(first, seenFloor + 1); seq <= last; seq++)
+        if (!seenExtra.contains(seq)) seq,
+  ];
+}
+
+// ----------------------------------------------------------------- headers
+
+/// Where a writer's messages are, as its header says: the number the next
+/// one gets, the page its record's ring holds, and the pages kept in extra
+/// records.
+class Outbox {
+  Outbox({required this.next, this.main, this.pages = const {}});
+
+  /// A header of our own, read back from the network
+  factory Outbox.parse(List<int> data, {required int per}) =>
+      Outbox._read(decodeObject(data), per, (_) => false);
+
+  factory Outbox._read(
+    Map<String, dynamic> j,
+    int per,
+    bool Function(String) ours,
+  ) {
+    if (per < 1) throw const WireError('the record has no room for messages');
+    final next = _int(j, 'next', min: 1, max: maxSeq);
+    final lastPage = (next - 1) ~/ per;
+    final main = j['main'] == null
+        ? null
+        : _int(j, 'main', min: 0, max: lastPage);
+    final pages = <int, String>{};
+    final listed = j['pages'];
+    if (listed != null) {
+      if (listed is! Map<String, dynamic> || listed.length > maxPagesListed) {
+        throw const WireError('"pages" is not a short list of records');
+      }
+      final keys = <String>{};
+      for (final e in listed.entries) {
+        final page = RegExp(r'^\d{1,13}$').hasMatch(e.key)
+            ? int.parse(e.key)
+            : -1;
+        final key = e.value;
+        if (page < 0 || page > lastPage) {
+          throw const WireError('a page is beyond the messages written');
+        }
+        if (key is! String || !isRecordKey(key)) {
+          throw const WireError('a page is not a record key');
+        }
+        if (ours(key)) {
+          throw const WireError('a page names one of our own records');
+        }
+        if (!keys.add(key.split(':').take(2).join(':'))) {
+          throw const WireError('two pages name the same record');
+        }
+        pages[page] = key;
+      }
+    }
+    return Outbox(next: next, main: main, pages: pages);
+  }
+
+  /// The number the writer's next message will get: 1..next-1 were written
+  final int next;
+
+  /// The page the record's ring holds; null in a plain ring of the latest
+  final int? main;
+
+  /// Extra records, by the page each holds
+  final Map<int, String> pages;
+
+  /// The ranges of message numbers that can still be fetched, in order and
+  /// apart from each other. Only these exist: a page is [per] messages, and
+  /// without a page number the ring holds the last [per] before [next].
+  List<(int, int)> held(int per) {
+    if (per < 1) throw const WireError('the record has no room for messages');
+    final ranges = <(int, int)>[];
+    void add(int first, int last) {
+      final end = min(last, next - 1);
+      if (first <= end) ranges.add((first, end));
+    }
+
+    for (final page in pages.keys) {
+      add(page * per + 1, (page + 1) * per);
+    }
+    final ring = main;
+    if (ring == null) {
+      add(max(1, next - per), next - 1);
+    } else {
+      add(ring * per + 1, (ring + 1) * per);
+    }
+    ranges.sort((a, b) => a.$1.compareTo(b.$1));
+    final out = <(int, int)>[];
+    for (final r in ranges) {
+      if (out.isNotEmpty && r.$1 <= out.last.$2 + 1) {
+        out.last = (out.last.$1, max(out.last.$2, r.$2));
+      } else {
+        out.add(r);
+      }
+    }
+    return out;
+  }
+
+  /// Where message [seq] is: the extra record that holds its page, or null
+  /// for the ring. Only for a number that [held] contains.
+  String? pageOf(int seq, int per) => pages[(seq - 1) ~/ per];
+}
+
+/// The header of a contact's side of a conversation
+class PeerHeader extends Outbox {
+  PeerHeader._(Outbox box, this.id, this.route, this.ack)
+    : super(next: box.next, main: box.main, pages: box.pages);
+
+  /// [per] is how many messages the record's ring holds, [sent] the number
+  /// of our last message, and [ours] says whether a record is one of our
+  /// own, which no page of theirs can be.
+  factory PeerHeader.parse(
+    List<int> data, {
+    required int per,
+    required int sent,
+    required bool Function(String) ours,
+  }) {
+    final j = decodeObject(data);
+    final id = peerIdentityOf(j);
+    final box = Outbox._read(j, per, ours);
+    // The route is a blob of Veilid's; it is only checked to be one
+    final route = j['route'] == null ? null : _string(j, 'route', max: 16384);
+    if (route != null) _bytes(j, 'route', max: 12288);
+    final ack = _int(j, 'ack', min: 0, max: maxSeq, orElse: 0);
+    if (ack > sent) {
+      // Believed, it would mark as read what was never read, and let the
+      // messages still waiting be written over
+      throw WireError('it confirms message $ack, and only $sent were sent');
+    }
+    return PeerHeader._(box, id, route, ack);
+  }
+
+  /// The writer's identity public key
+  final String id;
+
+  /// The writer's private route, base64, while they are reachable
+  final String? route;
+
+  /// How far the writer has read our messages
+  final int ack;
+}
+
+/// The identity key in a conversation header, which is all that is read of
+/// an inviter's header before the conversation exists
+String peerIdentityOf(Map<String, dynamic> header) {
+  final id = header['id'];
+  if (id is! String || !isPublicKey(id)) {
+    throw const WireError('"id" is not a public key');
+  }
+  return id;
+}
+
+/// Something sealed with a group's key: a message, or the private part of
+/// a header
+class Sealed {
+  Sealed(this.nonce, this.body);
+
+  /// Null if [j] does not claim to be sealed
+  static Sealed? of(Map<String, dynamic> j) => j['gk'] == null
+      ? null
+      : Sealed(_bytes(j, 'n', length: 24), _bytes(j, 'c'));
+
+  final Uint8List nonce;
+  final Uint8List body;
+}
+
+/// One entry of a group's member list
+class MemberEntry {
+  MemberEntry(this.head, this.name, this.was);
+
+  /// The member's head record
+  final String head;
+
+  /// The name the creator published for them; may be empty
+  final String name;
+
+  /// The tag of the head record they had before the group last moved
+  final String? was;
+}
+
+/// The part of a group header meant for members only
+class GroupPrivate {
+  GroupPrivate({
+    this.members = const [],
+    this.removed = const [],
+    this.moved,
+    this.name,
+  });
+
+  /// [ours] says whether a record is one of ours other than our own head in
+  /// this group: a member list that names one is not a member list.
+  factory GroupPrivate.parse(
+    Object? json, {
+    required bool Function(String) ours,
+  }) {
+    final j = _object(json, 'the group header');
+    final members = <MemberEntry>[];
+    final listed = j['members'];
+    if (listed != null) {
+      if (listed is! List || listed.length > maxMembers) {
+        throw const WireError('"members" is not a list of members');
+      }
+      final heads = <String>{};
+      for (final e in listed) {
+        final m = _object(e, 'a member');
+        final head = _recordKeyOf(m, 'h');
+        if (ours(head)) {
+          throw const WireError('a member is one of our own records');
+        }
+        final was = _stringOrNull(m, 'w', max: 16);
+        if (was != null && !_tag.hasMatch(was)) {
+          throw const WireError('"w" is not the tag of a record');
+        }
+        // The same record twice is one member
+        if (!heads.add(head.split(':').take(2).join(':'))) continue;
+        members.add(
+          MemberEntry(
+            head,
+            cleanName(_string(m, 'n', max: 1024), max: maxMemberNameLength),
+            was,
+          ),
+        );
+      }
+    }
+    final removed = <String>[];
+    final gone = j['removed'];
+    if (gone != null) {
+      if (gone is! List || gone.length > 4 * maxMembers) {
+        throw const WireError('"removed" is not a list of records');
+      }
+      for (final r in gone) {
+        if (r is! String || !isRecordKey(r)) {
+          throw const WireError('"removed" names something else than records');
+        }
+        removed.add(r);
+      }
+    }
+    final moved = _stringOrNull(j, 'moved', max: 64);
+    if (moved != null && !_hex64.hasMatch(moved)) {
+      throw const WireError('"moved" is not a proof');
+    }
+    final name = _stringOrNull(j, 'name', max: 1024);
+    return GroupPrivate(
+      members: members,
+      removed: removed,
+      moved: moved,
+      name: name == null ? null : cleanName(name),
+    );
+  }
+
+  final List<MemberEntry> members;
+
+  /// Head records of members the creator took out
+  final List<String> removed;
+
+  /// Proof of the record the group moved to
+  final String? moved;
+
+  /// The group's name
+  final String? name;
+}
+
+/// The header of a group member's head record
+class GroupHeader extends Outbox {
+  GroupHeader._(
+    Outbox box,
+    this.first,
+    this.left,
+    this.ack,
+    this.sealed,
+    this._plain,
+  ) : super(next: box.next, main: box.main, pages: box.pages);
+
+  /// [ourRecord] is our own head record in the group and [sent] the number
+  /// of our last message there: a header cannot confirm more than that.
+  factory GroupHeader.parse(
+    List<int> data, {
+    required int per,
+    required int sent,
+    required String ourRecord,
+    required bool Function(String) ours,
+  }) {
+    final j = decodeObject(data);
+    final box = Outbox._read(j, per, ours);
+    final first = _int(j, 'first', min: 1, max: box.next, orElse: 1);
+    var ack = 0;
+    final acks = j['acks'];
+    if (acks != null) {
+      if (acks is! Map<String, dynamic> || acks.length > 4 * maxMembers) {
+        throw const WireError('"acks" is not a list of confirmations');
+      }
+      // Not through the helper, whose words would name our record
+      final mine = acks[ourRecord];
+      if (mine != null) {
+        if (mine is! int || mine < 0 || mine > maxSeq) {
+          throw const WireError('a confirmation is not a message number');
+        }
+        if (mine > sent) {
+          throw WireError(
+            'it confirms message $mine, and only $sent were sent',
+          );
+        }
+        ack = mine;
+      }
+    }
+    final x = j['x'];
+    return GroupHeader._(
+      box,
+      first,
+      j['left'] == true,
+      ack,
+      x == null ? null : Sealed.of(_object(x, '"x"')),
+      j,
+    );
+  }
+
+  /// The first message number kept in this record: where a record made
+  /// when the group moved starts
+  final int first;
+
+  /// The member announced that they left
+  final bool left;
+
+  /// How far the writer has read our messages
+  final int ack;
+
+  /// The members-only part, sealed with the group's key
+  final Sealed? sealed;
+
+  final Map<String, dynamic> _plain;
+
+  /// The members-only part of a group that has no key, where it is written
+  /// beside the rest
+  GroupPrivate plain({required bool Function(String) ours}) =>
+      GroupPrivate.parse(_plain, ours: ours);
+}
+
+// --------------------------------------------------------------- envelopes
+
+/// A one-to-one message as stored and sent: signed, then encrypted
+class Envelope {
+  Envelope(this.nonce, this.signature, this.body);
+
+  factory Envelope.parse(Object? json) {
+    final j = _object(json, 'the message');
+    return Envelope(
+      _bytes(j, 'n', length: 24),
+      _bytes(j, 's', length: 64),
+      _bytes(j, 'b'),
+    );
+  }
+
+  factory Envelope.decode(List<int> data) => Envelope.parse(_decode(data));
+
+  final Uint8List nonce;
+  final Uint8List signature;
+  final Uint8List body;
+}
+
+/// What arrives over our route: a message of a conversation, or the
+/// question whether we are there
+class Direct {
+  Direct(this.conversation, this.envelope);
+
+  factory Direct.decode(List<int> data) {
+    final j = decodeObject(data);
+    final c = j['c'];
+    if (c is! String || !isConversationId(c)) {
+      throw const WireError('"c" is not a conversation');
+    }
+    return Direct(c, j['ping'] == 1 ? null : Envelope.parse(j['e']));
+  }
+
+  final String conversation;
+
+  /// Null when it only asks whether we are there
+  final Envelope? envelope;
+}
+
+// ---------------------------------------------------------------- messages
+
+/// A message named by another: its number and who wrote it, as a side of
+/// the conversation's record or, in a group, the tag of a head record
+class WireRef {
+  WireRef(this.seq, this.author);
+
+  /// Null if [json] is not a reference
+  static WireRef? of(Object? json) {
+    if (json is! Map<String, dynamic>) return null;
+    final seq = json['s'];
+    final author = json['a'];
+    if (seq is! int || seq < 1 || seq > maxSeq) return null;
+    if (author is int) return WireRef(seq, author);
+    if (author is String && author.length <= 64) return WireRef(seq, author);
+    return null;
+  }
+
+  final int seq;
+
+  /// An int for a side, a String for a tag
+  final Object author;
+}
+
+/// A reaction as it arrives: the message it is on and the emoji, empty to
+/// take it off. Whether the emoji is one is for [isReaction] to say.
+class Reaction {
+  Reaction(this.on, this.emoji);
+
+  /// Null if [json] is not a reaction
+  static Reaction? of(Object? json) {
+    final on = WireRef.of(json);
+    final emoji = json is Map<String, dynamic> ? json['e'] : null;
+    return on == null || emoji is! String ? null : Reaction(on, emoji);
+  }
+
+  final WireRef on;
+  final String emoji;
+}
+
+/// The longest reaction taken from the other side, in UTF-16 units: room for
+/// an emoji made of several joined ones
+const maxReaction = 32;
+
+/// Whether a text can be shown as a reaction
+bool isReaction(String emoji) =>
+    emoji.isNotEmpty &&
+    emoji.length <= maxReaction &&
+    !emoji.contains(RegExp(r'[\x00-\x20\x7f]'));
+
+/// The second layer of encryption around a message's text
+class ExtraBlob {
+  ExtraBlob(this.kind, this.nonce, this.carried, this.data);
+
+  factory ExtraBlob.parse(Object? json) {
+    final j = _object(json, '"x"');
+    return ExtraBlob(
+      _string(j, 't', max: 16),
+      _stringOrNull(j, 'n', max: 64) ?? '',
+      _stringOrNull(j, 'e', max: 4096) ?? '',
+      _string(j, 'd', max: maxWireBytes),
+    );
+  }
+
+  /// 'psk', 'mlkem' or 'pgp'
+  final String kind;
+
+  /// Nonce, base64; not for pgp
+  final String nonce;
+
+  /// mlkem: the ciphertext that carries this message's key, base64
+  final String carried;
+
+  /// The encrypted payload: base64, or for pgp an armored OpenPGP message
+  final String data;
+}
+
+/// What the second layer protects, once opened
+class ExtraInner {
+  ExtraInner(
+    this.conversation,
+    this.seq,
+    this.text,
+    this.media,
+    this.reply,
+    this.reaction,
+  );
+
+  factory ExtraInner.parse(String plain) {
+    if (plain.length > maxWireBytes) {
+      throw const WireError('too large to be read');
+    }
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(plain);
+    } on FormatException {
+      throw const WireError('not JSON');
+    }
+    final j = _object(decoded, 'the protected part');
+    return ExtraInner(
+      _string(j, 'c', max: 64),
+      _int(j, 'seq', min: 1, max: maxSeq),
+      _string(j, 'text', max: maxTextUnits),
+      j['m'] == null ? null : cleanMedia(j['m']),
+      j['re'],
+      j['rx'],
+    );
+  }
+
+  final String conversation;
+  final int seq;
+  final String text;
+  final Map<String, dynamic>? media;
+
+  /// The message this one answers, as it was written: see [WireRef.of]
+  final Object? reply;
+
+  /// A reaction, as it was written: see [Reaction.of]
+  final Object? reaction;
+}
+
+/// A group invitation, the reply to one, or word that a group moved,
+/// carried in a one-to-one message
+sealed class GroupCtl {
+  GroupCtl(this.gid);
+
+  factory GroupCtl.parse(Object? json) {
+    final j = _object(json, '"g"');
+    final gid = j['gid'];
+    if (gid is! String || !isConversationId(gid)) {
+      throw const WireError('"gid" is not the id of a group');
+    }
+    switch (j['t']) {
+      case 'invite':
+        final title = cleanName(_string(j, 'name', max: 1024));
+        return GroupInvitation(
+          gid,
+          title: title.isEmpty ? 'Group' : title,
+          admin: _recordKeyOf(j, 'admin'),
+          slots: _int(
+            j,
+            'slots',
+            min: minSlots,
+            max: maxGroupSlots,
+            orElse: 128,
+          ),
+          key: _groupKey(j),
+        );
+      case 'join':
+        return GroupJoin(gid, _recordKeyOf(j, 'head'));
+      case 'move':
+        return GroupMove(
+          gid,
+          admin: _recordKeyOf(j, 'admin'),
+          key: _groupKey(j),
+        );
+      default:
+        return GroupOther(gid);
+    }
+  }
+
+  /// The group's id
+  final String gid;
+}
+
+class GroupInvitation extends GroupCtl {
+  GroupInvitation(
+    super.gid, {
+    required this.title,
+    required this.admin,
+    required this.slots,
+    this.key,
+  });
+
+  /// The group's name: one line, never empty
+  final String title;
+
+  /// The creator's head record
+  final String admin;
+
+  /// Subkeys of each member's head record
+  final int slots;
+
+  /// The group's key, base64; none in a group made before these existed
+  final String? key;
+}
+
+class GroupJoin extends GroupCtl {
+  GroupJoin(super.gid, this.head);
+
+  /// The new member's head record
+  final String head;
+}
+
+class GroupMove extends GroupCtl {
+  GroupMove(super.gid, {required this.admin, this.key});
+
+  /// The creator's new head record
+  final String admin;
+
+  /// The group's new key
+  final String? key;
+}
+
+/// A group message of a kind this version does not know
+class GroupOther extends GroupCtl {
+  GroupOther(super.gid);
+}
+
+/// What a contact says about a private relay
+class RelayCtl {
+  RelayCtl(this.type, this.url, this.secret, {this.home = false});
+
+  factory RelayCtl.parse(Object? json) {
+    final j = _object(json, '"r"');
+    final secret = _stringOrNull(j, 's', max: 64);
+    if (secret != null && !_hex64.hasMatch(secret)) {
+      throw const WireError('"s" is not the secret of a channel');
+    }
+    return RelayCtl(
+      _string(j, 't', max: 16),
+      _stringOrNull(j, 'u', max: 300),
+      secret,
+      home: j['h'] == 1,
+    );
+  }
+
+  /// 'offer', 'accept', 'decline', 'off' or 'hold'
+  final String type;
+
+  /// offer: the relay's address, as they wrote it
+  final String? url;
+
+  /// offer: the channel's secret, 32 bytes in hex
+  final String? secret;
+
+  /// offer: the relay is their personal relay
+  final bool home;
+}
+
+/// What a contact says about themselves
+class ProfileCard {
+  ProfileCard(this.name, this.media);
+
+  factory ProfileCard.parse(Object? json) {
+    final j = _object(json, '"p"');
+    final name = j['n'] == null ? '' : _string(j, 'n', max: 1024);
+    return ProfileCard(
+      cleanName(name),
+      j['m'] == null ? null : cleanMedia(j['m'], avatar: true),
+    );
+  }
+
+  /// Their name, fit to show; empty if they gave none
+  final String name;
+
+  /// Their picture, if they have one: see [cleanMedia]
+  final Map<String, dynamic>? media;
+}
+
+/// The description of a picture or file, reduced to what is known and
+/// checked: nothing else of what the sender wrote is kept. With [avatar],
+/// only what a profile picture may be.
+///
+/// - `t`: 'img' or 'file'; any other kind is a file
+/// - `u`: where the encrypted bytes are: DHT records, a blob in the
+///   conversation's relay channel, or a web address from before relays
+/// - `k`, `n`: the key and nonce, base64, of the right length
+/// - `s`: the size stated, within the limit
+/// - `c`: for DHT records, how many values, matching the records named
+/// - `f`, `v`: a file's name and a voice message's length
+/// - `w`, `h`: a picture's size in pixels as the sender states it, which
+///   only shapes the frame until the picture is measured here
+Map<String, dynamic> cleanMedia(Object? json, {bool avatar = false}) {
+  final j = _object(json, 'the attachment');
+  final kind = _string(j, 't', max: 16) == 'img' ? 'img' : 'file';
+  if (avatar && kind != 'img') {
+    throw const WireError('a profile picture is a picture');
+  }
+  final address = _string(j, 'u', max: 1200);
+  _bytes(j, 'k', length: 32);
+  _bytes(j, 'n', length: 24);
+  final size = _int(
+    j,
+    's',
+    min: 0,
+    max: avatar ? maxAvatarBytes : maxMediaBytes,
+    orElse: 0,
+  );
+  var count = 0;
+  if (address.startsWith(inDht)) {
+    final keys = address.substring(inDht.length).split(',');
+    final most = avatar ? 10 : maxMediaBytes ~/ mediaChunk + 1;
+    count = _int(j, 'c', min: 1, max: most);
+    if (keys.length != (count / mediaChunks).ceil() ||
+        !keys.every(isRecordKey) ||
+        keys.toSet().length != keys.length) {
+      throw const WireError('the attachment names the wrong records');
+    }
+  } else if (avatar) {
+    throw const WireError('a profile picture is kept in the DHT');
+  } else if (address.startsWith(inRelay)) {
+    if (!isBlobId(address.substring(inRelay.length))) {
+      throw const WireError('the attachment is not a blob of a relay');
+    }
+  } else {
+    final uri = Uri.tryParse(address);
+    if (uri == null ||
+        uri.host.isEmpty ||
+        (uri.scheme != 'https' && uri.scheme != 'http')) {
+      throw const WireError('the attachment has an unknown kind of address');
+    }
+  }
+  final name = j['f'];
+  final voice = j['v'];
+  final w = j['w'];
+  final h = j['h'];
+  return {
+    't': kind,
+    if (kind == 'file' && name is String) 'f': cleanFileName(name),
+    if (kind == 'file' && voice is int && voice > 0 && voice <= 3600000)
+      'v': voice,
+    'u': address,
+    'k': _string(j, 'k', max: 64),
+    'n': _string(j, 'n', max: 64),
+    's': size,
+    if (kind == 'img' && w is int && h is int && _side(w) && _side(h)) ...{
+      'w': w,
+      'h': h,
+    },
+    if (count > 0) 'c': count,
+  };
+}
+
+bool _side(int n) => n > 0 && n <= 1 << 20;
+
+/// A file's name as its sender gave it, without any path, no longer than
+/// [maxFileNameLength]
+String cleanFileName(String raw) {
+  final some = raw.length > 4096 ? raw.substring(raw.length - 4096) : raw;
+  final name = _cap(
+    some
+        .split(RegExp(r'[/\\]'))
+        .last
+        .replaceAll(RegExp(r'[\x00-\x1f]'), '')
+        .trim(),
+    maxFileNameLength,
+  );
+  return name.isEmpty || name == '.' || name == '..' ? 'file' : name;
+}
+
+/// A message, once decrypted: of a conversation or of a group
+class WireMessage {
+  WireMessage._({
+    required this.seq,
+    required this.ts,
+    required this.text,
+    this.media,
+    this.extra,
+    this.delete,
+    this.ctl,
+    this.relay,
+    this.profile,
+    this.reply,
+    this.reaction,
+    this.reacts = false,
+    this.unusable,
+  });
+
+  /// [now] is this phone's clock in milliseconds: a message cannot be from
+  /// later than that.
+  factory WireMessage.parse(Object? json, {required int now}) {
+    final j = _object(json, 'the message');
+    final seq = _int(j, 'seq', min: 1, max: maxSeq);
+    final stated = j['ts'];
+    if (stated is! int) throw const WireError('"ts" is not a time');
+    final ts = stated < 0 || stated > now + _clockSkewMs ? now : stated;
+    final text = _string(j, 'text', max: maxTextUnits);
+    // What is not said but done: a message of this kind that makes no
+    // sense is dropped whole, without a trace in the conversation
+    GroupCtl? ctl;
+    RelayCtl? relay;
+    ProfileCard? profile;
+    int? delete;
+    String? unusable;
+    try {
+      if (j['d'] != null) delete = _int(j, 'd', min: 1, max: maxSeq);
+      if (j['g'] != null) ctl = GroupCtl.parse(j['g']);
+      if (j['r'] != null) relay = RelayCtl.parse(j['r']);
+      if (j['p'] != null) profile = ProfileCard.parse(j['p']);
+    } on WireError catch (e) {
+      unusable = e.message;
+    }
+    return WireMessage._(
+      seq: seq,
+      ts: ts,
+      text: text,
+      media: j['m'] == null ? null : cleanMedia(j['m']),
+      extra: j['x'] == null ? null : ExtraBlob.parse(j['x']),
+      delete: delete,
+      ctl: ctl,
+      relay: relay,
+      profile: profile,
+      reply: j['re'],
+      reaction: j['rx'],
+      reacts: j['rx'] != null,
+      unusable: unusable,
+    );
+  }
+
+  final int seq;
+
+  /// When it was sent, by the sender's clock, in milliseconds; this phone's
+  /// time of reading if the sender's makes no sense
+  final int ts;
+  final String text;
+
+  /// A picture or file: see [cleanMedia]
+  final Map<String, dynamic>? media;
+  final ExtraBlob? extra;
+
+  /// A request to remove the sender's earlier message with this number
+  final int? delete;
+  final GroupCtl? ctl;
+  final RelayCtl? relay;
+  final ProfileCard? profile;
+
+  /// The message this one answers, as it was written: see [WireRef.of]
+  final Object? reply;
+
+  /// A reaction, as it was written: see [Reaction.of]
+  final Object? reaction;
+
+  /// Whether the message is a reaction, usable or not: never something said
+  final bool reacts;
+
+  /// Why a message that asks for something to be done cannot be acted on;
+  /// null for a message that is in order
+  final String? unusable;
+}
+
+// ------------------------------------------------------------- invite code
+
+/// What an invite code holds
+class InviteCode {
+  InviteCode(this.id, this.record, this.writer, this.slots);
+
+  factory InviteCode.parse(String code) {
+    final text = code.trim();
+    if (text.isEmpty || text.length > 2048) {
+      throw const WireError('not an invite code');
+    }
+    final Map<String, dynamic> j;
+    try {
+      j = decodeObject(base64Url.decode(base64Url.normalize(text)));
+    } on FormatException {
+      throw const WireError('not an invite code');
+    }
+    final id = j['id'];
+    final writer = j['w'];
+    if (id is! String || !isConversationId(id)) {
+      throw const WireError('the invite names no conversation');
+    }
+    if (writer is! String || !isKeyPair(writer)) {
+      throw const WireError('the invite holds no key to write with');
+    }
+    return InviteCode(
+      id,
+      _recordKeyOf(j, 'k'),
+      writer,
+      // A code from before the count travelled in it
+      _int(j, 'n', min: minSlots, max: maxSideSlots, orElse: 32),
+    );
+  }
+
+  /// The conversation's id
+  final String id;
+
+  /// The conversation's record
+  final String record;
+
+  /// The key pair the invited side writes with
+  final String writer;
+
+  /// Subkeys per side of the record
+  final int slots;
+}

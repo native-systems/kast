@@ -41,6 +41,9 @@ import 'relay.dart';
 import 'relay_net.dart';
 import 'tor.dart';
 import 'usage.dart';
+import 'wire.dart';
+
+export 'wire.dart' show inDht, maxReaction;
 
 /// Subkeys per side in new conversations. Veilid limits each value to 1 MiB
 /// divided by the record's subkey count, so more subkeys keep more messages
@@ -68,13 +71,6 @@ const _maxPages = 8;
 /// Subkeys in a group member's head record
 const _groupSlots = 128;
 
-/// Whether two record key strings name the same record, whether or not each
-/// carries the record's encryption key as its last part.
-bool _sameRecord(String a, String b) {
-  String base(String s) => s.split(':').take(2).join(':');
-  return base(a) == base(b);
-}
-
 int _nowMs() => DateTime.now().millisecondsSinceEpoch;
 
 /// How far the playback of a voice message is
@@ -86,9 +82,6 @@ class VoiceNow {
   final int durMs;
   final bool playing;
 }
-
-/// Start of the address of a picture kept in a DHT record, not on a server
-const inDht = 'veilid:';
 
 /// A file another app shared to Kast, copied to this app's cache
 class SharedFile {
@@ -188,10 +181,6 @@ class MessageRef {
   Map<String, dynamic> toJson() => {'s': seq, if (mine) 'me': true, 'f': ?from};
 }
 
-/// The longest reaction taken from the other side, in UTF-16 units: room for
-/// an emoji made of several joined ones
-const maxReaction = 32;
-
 class ChatMessage {
   ChatMessage({
     required this.mine,
@@ -216,7 +205,7 @@ class ChatMessage {
     text: j['text'] as String,
     info: (j['info'] as String?) ?? '',
     from: j['from'] as String?,
-    media: j['m'] as Map<String, dynamic>?,
+    media: _storedMedia(j['m'], (j['mine'] as bool?) ?? false),
     file: j['file'] as String?,
     extra: j['x'] as String?,
     event: (j['ev'] as bool?) ?? false,
@@ -229,6 +218,20 @@ class ChatMessage {
         : null,
     myReaction: j['rm'] as String?,
   )..reactions.addAll(((j['rt'] as Map?) ?? const {}).cast<String, String>());
+
+  /// The description of an attachment as it was saved. One of our own is
+  /// as we wrote it. A received one saved by a version that kept whatever
+  /// the sender wrote is reduced to what is checked; if nothing of it
+  /// holds, the message is kept without it.
+  static Map<String, dynamic>? _storedMedia(Object? saved, bool mine) {
+    if (saved is! Map<String, dynamic>) return null;
+    if (mine) return saved;
+    try {
+      return cleanMedia(saved);
+    } on WireError {
+      return null;
+    }
+  }
 
   static bool _noticed(String text) =>
       text.toLowerCase().contains('call') ||
@@ -291,9 +294,9 @@ class ChatMessage {
   /// A picture's width divided by its height, once known: from the sender,
   /// or measured on this phone
   double? get aspect {
-    final w = (media?['w'] as num?)?.toDouble() ?? 0;
-    final h = (media?['h'] as num?)?.toDouble() ?? 0;
-    return w > 0 && h > 0 ? w / h : null;
+    final w = media?['w'];
+    final h = media?['h'];
+    return w is num && h is num && w > 0 && h > 0 ? w / h : null;
   }
 
   /// Set while the picture is being measured, so that it happens once
@@ -314,16 +317,21 @@ class ChatMessage {
 
   /// The attachment's name as the sender gave it, without any path
   String get fileName {
-    final name = ((media?['f'] as String?) ?? '')
-        .split(RegExp(r'[/\\]'))
-        .last
-        .replaceAll(RegExp(r'[\x00-\x1f]'), '')
-        .trim();
-    return name.isEmpty || name == '.' || name == '..' ? 'file' : name;
+    final name = media?['f'];
+    return cleanFileName(name is String ? name : '');
   }
 
   /// The attachment's size in bytes, as the sender stated it
-  int get mediaSize => (media?['s'] as int?) ?? 0;
+  int get mediaSize {
+    final size = media?['s'];
+    return size is int ? size : 0;
+  }
+
+  /// Where the attachment's encrypted form is held
+  String get _address {
+    final address = media?['u'];
+    return address is String ? address : '';
+  }
 
   /// What to show in place of the text when the message is a public key for
   /// the extra layer
@@ -334,14 +342,13 @@ class ChatMessage {
       : null;
 
   /// Whether the picture is kept in a DHT record instead of on a server
-  bool get overVeilid => ((media?['u'] as String?) ?? '').startsWith(inDht);
+  bool get overVeilid => _address.startsWith(inDht);
 
   /// Whether the attachment is held in the conversation's relay channel
-  bool get overRelay => ((media?['u'] as String?) ?? '').startsWith(inRelay);
+  bool get overRelay => _address.startsWith(inRelay);
 
   /// For an attachment from before relays: the server holding it
-  String get mediaHost =>
-      Uri.tryParse((media?['u'] as String?) ?? '')?.host ?? '';
+  String get mediaHost => Uri.tryParse(_address)?.host ?? '';
 
   /// How the message travelled; shown when delivery details are turned on
   String info;
@@ -391,7 +398,7 @@ class PageRec {
 }
 
 /// Another member of a group, identified by their head record
-class GroupMember {
+class GroupMember implements SeenState {
   GroupMember({
     required this.head,
     required this.name,
@@ -423,7 +430,9 @@ class GroupMember {
   final String? was;
 
   /// What we have received from this member
+  @override
   int seenFloor;
+  @override
   final Set<int> seenExtra = {};
 
   /// How far this member has confirmed reading our messages
@@ -431,15 +440,6 @@ class GroupMember {
 
   /// The member announced that they left the group
   bool left;
-
-  bool seen(int seq) => seq <= seenFloor || seenExtra.contains(seq);
-
-  void markSeen(int seq) {
-    seenExtra.add(seq);
-    while (seenExtra.remove(seenFloor + 1)) {
-      seenFloor++;
-    }
-  }
 
   Map<String, dynamic> toJson() => {
     'head': head,
@@ -538,6 +538,12 @@ class GroupState {
   /// The other members, by head record
   final Map<String, GroupMember> members = {};
 
+  /// Whether [head] is a record we already read for this group, now or
+  /// from before it moved, however its key is written
+  bool reads(String head) =>
+      members.keys.any((k) => sameRecord(k, head)) ||
+      old.keys.any((k) => sameRecord(k, head));
+
   /// Creator only: contacts invited but not joined yet, by conversation id
   final Map<String, String> invited = {};
 
@@ -574,7 +580,7 @@ class GroupState {
   };
 }
 
-class Conversation {
+class Conversation implements SeenState {
   Conversation({
     required this.name,
     required this.id,
@@ -716,13 +722,6 @@ class Conversation {
   int ackSent;
   Timer? ackTimer;
 
-  void markSeen(int seq) {
-    seenExtra.add(seq);
-    while (seenExtra.remove(seenFloor + 1)) {
-      seenFloor++;
-    }
-  }
-
   int headerSlot(int side) => side * slots;
   int slot(int side, int seq) => headerSlot(side) + 1 + (seq - 1) % ring;
 
@@ -739,7 +738,9 @@ class Conversation {
   }
 
   int nextSeq;
+  @override
   int seenFloor;
+  @override
   final Set<int> seenExtra = {};
 
   int unread = 0;
@@ -860,10 +861,10 @@ class Conversation {
   /// The message the other side names with [wire], in this phone's terms;
   /// null if it makes no sense here.
   MessageRef? readRef(Object? wire) {
-    if (wire is! Map<String, dynamic>) return null;
-    final seq = wire['s'];
-    final author = wire['a'];
-    if (seq is! int || seq < 1) return null;
+    final ref = WireRef.of(wire);
+    if (ref == null) return null;
+    final seq = ref.seq;
+    final author = ref.author;
     final g = group;
     if (g == null) {
       return author == side || author == peerSide
@@ -884,17 +885,13 @@ class Conversation {
   /// Someone else put an emoji on a message, or with an empty one took
   /// theirs off; [from] is the member's name in a group. Returns the
   /// message, or null if nothing changed.
-  ChatMessage? takeReaction(Map<String, dynamic> rx, String? from) {
+  ChatMessage? takeReaction(Object? rx, String? from) {
+    final reaction = Reaction.of(rx);
     final ref = readRef(rx);
-    final emoji = rx['e'];
     final m = ref == null ? null : find(ref);
-    if (m == null ||
-        !m.answerable ||
-        emoji is! String ||
-        emoji.length > maxReaction ||
-        emoji.contains(RegExp(r'[\x00-\x20\x7f]'))) {
-      return null;
-    }
+    if (reaction == null || m == null || !m.answerable) return null;
+    final emoji = reaction.emoji;
+    if (emoji.isNotEmpty && !isReaction(emoji)) return null;
     final who = from ?? '';
     if (emoji.isEmpty) {
       return m.reactions.remove(who) == null ? null : m;
@@ -920,7 +917,6 @@ class Conversation {
   /// Stable id for this conversation's notification (the service uses 1000)
   int get notificationId =>
       id.codeUnits.fold(7, (h, u) => (h * 31 + u) & 0x3fffffff) | 0x40000000;
-  bool seen(int seq) => seq <= seenFloor || seenExtra.contains(seq);
 
   Map<String, dynamic> toJson() => {
     'name': name,
@@ -1269,14 +1265,6 @@ class ChatEngine extends ChangeNotifier {
   bool hidePresence = false;
 
   late Directory _mediaDir;
-
-  /// Largest picture sent or fetched
-  static const maxMediaBytes = 8 * 1024 * 1024;
-
-  /// A picture kept in the DHT is cut into values of this size, this many
-  /// to a record, which they fill; a larger picture takes several records
-  static const _mediaChunks = 32;
-  static const _mediaChunk = 32768 - _valueOverhead;
 
   /// Whether the personal relay is set, wanted, and not answering
   bool get relayDown =>
@@ -1906,7 +1894,7 @@ class ChatEngine extends ChangeNotifier {
         if (routeGone) await _writeHeader(c);
         final keys = c.isGroup ? c.group!.members.keys : [c.key.toString()];
         final changed = hello.dirty.any(
-          (d) => keys.any((k) => _sameRecord(k, d)),
+          (d) => keys.any((k) => sameRecord(k, d)),
         );
         if (changed || peerGone || c.isGroup && hello.dirty.isNotEmpty) {
           await _sync(c);
@@ -2071,19 +2059,16 @@ class ChatEngine extends ChangeNotifier {
   }
 
   /// Decrypt and check the peer's signature.
-  Future<Map<String, dynamic>> _unseal(
-    Conversation c,
-    Map<String, dynamic> env,
-  ) async {
+  Future<WireMessage> _unseal(Conversation c, Envelope env) async {
     final plain = await _cs.decryptAead(
-      base64.decode(env['b'] as String),
-      Nonce.fromBytes(base64.decode(env['n'] as String)),
+      env.body,
+      Nonce.fromBytes(env.nonce),
       await _shared(c),
       null,
     );
     final sig = Signature(
       kind: cryptoKindVLD0,
-      value: BareSignature.fromBytes(base64.decode(env['s'] as String)),
+      value: BareSignature.fromBytes(env.signature),
     );
     final ok = await _cs.verify(
       PublicKey.fromString(c.peerIdentity!),
@@ -2093,7 +2078,7 @@ class ChatEngine extends ChangeNotifier {
     if (!ok) {
       throw const FormatException('signature does not match the contact');
     }
-    return jsonDecode(utf8.decode(plain)) as Map<String, dynamic>;
+    return WireMessage.parse(decodeObject(plain), now: _nowMs());
   }
 
   Future<void> _updateSafetyCode(Conversation c) async {
@@ -2535,12 +2520,8 @@ class ChatEngine extends ChangeNotifier {
   }
 
   /// Open a message's extra layer: its text, its picture, and all it held.
-  Future<(String, Map<String, dynamic>?, Map<String, dynamic>)> _openExtra(
-    Conversation c,
-    int seq,
-    Map<String, dynamic> x,
-  ) async {
-    final kind = x['t'] as String;
+  Future<ExtraInner> _openExtra(Conversation c, int seq, ExtraBlob x) async {
+    final kind = x.kind;
     if (kind != c.extraKind || !extraReady(c)) {
       throw StateError(
         'extra encryption ($kind) is not set up for this contact',
@@ -2549,7 +2530,7 @@ class ChatEngine extends ChangeNotifier {
     final String plain;
     if (kind == 'pgp') {
       final (armored, peer, own, pass) = (
-        x['d'] as String,
+        x.data,
         c.extraPeerKey!,
         pgpKey!,
         pgpPassphrase!,
@@ -2570,27 +2551,23 @@ class ChatEngine extends ChangeNotifier {
           : await _kemKey(
               kemDecapsulate(
                 base64.decode(c.kemSeed!),
-                base64.decode(x['e'] as String),
+                base64.decode(x.carried),
               ),
             );
       plain = utf8.decode(
         await _cs.decryptAead(
-          base64.decode(x['d'] as String),
-          Nonce.fromBytes(base64.decode(x['n'] as String)),
+          base64.decode(x.data),
+          Nonce.fromBytes(base64.decode(x.nonce)),
           key,
           extraAd(kind, c.id, seq),
         ),
       );
     }
-    final inner = jsonDecode(plain) as Map<String, dynamic>;
-    if (inner['c'] != c.id || inner['seq'] != seq) {
+    final inner = ExtraInner.parse(plain);
+    if (inner.conversation != c.id || inner.seq != seq) {
       throw StateError('made for another message');
     }
-    return (
-      inner['text'] as String,
-      inner['m'] as Map<String, dynamic>?,
-      inner,
-    );
+    return inner;
   }
 
   Future<void> setShowDetails(bool value) async {
@@ -3277,24 +3254,20 @@ class ChatEngine extends ChangeNotifier {
   }
 
   /// Fetch messages of an outbox whose main record is [main], with its header
-  /// at subkey [base]. Each result is (lost, value): lost when the writer no
-  /// longer keeps that message.
-  Future<List<(bool, ValueData?)>> _fetch(
+  /// at subkey [base]: each from the extra record that holds its page, or
+  /// from the record's ring. [batch] holds only numbers the header's records
+  /// still keep: see [Seen.missing].
+  Future<List<ValueData?>> _fetch(
     RecordKey main,
     int base,
-    int slots,
-    Map<String, dynamic> header,
+    int per,
+    Outbox header,
     List<int> batch,
   ) async {
-    final per = slots - 1;
-    final next = header['next'] as int;
-    final mainPage = header['main'] as int?;
-    final pages = (header['pages'] as Map?) ?? const {};
-    final jobs = <Future<(bool, ValueData?)>>[];
+    final jobs = <Future<ValueData?>>[];
     for (final seq in batch) {
-      final page = (seq - 1) ~/ per;
       final inPage = 1 + (seq - 1) % per;
-      final extra = pages['$page'] as String?;
+      final extra = header.pageOf(seq, per);
       if (extra != null) {
         await _ensureOpen(extra);
         final key = RecordKey.fromString(extra);
@@ -3302,22 +3275,29 @@ class ChatEngine extends ChangeNotifier {
           _retry(
             'read message',
             () => _rc.getDHTValue(key, inPage, forceRefresh: true),
-          ).then((v) => (false, v)),
+          ),
         );
-      } else if (mainPage == null ? seq + per >= next : mainPage == page) {
-        // Without a page number the record is a plain ring of the latest
+      } else {
         jobs.add(
           _retry(
             'read message',
             () => _rc.getDHTValue(main, base + inPage, forceRefresh: true),
-          ).then((v) => (false, v)),
+          ),
         );
-      } else {
-        jobs.add(Future.value((true, null)));
       }
     }
     return Future.wait(jobs);
   }
+
+  /// Whether a record is one of our own: a conversation's, a group head of
+  /// ours, or an extra record holding a page of our messages. Nothing a
+  /// peer names may be one of these: it would be opened again without the
+  /// key we write it with, or closed under us.
+  bool _isOurs(String key) => conversations.any(
+    (c) =>
+        sameRecord(c.record, key) ||
+        c.pages.values.any((p) => sameRecord(p.key, key)),
+  );
 
   SharedSecret _groupSecret(String key) => SharedSecret(
     kind: cryptoKindVLD0,
@@ -3357,17 +3337,11 @@ class ChatEngine extends ChangeNotifier {
     Conversation c,
     String head,
     String what,
-    Map<String, dynamic> sealed,
+    Sealed sealed,
   ) async {
     final g = c.group!;
-    final Nonce nonce;
-    final Uint8List body;
-    try {
-      nonce = Nonce.fromBytes(base64.decode(sealed['n'] as String));
-      body = base64.decode(sealed['c'] as String);
-    } on Object {
-      return null;
-    }
+    final nonce = Nonce.fromBytes(sealed.nonce);
+    final body = sealed.body;
     for (final key in [?g.key, ...g.oldKeys]) {
       try {
         return await _cs.decryptAead(
@@ -3384,39 +3358,44 @@ class ChatEngine extends ChangeNotifier {
   /// A group message as read from [head], opened. A group with a key takes
   /// nothing unsealed, except from a member who has not yet followed a
   /// group that had no key before. Null if it is not to be trusted.
-  Future<Map<String, dynamic>?> _groupMessage(
+  Future<WireMessage?> _groupMessage(
     Conversation c,
     String head,
     Uint8List stored,
   ) async {
     final g = c.group!;
-    final outer = jsonDecode(utf8.decode(stored)) as Map<String, dynamic>;
-    if (outer['gk'] != null) {
-      final plain = await _groupOpen(c, head, 'm', outer);
+    final outer = decodeObject(stored);
+    final sealed = Sealed.of(outer);
+    if (sealed != null) {
+      final plain = await _groupOpen(c, head, 'm', sealed);
       return plain == null
           ? null
-          : jsonDecode(utf8.decode(plain)) as Map<String, dynamic>;
+          : WireMessage.parse(decodeObject(plain), now: _nowMs());
     }
     final unsealedAllowed =
         g.key == null || (g.plainBefore && g.old.containsKey(head));
-    return unsealedAllowed ? outer : null;
+    return unsealedAllowed ? WireMessage.parse(outer, now: _nowMs()) : null;
   }
 
   /// The members and the name in a group header read from [head]: sealed in
-  /// a group with a key, as they are in one without
-  Future<Map<String, dynamic>> _headerPrivate(
+  /// a group with a key, as they are in one without. Nothing, if it is not
+  /// sealed with the group's key.
+  Future<GroupPrivate> _headerPrivate(
     Conversation c,
     String head,
-    Map<String, dynamic> header,
+    GroupHeader header,
   ) async {
     final g = c.group!;
-    if (header['x'] case final Map<String, dynamic> x) {
-      final plain = await _groupOpen(c, head, 'h', x);
+    // Our own head is in the creator's list; no other record of ours can be
+    bool ours(String key) => !sameRecord(key, c.record) && _isOurs(key);
+    final sealed = header.sealed;
+    if (sealed != null) {
+      final plain = await _groupOpen(c, head, 'h', sealed);
       return plain == null
-          ? const {}
-          : jsonDecode(utf8.decode(plain)) as Map<String, dynamic>;
+          ? GroupPrivate()
+          : GroupPrivate.parse(decodeObject(plain), ours: ours);
     }
-    return g.key == null ? header : const {};
+    return g.key == null ? header.plain(ours: ours) : GroupPrivate();
   }
 
   Future<void> _writeHeader(Conversation c, {String? moved}) async {
@@ -3550,20 +3529,35 @@ class ChatEngine extends ChangeNotifier {
         forceRefresh: true,
       ),
     );
+    // Our own header, but read from the network, where our relay and
+    // whoever holds an old invite code can write it too
+    Outbox? h;
+    GroupHeader? head;
     if (value != null) {
-      final h = jsonDecode(utf8.decode(value.data)) as Map<String, dynamic>;
-      final next = (h['next'] as int?) ?? 1;
+      try {
+        h = g == null
+            ? Outbox.parse(value.data, per: c.ring)
+            : head = GroupHeader.parse(
+                value.data,
+                per: c.ring,
+                sent: maxSeq,
+                ourRecord: c.record,
+                ours: (_) => false,
+              );
+      } on WireError catch (e) {
+        _log('${c.name}: what the network holds of ours is not usable: $e');
+      }
+    }
+    if (h != null) {
+      final next = h.next;
       if (next > c.nextSeq) {
         _log(
           '${c.name}: sent since the backup: ${next - c.nextSeq}; carrying on '
           'from #$next',
         );
         final current = (next - 1) ~/ c.ring;
-        final theirs = (h['pages'] as Map?) ?? const {};
         final pages = <int, PageRec>{};
-        theirs.forEach((page, key) {
-          final p = int.tryParse('$page');
-          if (p == null || key is! String) return;
+        h.pages.forEach((p, key) {
           final mine = c.pages[p];
           if (mine != null && mine.key == key) {
             pages[p] = mine;
@@ -3577,11 +3571,11 @@ class ChatEngine extends ChangeNotifier {
           ..addAll(pages);
         c
           ..nextSeq = next
-          ..mainPage = h['main'] as int?;
+          ..mainPage = h.main;
       }
-      if (g != null) {
-        final private = await _headerPrivate(c, c.record, h);
-        if (private['moved'] != null || h['left'] == true) {
+      if (g != null && head != null) {
+        final private = await _headerPrivate(c, c.record, head);
+        if (private.moved != null || head.left) {
           // Its records were replaced since, with keys the backup lacks
           g.closed = true;
           _event(
@@ -3592,24 +3586,20 @@ class ChatEngine extends ChangeNotifier {
         } else if (g.admin == c.record) {
           // The list of members is ours to publish: an older one from the
           // backup would take people out
-          final removed = ((private['removed'] as List?) ?? const [])
-              .cast<String>();
-          g.removed.addAll(removed);
-          for (final r in removed) {
+          g.removed.addAll(private.removed);
+          for (final r in private.removed) {
             g.members.remove(r);
           }
-          for (final m in (private['members'] as List?) ?? const []) {
-            final head = (m as Map)['h'] as String;
-            if (head != c.record && !g.members.containsKey(head)) {
-              g.members[head] = GroupMember(
-                head: head,
-                name: m['n'] as String,
-                was: m['w'] as String?,
+          for (final m in private.members) {
+            if (m.head != c.record && !g.members.containsKey(m.head)) {
+              g.members[m.head] = GroupMember(
+                head: m.head,
+                name: m.name,
+                was: m.was,
               );
             }
           }
-          final first = (h['first'] as int?) ?? 1;
-          if (first > g.first) g.first = first;
+          if (head.first > g.first) g.first = head.first;
         }
       }
     }
@@ -3686,21 +3676,18 @@ class ChatEngine extends ChangeNotifier {
   Future<void> acceptInvite(String rawName, String code) async {
     final name = rawName.trim();
     _checkNewName(name);
-    final Map<String, dynamic> j;
     final Conversation c;
     try {
-      j = jsonDecode(
-        utf8.decode(base64Url.decode(base64Url.normalize(code.trim()))),
-      ) as Map<String, dynamic>;
+      final invite = InviteCode.parse(code);
       c = Conversation(
         name: name,
-        id: j['id'] as String,
-        record: j['k'] as String,
-        writer: j['w'] as String,
+        id: invite.id,
+        record: invite.record,
+        writer: invite.writer,
         side: 1,
         identity: (await Veilid.instance.generateKeyPair(cryptoKindVLD0))
             .toString(),
-        slots: (j['n'] as int?) ?? _legacySideSubkeys,
+        slots: invite.slots,
       );
       KeyPair.fromString(c.writer);
     } on Object catch (_) {
@@ -3708,6 +3695,12 @@ class ChatEngine extends ChangeNotifier {
     }
     if (conversations.any((o) => o.id == c.id)) {
       throw const FormatException('You are already part of this conversation');
+    }
+    if (_isOurs(c.record)) {
+      // Opening it as the invited side would take our own key from it
+      throw const FormatException(
+        'That invite is for a record this phone already uses',
+      );
     }
     // The inviter's side can only be written with the record owner's key, so
     // the identity found there is the inviter's
@@ -3725,9 +3718,14 @@ class ChatEngine extends ChangeNotifier {
         'The invite is not on the network yet; try again shortly',
       );
     }
-    c.peerIdentity =
-        (jsonDecode(utf8.decode(header.data)) as Map<String, dynamic>)['id']
-            as String;
+    try {
+      c.peerIdentity = peerIdentityOf(decodeObject(header.data));
+    } on WireError {
+      await _rc.closeDHTRecord(c.key);
+      throw const FormatException(
+        'The invite does not lead to a conversation: ask for a new one',
+      );
+    }
     c.created = _nowMs();
     conversations.add(c);
     await _saveProfile();
@@ -3817,68 +3815,78 @@ class ChatEngine extends ChangeNotifier {
 
   // ------------------------------------------------------------ messaging
 
-  Future<void> _deliver(
-    Conversation c,
-    Map<String, dynamic> msg,
-    String path,
-  ) async {
-    final seq = msg['seq'] as int;
+  Future<void> _deliver(Conversation c, WireMessage msg, String path) async {
+    final seq = msg.seq;
     if (c.seen(seq)) {
       return;
     }
     c.markSeen(seq);
     _scheduleAck(c);
-    if (msg['d'] case final int del) {
+    if (msg.unusable case final why?) {
+      _log('${c.name}: #$seq asks for something that makes no sense: $why');
+      await _saveProfile();
+      return;
+    }
+    if (msg.delete case final del?) {
       _forgetTheirs(c, del, null);
       await _saveProfile();
       notifyListeners();
       return;
     }
-    if (msg['r'] case final Map<String, dynamic> relay) {
+    if (msg.relay case final relay?) {
       await _takeRelay(c, relay);
       return;
     }
-    if (msg['p'] case final Map<String, dynamic> profile) {
+    if (msg.profile case final profile?) {
       await _saveProfile();
       // Not awaited: fetching a picture must not hold up the messages
       unawaited(_takeProfile(c, profile));
       return;
     }
-    final ts = msg['ts'] as int;
+    final ts = msg.ts;
     final lag = _nowMs() - ts;
-    final ctl = msg['g'] as Map<String, dynamic>?;
+    final ctl = msg.ctl;
     if (ctl != null) {
       // Queued, not awaited: this already runs inside the queue
       unawaited(_serial('group message', () => _handleCtl(c, ctl)));
-      if (ctl['t'] != 'invite') {
+      if (ctl is! GroupInvitation) {
         await _saveProfile();
         return;
       }
     }
-    var text = ctl == null
-        ? msg['text'] as String
-        : 'Added you to the group “${ctl['name']}”';
-    var media = ctl == null ? msg['m'] as Map<String, dynamic>? : null;
+    var text = ctl is GroupInvitation
+        ? 'Added you to the group “${ctl.title}”'
+        : msg.text;
+    var media = ctl == null ? msg.media : null;
     String? extra;
-    // Where an answer or a reaction is said: inside the extra layer when
-    // the message has one
-    var said = msg;
+    // An answer or a reaction is said inside the extra layer when the
+    // message has one
+    var reply = msg.reply;
+    var reaction = msg.reaction;
+    var reacts = msg.reacts;
     if (ctl == null) {
-      final x = msg['x'] as Map<String, dynamic>?;
+      final x = msg.extra;
       if (x != null) {
         try {
-          (text, media, said) = await _openExtra(c, seq, x);
-          extra = x['t'] as String;
+          final inner = await _openExtra(c, seq, x);
+          text = inner.text;
+          media = inner.media;
+          reply = inner.reply;
+          reaction = inner.reaction;
+          reacts = inner.reaction != null;
+          extra = x.kind;
         } on Object catch (e) {
           _log('${c.name}: #$seq extra encryption not opened: $e');
           text = '';
           media = null;
-          said = const {};
+          reply = null;
+          reaction = null;
+          reacts = false;
           // They turned the layer on and we have not, or not the same one:
           // that is something to finish here, not a damaged message
-          extra = x['t'] != c.extraKind || !extraReady(c) ? 'notset' : 'failed';
+          extra = x.kind != c.extraKind || !extraReady(c) ? 'notset' : 'failed';
         }
-      } else if (msg['rx'] != null) {
+      } else if (reacts) {
         if (c.extraKind != null) {
           // Like a message, a reaction is only taken inside the layer
           _log('${c.name}: #$seq is a reaction outside the extra encryption');
@@ -3907,8 +3915,8 @@ class ChatEngine extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    if (said['rx'] case final Map<String, dynamic> rx) {
-      _reacted(c, rx, null);
+    if (reacts) {
+      _reacted(c, reaction, null);
       await _saveProfile();
       notifyListeners();
       return;
@@ -3922,7 +3930,7 @@ class ChatEngine extends ChangeNotifier {
         info: 'via $path, $lag ms',
         media: media,
         extra: extra,
-        reply: c.readRef(said['re']),
+        reply: c.readRef(reply),
       ),
     );
     _autoFetch(c.messages.last);
@@ -3976,105 +3984,106 @@ class ChatEngine extends ChangeNotifier {
   }
 
   /// A group invitation, or the reply to one, arrived from contact [c].
-  Future<void> _handleCtl(Conversation c, Map<String, dynamic> ctl) async {
-    final gid = ctl['gid'] as String;
+  Future<void> _handleCtl(Conversation c, GroupCtl ctl) async {
+    final gid = ctl.gid;
     try {
-      if (ctl['t'] == 'invite') {
-        if (conversations.any((o) => o.id == gid)) {
-          return;
-        }
-        final slots = (ctl['slots'] as int?) ?? _groupSlots;
-        final desc = await _rc.createDHTRecord(
-          cryptoKindVLD0,
-          DHTSchema.dflt(oCnt: slots),
-        );
-        final admin = ctl['admin'] as String;
-        final title = ctl['name'] as String;
-        final group = GroupState(title: title, admin: admin)
-          ..key = ctl['key'] as String?;
-        group.members[admin] = GroupMember(
-          head: admin,
-          name: c.name,
-          via: c.id,
-        );
-        final g = Conversation(
-          name: _freeName(title),
-          id: gid,
-          record: desc.key.toString(),
-          writer: desc.ownerKeyPair!.toString(),
-          side: 0,
-          identity: '',
-          slots: slots,
-          group: group,
-        )..open = true;
-        g.created = _nowMs();
-        conversations.add(g);
-        await _saveProfile();
-        notifyListeners();
-        await _writeHeader(g);
-        await _flush(g, 'group');
-        _log('${g.name}: joined the group, invited by ${c.name}');
-        unawaited(
-          _post(c, '', ctl: {'t': 'join', 'gid': gid, 'head': g.record}),
-        );
-        await _sync(g);
-      } else if (ctl['t'] == 'join') {
-        final g = conversations
-            .where(
-              (o) => o.id == gid && o.isGroup && o.group!.admin == o.record,
-            )
-            .firstOrNull;
-        if (g == null) {
-          return;
-        }
-        final invited = g.group!.invited.remove(c.id) != null;
-        final tag = g.group!.moving.remove(c.id);
-        if (!invited && tag == null) {
-          _log(
-            '${g.name}: ignored a reply from ${c.name}, who was not invited',
-          );
-          return;
-        }
-        final head = ctl['head'] as String;
-        g.group!.members[head] = GroupMember(
-          head: head,
-          name: c.name,
-          via: c.id,
-          was: tag,
-        );
-        await _saveProfile();
-        notifyListeners();
-        _log('${g.name}: ${c.name} ${tag == null ? 'joined' : 'followed'}');
-        await _writeHeader(g);
-        // Read their old record a last time before letting go of it
-        await _sync(g);
-        if (tag != null) {
-          for (final h
-              in g.group!.old.keys.where((h) => headTag(h) == tag).toList()) {
-            g.group!.old.remove(h);
-            await _dropRecord(h);
+      switch (ctl) {
+        case GroupInvitation():
+          if (conversations.any((o) => o.id == gid)) {
+            return;
           }
+          final desc = await _rc.createDHTRecord(
+            cryptoKindVLD0,
+            DHTSchema.dflt(oCnt: ctl.slots),
+          );
+          final admin = ctl.admin;
+          final group = GroupState(title: ctl.title, admin: admin)
+            ..key = ctl.key;
+          group.members[admin] = GroupMember(
+            head: admin,
+            name: c.name,
+            via: c.id,
+          );
+          final g = Conversation(
+            name: _freeName(ctl.title),
+            id: gid,
+            record: desc.key.toString(),
+            writer: desc.ownerKeyPair!.toString(),
+            side: 0,
+            identity: '',
+            slots: ctl.slots,
+            group: group,
+          )..open = true;
+          g.created = _nowMs();
+          conversations.add(g);
           await _saveProfile();
           notifyListeners();
-        }
-      } else if (ctl['t'] == 'move') {
-        final g = conversations
-            .where(
-              (o) => o.id == gid && o.isGroup && o.group!.admin != o.record,
-            )
-            .firstOrNull;
-        if (g == null || g.group!.closed) {
-          return;
-        }
-        // Acted on only once the creator's old record confirms it
-        g.group!.pendingMove = {
-          'admin': ctl['admin'],
-          'via': c.id,
-          'key': ?(ctl['key'] as String?),
-        };
-        await _saveProfile();
-        _log('${g.name}: told that the group moved; checking');
-        await _sync(g);
+          await _writeHeader(g);
+          await _flush(g, 'group');
+          _log('${g.name}: joined the group, invited by ${c.name}');
+          unawaited(
+            _post(c, '', ctl: {'t': 'join', 'gid': gid, 'head': g.record}),
+          );
+          await _sync(g);
+        case GroupJoin():
+          final g = conversations
+              .where(
+                (o) => o.id == gid && o.isGroup && o.group!.admin == o.record,
+              )
+              .firstOrNull;
+          if (g == null) {
+            return;
+          }
+          final invited = g.group!.invited.remove(c.id) != null;
+          final tag = g.group!.moving.remove(c.id);
+          if (!invited && tag == null) {
+            _log(
+              '${g.name}: ignored a reply from ${c.name}, who was not invited',
+            );
+            return;
+          }
+          final head = ctl.head;
+          g.group!.members[head] = GroupMember(
+            head: head,
+            name: c.name,
+            via: c.id,
+            was: tag,
+          );
+          await _saveProfile();
+          notifyListeners();
+          _log('${g.name}: ${c.name} ${tag == null ? 'joined' : 'followed'}');
+          await _writeHeader(g);
+          // Read their old record a last time before letting go of it
+          await _sync(g);
+          if (tag != null) {
+            for (final h
+                in g.group!.old.keys.where((h) => headTag(h) == tag).toList()) {
+              g.group!.old.remove(h);
+              await _dropRecord(h);
+            }
+            await _saveProfile();
+            notifyListeners();
+          }
+        case GroupMove():
+          final g = conversations
+              .where(
+                (o) => o.id == gid && o.isGroup && o.group!.admin != o.record,
+              )
+              .firstOrNull;
+          if (g == null || g.group!.closed) {
+            return;
+          }
+          // Acted on only once the creator's old record confirms it
+          g.group!.pendingMove = {
+            'admin': ctl.admin,
+            'via': c.id,
+            'key': ?ctl.key,
+          };
+          await _saveProfile();
+          _log('${g.name}: told that the group moved; checking');
+          await _sync(g);
+        case GroupOther():
+          break;
       }
     } on Object catch (e) {
       _log('${c.name}: group message not handled: $e');
@@ -4156,28 +4165,38 @@ class ChatEngine extends ChangeNotifier {
   Future<void> _deliverGroup(
     Conversation c,
     GroupMember m,
-    Map<String, dynamic> msg,
+    WireMessage msg,
   ) async {
-    final seq = msg['seq'] as int;
+    final seq = msg.seq;
     if (m.seen(seq)) {
       return;
     }
     m.markSeen(seq);
-    if (msg['d'] case final int del) {
+    if (msg.unusable case final why?) {
+      _log('${c.name}: #$seq from ${m.name} makes no sense: $why');
+      await _saveProfile();
+      return;
+    }
+    if (msg.delete case final del?) {
       _forgetTheirs(c, del, m.name);
       await _saveProfile();
       notifyListeners();
       return;
     }
-    if (msg['rx'] case final Map<String, dynamic> rx) {
-      _reacted(c, rx, m.name);
+    if (msg.reacts) {
+      _reacted(c, msg.reaction, m.name);
       await _saveProfile();
       notifyListeners();
       return;
     }
-    final ts = msg['ts'] as int;
+    final ts = msg.ts;
     final lag = _nowMs() - ts;
-    final text = msg['text'] as String;
+    final text = msg.text;
+    if (text.isEmpty && msg.media == null) {
+      // Nothing said and nothing sent: nothing to show
+      await _saveProfile();
+      return;
+    }
     c.messages.add(
       ChatMessage(
         mine: false,
@@ -4186,8 +4205,8 @@ class ChatEngine extends ChangeNotifier {
         text: text,
         info: 'via dht, $lag ms',
         from: m.name,
-        media: msg['m'] as Map<String, dynamic>?,
-        reply: c.readRef(msg['re']),
+        media: msg.media,
+        reply: c.readRef(msg.reply),
       ),
     );
     _autoFetch(c.messages.last);
@@ -4244,14 +4263,28 @@ class ChatEngine extends ChangeNotifier {
       if (value == null) {
         continue;
       }
-      final header =
-          jsonDecode(utf8.decode(value.data)) as Map<String, dynamic>;
-      if (head == g.admin) {
-        final private = await _headerPrivate(c, head, header);
-        proof = private['moved'] as String?;
-        final removed = ((private['removed'] as List?) ?? const [])
-            .cast<String>();
-        if (removed.contains(c.record)) {
+      final GroupHeader header;
+      GroupPrivate? private;
+      try {
+        header = GroupHeader.parse(
+          value.data,
+          per: c.ring,
+          sent: c.nextSeq - 1,
+          ourRecord: c.record,
+          ours: _isOurs,
+        );
+        if (head == g.admin) {
+          private = await _headerPrivate(c, head, header);
+        }
+        _headerProblems.remove(head);
+      } on WireError catch (e) {
+        _badHeader(c, head, e);
+        continue;
+      }
+      if (private != null) {
+        proof = private.moved;
+        final removed = private.removed;
+        if (removed.any((r) => sameRecord(r, c.record))) {
           g.closed = true;
           _event(c, 'You were removed from the group', quiet: false);
           _log('${c.name}: we were removed from the group');
@@ -4269,21 +4302,19 @@ class ChatEngine extends ChangeNotifier {
             notifyListeners();
           }
         }
-        for (final e in (private['members'] as List?) ?? const []) {
-          final h = (e as Map)['h'] as String;
-          final was = e['w'] as String?;
+        for (final e in private.members) {
+          final h = e.head;
+          final was = e.was;
           if (was != null) {
             // Their old record is read once more in this round, then dropped
             followed.addAll(g.old.keys.where((o) => headTag(o) == was));
           }
-          if (h != c.record && !g.members.containsKey(h)) {
-            g.members[h] = GroupMember(
-              head: h,
-              name: e['n'] as String,
-              was: was,
-            );
+          if (!sameRecord(h, c.record) &&
+              !g.reads(h) &&
+              g.members.length < maxMembers) {
+            g.members[h] = GroupMember(head: h, name: e.name, was: was);
             queue.add(h);
-            _log('${c.name}: ${e['n']} is in the group');
+            _log('${c.name}: ${e.name} is in the group');
             await _saveProfile();
             notifyListeners();
           }
@@ -4294,50 +4325,38 @@ class ChatEngine extends ChangeNotifier {
         continue;
       }
       // A record the member moved to starts at the number they had reached
-      final first = (header['first'] as int?) ?? 1;
-      if (first - 1 > m.seenFloor) {
-        m.seenFloor = first - 1;
-        m.seenExtra.removeWhere((s) => s <= m.seenFloor);
+      m.raiseSeen(header.first - 1);
+      final leftNow = header.left && !m.left && g.members.containsKey(head);
+      if (header.ack > m.acked) {
+        m.acked = header.ack;
+        notifyListeners();
       }
-      final leftNow =
-          header['left'] == true && !m.left && g.members.containsKey(head);
-      final ackedBefore = m.acked;
-      m.acked = max(
-        m.acked,
-        ((header['acks'] as Map?)?[c.record] as int?) ?? 0,
-      );
-      if (m.acked != ackedBefore) notifyListeners();
-      final next = header['next'] as int;
-      final wanted = [
-        for (var seq = m.seenFloor + 1; seq < next; seq++)
-          if (!m.seen(seq)) seq,
-      ];
-      var lost = 0;
+      // What their records no longer keep is given up, by arithmetic; what
+      // is left to fetch is no more than those records can hold
+      var lost = m.skipLost(header, c.ring);
+      final wanted = m.missing(header, c.ring);
       for (var b = 0; b < wanted.length; b += _fetchBatch) {
         final batch = wanted.sublist(b, min(b + _fetchBatch, wanted.length));
-        final got = await _fetch(key, 0, c.slots, header, batch);
+        final got = await _fetch(key, 0, c.ring, header, batch);
         for (var j = 0; j < batch.length; j++) {
-          final (gone, v) = got[j];
-          if (gone) {
-            m.markSeen(batch[j]);
-            lost++;
-          } else if (v != null) {
-            try {
-              final msg = await _groupMessage(c, head, v.data);
-              if (msg == null) {
-                _log(
-                  '${c.name}: #${batch[j]} from ${m.name} was not sealed '
-                  'with the group key; ignored',
-                );
-              } else if (msg['seq'] == batch[j]) {
-                await _deliverGroup(c, m, msg);
-              }
-            } on Object catch (e) {
-              _log('${c.name}: unreadable message #${batch[j]}: $e');
+          final v = got[j];
+          if (v == null) continue;
+          try {
+            final msg = await _groupMessage(c, head, v.data);
+            if (msg == null) {
+              _log(
+                '${c.name}: #${batch[j]} from ${m.name} was not sealed '
+                'with the group key; ignored',
+              );
+            } else if (msg.seq == batch[j]) {
+              await _deliverGroup(c, m, msg);
             }
+          } on Object catch (e) {
+            _log('${c.name}: unreadable message #${batch[j]}: $e');
           }
         }
       }
+      lost += m.skipLost(header, c.ring);
       if (lost > 0) {
         _log(
           '${c.name}: $lost older messages from ${m.name} are no longer available',
@@ -4366,7 +4385,7 @@ class ChatEngine extends ChangeNotifier {
     }
     final pending = g.pendingMove;
     if (pending != null && proof != null) {
-      if (proof == moveProof(pending['admin'] as String)) {
+      if (proof == moveProof('${pending['admin']}')) {
         await _followMove(c, pending);
         return;
       }
@@ -4539,8 +4558,22 @@ class ChatEngine extends ChangeNotifier {
       // The contact has not accepted the invite yet
       return;
     }
-    final header = jsonDecode(utf8.decode(value.data)) as Map<String, dynamic>;
-    final peerId = header['id'] as String;
+    final PeerHeader header;
+    try {
+      header = PeerHeader.parse(
+        value.data,
+        per: c.ring,
+        sent: c.nextSeq - 1,
+        ours: _isOurs,
+      );
+      _headerProblems.remove(c.id);
+    } on WireError catch (e) {
+      // Nothing of it is used: not the route, not what it confirms, not
+      // the messages it claims
+      _badHeader(c, c.id, e);
+      return;
+    }
+    final peerId = header.id;
     if (c.peerIdentity == null) {
       c.peerIdentity = peerId;
       await _updateSafetyCode(c);
@@ -4556,7 +4589,7 @@ class ChatEngine extends ChangeNotifier {
       }
       return;
     }
-    final route = header['route'] as String?;
+    final route = header.route;
     if (route == null) {
       c.peerRouteB64 = null;
       c.peerRoute = null;
@@ -4570,37 +4603,29 @@ class ChatEngine extends ChangeNotifier {
       }
     }
 
-    final ack = (header['ack'] as int?) ?? 0;
-    if (ack > c.ackedFloor) {
-      c.ackedFloor = ack;
+    if (header.ack > c.ackedFloor) {
+      c.ackedFloor = header.ack;
       notifyListeners();
     }
-    final next = header['next'] as int;
-    final wanted = [
-      for (var seq = c.seenFloor + 1; seq < next; seq++)
-        if (!c.seen(seq)) seq,
-    ];
+    // What their records no longer keep is given up, by arithmetic; what is
+    // left to fetch is no more than those records can hold
+    var lost = c.skipLost(header, c.ring);
+    final wanted = c.missing(header, c.ring);
     // Fetch a batch at a time in parallel, but deliver in order
-    var lost = 0;
     for (var i = 0; i < wanted.length; i += _fetchBatch) {
       final batch = wanted.sublist(i, min(i + _fetchBatch, wanted.length));
       final got = await _fetch(
         c.key,
         c.headerSlot(c.peerSide),
-        c.slots,
+        c.ring,
         header,
         batch,
       );
       for (var j = 0; j < batch.length; j++) {
-        final (gone, v) = got[j];
-        if (gone) {
-          c.markSeen(batch[j]);
-          lost++;
-        } else {
-          await _takeStored(c, batch[j], v);
-        }
+        await _takeStored(c, batch[j], got[j]);
       }
     }
+    lost += c.skipLost(header, c.ring);
     if (lost > 0) {
       _log('${c.name}: $lost older messages are no longer available');
       await _saveProfile();
@@ -4610,16 +4635,25 @@ class ChatEngine extends ChangeNotifier {
     }
   }
 
+  /// What was last said about a header that could not be used, by
+  /// conversation or member record, so that it is said once and not at
+  /// every reading
+  final Map<String, String> _headerProblems = {};
+
+  void _badHeader(Conversation c, String who, WireError e) {
+    if (_headerProblems[who] == e.message) return;
+    if (_headerProblems.length > 500) _headerProblems.clear();
+    _headerProblems[who] = e.message;
+    _log('${c.name}: a header that cannot be right was ignored: ${e.message}');
+  }
+
   /// Open one message read from the peer's side of the record and deliver it.
   Future<void> _takeStored(Conversation c, int seq, ValueData? v) async {
     if (v == null) return;
     try {
-      final msg = await _unseal(
-        c,
-        jsonDecode(utf8.decode(v.data)) as Map<String, dynamic>,
-      );
+      final msg = await _unseal(c, Envelope.decode(v.data));
       // Otherwise the slot holds another message; a later sync will retry
-      if (msg['seq'] == seq) {
+      if (msg.seq == seq) {
         await _deliver(c, msg, 'dht');
       }
     } on Object catch (e) {
@@ -5109,13 +5143,13 @@ class ChatEngine extends ChangeNotifier {
   }
 
   /// A contact said something about a private relay.
-  Future<void> _takeRelay(Conversation c, Map<String, dynamic> ctl) async {
-    switch (ctl['t']) {
+  Future<void> _takeRelay(Conversation c, RelayCtl ctl) async {
+    switch (ctl.type) {
       case 'offer':
-        final url = relayAddress((ctl['u'] as String?) ?? '');
-        final secret = (ctl['s'] as String?) ?? '';
+        final url = relayAddress(ctl.url ?? '');
+        final secret = ctl.secret ?? '';
         if (url == null || relayChannel(secret) == null) return;
-        final home = ctl['h'] == 1;
+        final home = ctl.home;
         if (hasHomeRelay && c.relayState == 'offered' && c.side == 0) {
           // Both offered at once. The inviter's offer stands; they take it.
           return;
@@ -5187,7 +5221,7 @@ class ChatEngine extends ChangeNotifier {
       default:
         return;
     }
-    _log('${c.name}: private relay: ${ctl['t']}');
+    _log('${c.name}: private relay: ${ctl.type}');
     await _saveProfile();
     notifyListeners();
   }
@@ -5196,10 +5230,10 @@ class ChatEngine extends ChangeNotifier {
   /// one record per megabyte or so. Slow, but it needs no server. Returns
   /// the records' keys and the number of values.
   Future<(List<String>, int)> _dhtPutMedia(Uint8List body) async {
-    final count = max(1, (body.length / _mediaChunk).ceil());
+    final count = max(1, (body.length / mediaChunk).ceil());
     final keys = <String>[];
-    for (var first = 0; first < count; first += _mediaChunks) {
-      final parts = min(_mediaChunks, count - first);
+    for (var first = 0; first < count; first += mediaChunks) {
+      final parts = min(mediaChunks, count - first);
       final desc = await _retry(
         'create picture record',
         () => _rc.createDHTRecord(cryptoKindVLD0, DHTSchema.dflt(oCnt: parts)),
@@ -5216,8 +5250,8 @@ class ChatEngine extends ChangeNotifier {
                   i,
                   Uint8List.sublistView(
                     body,
-                    (first + i) * _mediaChunk,
-                    min(body.length, (first + i + 1) * _mediaChunk),
+                    (first + i) * mediaChunk,
+                    min(body.length, (first + i + 1) * mediaChunk),
                   ),
                 ),
               ),
@@ -5245,13 +5279,13 @@ class ChatEngine extends ChangeNotifier {
   Future<Uint8List> _dhtGetMedia(String address, int count) async {
     final keys = address.split(',');
     if (count < 1 ||
-        count > maxMediaBytes ~/ _mediaChunk + 1 ||
-        keys.length != (count / _mediaChunks).ceil()) {
+        count > maxMediaBytes ~/ mediaChunk + 1 ||
+        keys.length != (count / mediaChunks).ceil()) {
       throw const FormatException('unexpected number of parts');
     }
     final out = BytesBuilder(copy: false);
     for (var r = 0; r < keys.length; r++) {
-      final parts = min(_mediaChunks, count - r * _mediaChunks);
+      final parts = min(mediaChunks, count - r * mediaChunks);
       final record = RecordKey.fromString(keys[r]);
       await _retry('open picture', () => _rc.openDHTRecord(record));
       try {
@@ -5487,9 +5521,6 @@ class ChatEngine extends ChangeNotifier {
   }
 
   // ------------------------------------------------------------- own profile
-  /// Largest profile picture accepted, ours or a contact's
-  static const _maxAvatarBytes = 250000;
-
   /// Change the name our contacts are told.
   Future<void> setMyName(String name) async {
     final trimmed = name.trim();
@@ -5518,7 +5549,7 @@ class ChatEngine extends ChangeNotifier {
       } on Object {
         return 'Could not read the picture';
       }
-      if (plain.length > _maxAvatarBytes) {
+      if (plain.length > maxAvatarBytes) {
         return 'That picture is too large';
       }
       final key = await _cs.randomSharedSecret();
@@ -5566,7 +5597,7 @@ class ChatEngine extends ChangeNotifier {
     } else {
       try {
         final plain = await File(path).readAsBytes();
-        if (plain.length > 4 * _maxAvatarBytes) {
+        if (plain.length > 4 * maxAvatarBytes) {
           return 'That picture is too large';
         }
         await _mediaDir.create(recursive: true);
@@ -5612,18 +5643,11 @@ class ChatEngine extends ChangeNotifier {
   }
 
   /// A contact told us their name and picture.
-  Future<void> _takeProfile(Conversation c, Map<String, dynamic> p) async {
-    final name = ((p['n'] as String?) ?? '').trim();
-    c.peerName = name.isEmpty
-        ? null
-        : name.length > 60
-        ? name.substring(0, 60)
-        : name;
-    final media = p['m'] as Map<String, dynamic>?;
+  Future<void> _takeProfile(Conversation c, ProfileCard p) async {
+    c.peerName = p.name.isEmpty ? null : p.name;
+    final media = p.media;
     String? fetched;
-    if (media != null &&
-        ((media['s'] as int?) ?? 0) <= _maxAvatarBytes &&
-        ((media['c'] as int?) ?? 0) <= 10) {
+    if (media != null) {
       final holder = ChatMessage(
         mine: false,
         seq: 0,
@@ -5831,7 +5855,10 @@ class ChatEngine extends ChangeNotifier {
 
   /// Something about a call arrived in a conversation.
   Future<void> _takeCall(Conversation c, Map<String, dynamic> v, int ts) async {
-    final id = v['id'] as String;
+    // Both were checked to be there by callParse
+    final id = v['id'];
+    final k = v['k'];
+    if (id is! String) return;
     final ours = call;
     switch (v['t']) {
       case 'ring':
@@ -5861,12 +5888,13 @@ class ChatEngine extends ChangeNotifier {
           _callNote(c, 'Missed call', unread: true);
           return;
         }
+        if (k is! String) return;
         call = Call(
           conv: c,
           id: id,
           key: SharedSecret(
             kind: _cs.kind(),
-            value: BareSharedSecret.fromBytes(base64.decode(v['k'] as String)),
+            value: BareSharedSecret.fromBytes(base64.decode(k)),
           ),
           phase: CallPhase.incoming,
         );
@@ -6235,7 +6263,7 @@ class ChatEngine extends ChangeNotifier {
     await _saveProfile();
     notifyListeners();
     if (forBoth && m.mine) {
-      final address = (m.media?['u'] as String?) ?? '';
+      final address = m._address;
       if (address.startsWith(inRelay) && c.relayOn) {
         final id = address.substring(inRelay.length);
         if (isBlobId(id)) {
@@ -6278,10 +6306,10 @@ class ChatEngine extends ChangeNotifier {
   }
 
   /// A reaction arrived; [from] is the member's name in a group.
-  void _reacted(Conversation c, Map<String, dynamic> rx, String? from) {
+  void _reacted(Conversation c, Object? rx, String? from) {
     final m = c.takeReaction(rx, from);
-    if (m == null) return;
-    final emoji = rx['e'] as String;
+    final emoji = Reaction.of(rx)?.emoji;
+    if (m == null || emoji == null) return;
     _log('${c.name}: ${from ?? c.name} reacted to #${m.seq}');
     // Worth a notification only when it is about something we said
     if (!inForeground && m.mine && emoji.isNotEmpty) {
@@ -6367,16 +6395,17 @@ class ChatEngine extends ChangeNotifier {
     m.fetchFailed = false;
     notifyListeners();
     try {
-      final address = media['u'] as String;
+      final address = m._address;
       final uri = Uri.parse(address);
       final Uint8List body;
       var from = uri.host;
       final sw = Stopwatch()..start();
       if (m.overVeilid) {
         from = 'the DHT';
+        final count = media['c'];
         body = await _dhtGetMedia(
           address.substring(inDht.length),
-          (media['c'] as int?) ?? 0,
+          count is int ? count : 0,
         );
       } else if (m.overRelay) {
         final c = _convOf(m);
@@ -6398,14 +6427,17 @@ class ChatEngine extends ChangeNotifier {
       } else {
         throw const FormatException('unknown kind of address');
       }
+      final nonce = media['n'];
+      final key = media['k'];
+      if (nonce is! String || key is! String) {
+        throw const FormatException('no key to open it with');
+      }
       final plain = await _cs.decryptAead(
         body,
-        Nonce.fromBytes(base64.decode(media['n'] as String)),
+        Nonce.fromBytes(base64.decode(nonce)),
         SharedSecret(
           kind: cryptoKindVLD0,
-          value: BareSharedSecret.fromBytes(
-            base64.decode(media['k'] as String),
-          ),
+          value: BareSharedSecret.fromBytes(base64.decode(key)),
         ),
         null,
       );
@@ -6748,16 +6780,15 @@ class ChatEngine extends ChangeNotifier {
               .catchError((Object _) {}),
         );
         _serial('direct message', () async {
-          final d = jsonDecode(utf8.decode(message)) as Map<String, dynamic>;
+          final direct = Direct.decode(message);
+          final envelope = direct.envelope;
           // Only asked whether we are there; the answer said so
-          if (d['ping'] == 1) return;
-          final c = conversations.where((c) => c.id == d['c']).firstOrNull;
+          if (envelope == null) return;
+          final c = conversations
+              .where((c) => c.id == direct.conversation && !c.isGroup)
+              .firstOrNull;
           if (c != null && c.peerJoined) {
-            await _deliver(
-              c,
-              await _unseal(c, d['e'] as Map<String, dynamic>),
-              'route',
-            );
+            await _deliver(c, await _unseal(c, envelope), 'route');
           }
         });
       case VeilidUpdateValueChange(:final key):
@@ -6765,7 +6796,7 @@ class ChatEngine extends ChangeNotifier {
             .where(
               (c) => c.isGroup
                   ? c.group!.members.keys.any(
-                      (h) => _sameRecord(h, key.toString()),
+                      (h) => sameRecord(h, key.toString()),
                     )
                   : c.key == key,
             )
