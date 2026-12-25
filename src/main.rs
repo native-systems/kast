@@ -315,6 +315,11 @@ struct Group {
     /// followed yet still write unsealed
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     plain_before: bool,
+    /// The conversation, by its id, with the group's creator: the invitation
+    /// came over it, and only over it is a move of the group taken. None in
+    /// a group we created, or joined before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    via: Option<String>,
 }
 
 /// Something a member wrote to a group, sealed with the group's key.
@@ -2014,6 +2019,40 @@ fn joining_head(profile: &Profile, group: &Group, head: &str) -> AnyResult<()> {
     Ok(())
 }
 
+/// Whether this is a key for a group: 32 bytes in base64.
+fn is_group_key(key: &str) -> bool {
+    data_encoding::BASE64.decode(key.as_bytes()).is_ok_and(|raw| raw.len() == 32)
+}
+
+/// Whether the conversation `id`, with the contact we call `name`, is the
+/// one with the creator of a group we joined. Only its creator moves a
+/// group, and the new key a move carries is worth what the conversation
+/// that brought it is: any other member knows the group's id as well.
+fn from_creator(group: &Group, id: &str, name: &str) -> bool {
+    if group.admin == group.head {
+        return false;
+    }
+    match &group.via {
+        Some(via) => via == id,
+        // Joined before the conversation was kept: the creator's entry was
+        // made by us, under the name of the contact who invited us
+        None => group.members.get(&group.admin).is_some_and(|creator| creator.name == name),
+    }
+}
+
+/// Check what a move says before anything is read or made for it: the
+/// creator's new record has to be one nobody in the group has or had, and
+/// no record of ours; a group with a key moves to a key.
+fn check_move(profile: &Profile, group: &Group, ctl: &GroupCtl) -> AnyResult<()> {
+    joining_head(profile, group, &ctl.admin)?;
+    match &ctl.key {
+        Some(key) if is_group_key(key) => Ok(()),
+        Some(_) => Err("its key is not a group's key".into()),
+        None if group.key.is_some() => Err("it has no key, and the group has one".into()),
+        None => Ok(()),
+    }
+}
+
 /// Messages per page: a record's subkeys minus the header.
 fn per_page(slots: u16) -> u64 {
     slots as u64 - 1
@@ -2612,6 +2651,7 @@ impl Node {
             key: Some(new_group_key(&self.api)?),
             old_keys: Vec::new(),
             plain_before: false,
+            via: None,
         };
         let key = RecordKey::from_str(&head)?;
         self.write_group_header(&key, &group).await?;
@@ -2885,6 +2925,7 @@ impl Chat {
             key: ctl.key.clone(),
             old_keys: Vec::new(),
             plain_before: false,
+            via: Some(self.contact.id.clone()),
         };
         let key = RecordKey::from_str(&head)?;
         self.node.write_group_header(&key, &group).await?;
@@ -2911,6 +2952,20 @@ impl Chat {
         else {
             return Ok(());
         };
+        if same_record(&group.admin, &ctl.admin) {
+            // Already followed
+            return Ok(());
+        }
+        if !from_creator(&group, &self.contact.id, &self.name) {
+            status(format!(
+                "ignored what {} said about a move of group {gname}: only its creator moves it",
+                self.name
+            ));
+            return Ok(());
+        }
+        check_move(&self.node.profile, &group, &ctl)
+            .map_err(|e| format!("the move of group {gname} is not followed: {e}"))?;
+        group.via = Some(self.contact.id.clone());
         let old_admin_key = record_key(&group.admin)?;
         self.node.open_theirs(&old_admin_key).await?;
         let rc = self.node.rc.clone();
@@ -4733,6 +4788,60 @@ mod header_tests {
         }
         // The creator of another group is nothing of ours
         assert!(joining_head(&profile, &group, &record(20)).is_ok());
+    }
+
+    #[test]
+    fn a_move_is_taken_only_from_the_creators_conversation() {
+        let key = data_encoding::BASE64.encode(&[5u8; 32]);
+        let joined = |via: Option<&str>| -> Group {
+            serde_json::from_value(json!({
+                "gid": "g", "title": "team", "head": record(1), "head_owner": "", "slots": 128,
+                "next_seq": 1, "admin": record(2), "key": key, "via": via,
+                "members": {record(2): {"name": "ann"}, record(3): {"name": "bob"}},
+            }))
+            .unwrap()
+        };
+        // The conversation the invitation came over, whatever it is called
+        let group = joined(Some("conv-ann"));
+        assert!(from_creator(&group, "conv-ann", "ann"));
+        assert!(from_creator(&group, "conv-ann", "renamed"));
+        // Another member, who knows the group's id and its key as well
+        assert!(!from_creator(&group, "conv-bob", "bob"));
+        assert!(!from_creator(&group, "conv-bob", "ann"));
+        // A group joined with an earlier version: by the creator's entry
+        let before = joined(None);
+        assert!(from_creator(&before, "conv-ann", "ann"));
+        assert!(!from_creator(&before, "conv-bob", "bob"));
+        // Nobody moves a group of ours
+        let mut ours = joined(Some("conv-ann"));
+        ours.admin = ours.head.clone();
+        assert!(!from_creator(&ours, "conv-ann", "ann"));
+
+        let profile = Profile::default();
+        let ctl = |admin: String, key: Option<&str>| GroupCtl {
+            t: "move".into(),
+            gid: "g".into(),
+            admin,
+            key: key.map(str::to_owned),
+            ..Default::default()
+        };
+        assert!(check_move(&profile, &group, &ctl(record(9), Some(&key))).is_ok());
+        // To a record that is not one, is ours, or is a member's
+        for admin in [String::new(), "x".into(), record(1), record(2), record(3)] {
+            assert!(check_move(&profile, &group, &ctl(admin, Some(&key))).is_err());
+        }
+        // To no key, or to something that is not a key
+        assert!(check_move(&profile, &group, &ctl(record(9), None)).is_err());
+        assert!(check_move(&profile, &group, &ctl(record(9), Some("AAAA"))).is_err());
+        assert!(check_move(&profile, &group, &ctl(record(9), Some("not base64"))).is_err());
+        // A group from before keys may move without one
+        let mut keyless = joined(Some("conv-ann"));
+        keyless.key = None;
+        assert!(check_move(&profile, &keyless, &ctl(record(9), None)).is_ok());
+        assert!(check_move(&profile, &keyless, &ctl(record(9), Some(&key))).is_ok());
+        // What an earlier version stored still loads, and says nothing new
+        let stored = serde_json::to_value(&before).unwrap();
+        assert!(stored.get("via").is_none());
     }
 
     #[test]
