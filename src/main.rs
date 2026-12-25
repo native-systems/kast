@@ -668,6 +668,69 @@ struct Invite {
     n: u16,
 }
 
+/// The longest an invite code can be: those both clients make are under
+/// 400 characters.
+const MAX_INVITE_CODE: usize = 2048;
+
+/// Check what an invite code says before a record is opened for it and
+/// before anything of it is kept: the record's key with its encryption key,
+/// our writer's keypair, and a number of subkeys per side that a record can
+/// have. A number out of range would otherwise divide by zero, or place our
+/// messages below the record's first subkey, in a conversation already kept.
+fn check_code(profile: &Profile, code: &str) -> AnyResult<(Invite, RecordKey, KeyPair)> {
+    let code = code.trim();
+    let invalid = "that is not a valid invite code";
+    if code.len() > MAX_INVITE_CODE {
+        return Err(invalid.into());
+    }
+    let bytes = data_encoding::BASE64URL_NOPAD
+        .decode(code.trim_end_matches('=').as_bytes())
+        .map_err(|_| invalid)?;
+    let invite: Invite = serde_json::from_slice(&bytes).map_err(|_| invalid)?;
+    if !is_id(&invite.id) {
+        return Err(invalid.into());
+    }
+    let key = record_key(&invite.k).map_err(|_| invalid)?;
+    if key.ref_value().ref_encryption_key().is_none() {
+        return Err(invalid.into());
+    }
+    let writer = KeyPair::from_str(&invite.w).map_err(|_| invalid)?;
+    if writer.kind() != CRYPTO_KIND_VLD0 {
+        return Err(invalid.into());
+    }
+    if !SLOTS.contains(&invite.n) {
+        return Err(format!(
+            "the invite is for a conversation of {} subkeys a side, which this version cannot hold",
+            invite.n
+        )
+        .into());
+    }
+    if profile.contacts.values().any(|c| c.id == invite.id) {
+        return Err("you are already part of this conversation".into());
+    }
+    if profile.is_ours(&key) {
+        return Err("the invite names a record you already write to".into());
+    }
+    Ok((invite, key, writer))
+}
+
+/// Check that a conversation's record is laid out as its invite says: as
+/// many subkeys for its owner as for one other writer, who is us. What we
+/// write and read is placed by that number.
+fn check_layout(schema: &DHTSchema, member: &BareMemberId, slots: u16) -> AnyResult<()> {
+    let fits = match schema {
+        DHTSchema::SMPL(smpl) => {
+            smpl.o_cnt() == slots
+                && matches!(smpl.members(), [one] if one.m_cnt == slots && one.m_key == *member)
+        }
+        _ => false,
+    };
+    if !fits {
+        return Err("the conversation's record is not laid out as the invite says".into());
+    }
+    Ok(())
+}
+
 /// Received sequence numbers: everything up to `floor`, plus `extra` above it.
 #[derive(Serialize, Deserialize, Default, Clone)]
 struct Seen {
@@ -2823,7 +2886,7 @@ impl Node {
         let slots: u16 = std::env::var("KAST_SIDE_SUBKEYS")
             .ok()
             .and_then(|v| v.parse().ok())
-            .filter(|n| (2..=512).contains(n))
+            .filter(|n| SLOTS.contains(n))
             .unwrap_or(SIDE_SUBKEYS);
         let schema = DHTSchema::smpl(
             slots,
@@ -2864,20 +2927,31 @@ impl Node {
     /// Join the conversation an invite code describes.
     async fn accept(&mut self, name: &str, code: &str) -> AnyResult<()> {
         self.check_new_name(name)?;
-        let bytes = data_encoding::BASE64URL_NOPAD
-            .decode(code.trim().as_bytes())
-            .map_err(|_| "that is not a valid invite code")?;
-        let invite: Invite =
-            serde_json::from_slice(&bytes).map_err(|_| "that is not a valid invite code")?;
-        if self.profile.contacts.values().any(|c| c.id == invite.id) {
-            return Err("you are already part of this conversation".into());
+        let (invite, key, writer) = check_code(&self.profile, code)?;
+        if self.is_ours(&key) {
+            return Err("the invite names a record you already write to".into());
         }
-        let key = RecordKey::from_str(&invite.k)?;
-        let writer = KeyPair::from_str(&invite.w)?;
-        let _ = retry("open conversation", || async {
+        let member = self.api.generate_member_id(&writer.key())?.value();
+        let opened = retry("open conversation", || async {
             self.rc.open_dht_record(key.clone(), Some(writer.clone()), None).await
         })
         .await?;
+        self.created(&key);
+        let done = self.join(name, invite, &key, &member, opened.ref_schema()).await;
+        self.close_opened().await;
+        done
+    }
+
+    /// The rest of `accept`, with the conversation's record open.
+    async fn join(
+        &mut self,
+        name: &str,
+        invite: Invite,
+        key: &RecordKey,
+        member: &BareMemberId,
+        schema: &DHTSchema,
+    ) -> AnyResult<()> {
+        check_layout(schema, member, invite.n)?;
         // The inviter's side can only be written with the record owner's key,
         // so the identity found there is the inviter's
         let header = retry("read inviter header", || async {
@@ -2907,9 +2981,8 @@ impl Node {
         };
         self.profile.contacts.insert(name.to_owned(), contact.clone());
         self.save()?;
-        self.write_header(&key, &contact, None).await?;
-        self.flush(&key, "conversation").await;
-        self.rc.close_dht_record(key).await?;
+        self.write_header(key, &contact, None).await?;
+        self.flush(key, "conversation").await;
         Ok(())
     }
 
@@ -5194,6 +5267,68 @@ mod header_tests {
     }
 
     #[test]
+    fn an_invite_code_is_checked_before_anything_is_kept() {
+        let writer = Crypto::generate_keypair(CRYPTO_KIND_VLD0).unwrap();
+        let code = |invite: serde_json::Value| {
+            data_encoding::BASE64URL_NOPAD.encode(invite.to_string().as_bytes())
+        };
+        let plain =
+            || json!({"id": "Zm9vYmFyYmF6cXV4", "k": record(1), "w": writer.to_string(), "n": 128});
+        let with = |field: &str, value: serde_json::Value| {
+            let mut invite = plain();
+            invite[field] = value;
+            code(invite)
+        };
+        let profile = Profile::default();
+        let (invite, key, pair) = check_code(&profile, &code(plain())).unwrap();
+        assert_eq!((invite.n, key.to_string(), pair), (128, record(1), writer.clone()));
+        // As pasted, and as the app pads it
+        assert!(check_code(&profile, &format!("  {}==\n", code(plain()))).is_ok());
+        // From before the number of subkeys was in the code
+        let mut early = plain();
+        early.as_object_mut().unwrap().remove("n");
+        assert_eq!(check_code(&profile, &code(early)).unwrap().0.n, LEGACY_SIDE_SUBKEYS);
+        assert_eq!(check_code(&profile, &with("n", json!(2))).unwrap().0.n, 2);
+        assert_eq!(check_code(&profile, &with("n", json!(512))).unwrap().0.n, 512);
+
+        // No subkeys to divide by, one that leaves no room for a message,
+        // and more than a record has
+        for n in [0, 1, 513, 8192, 8193, 65535] {
+            assert!(check_code(&profile, &with("n", json!(n))).is_err(), "{n}");
+        }
+        for n in [json!(-1), json!(65536), json!("128"), json!(1.5), json!(null)] {
+            assert!(check_code(&profile, &with("n", n.clone())).is_err(), "{n}");
+        }
+        for id in [json!(""), json!("a b"), json!("x/../y"), json!("i".repeat(65)), json!(1)] {
+            assert!(check_code(&profile, &with("id", id.clone())).is_err(), "{id}");
+        }
+        // A record key has its encryption key, in the one spelling
+        let bare = record(1).rsplit_once(':').unwrap().0.to_owned();
+        for k in [json!(""), json!("x"), json!(bare), json!(record(1).to_lowercase()), json!(7)] {
+            assert!(check_code(&profile, &with("k", k.clone())).is_err(), "{k}");
+        }
+        for w in [json!(""), json!("x"), json!(writer.key().to_string()), json!(null)] {
+            assert!(check_code(&profile, &with("w", w.clone())).is_err(), "{w}");
+        }
+        for text in ["", "hello", "!!!", "e30", &"A".repeat(MAX_INVITE_CODE + 4)] {
+            assert!(check_code(&profile, text).is_err(), "{text:.20}");
+        }
+
+        // A conversation we are in, or a record we write to under another id
+        let known = |id: &str, own: String| -> Profile {
+            serde_json::from_value(json!({"contacts": {"ann": {
+                "id": id, "record": own, "writer": "", "side": 0, "identity": "", "next_seq": 1,
+            }}}))
+            .unwrap()
+        };
+        let again = check_code(&known("Zm9vYmFyYmF6cXV4", record(9)), &code(plain()));
+        assert!(again.is_err_and(|e| e.to_string().contains("already part")));
+        assert!(check_code(&known("other", record(1)), &code(plain())).is_err());
+        assert!(check_code(&known("other", bare), &code(plain())).is_err());
+        assert!(check_code(&known("other", record(9)), &code(plain())).is_ok());
+    }
+
+    #[test]
     fn unusable_members_are_left_out_not_fatal() {
         let entry = |h: &str, n: &str, w: Option<&str>| MemberEntry {
             h: h.to_owned(),
@@ -5362,7 +5497,7 @@ mod record_tests {
     use super::*;
 
     /// A node with a profile of its own in a fresh directory, never attached.
-    async fn offline(name: &str) -> (Node, PathBuf) {
+    pub(super) async fn offline(name: &str) -> (Node, PathBuf) {
         let mut raw = [0u8; 8];
         getrandom::getrandom(&mut raw).unwrap();
         let dir = std::env::temp_dir()
@@ -5457,6 +5592,57 @@ mod record_tests {
         // as this client did before: our keypair is gone from it
         let _ = node.rc.open_dht_record(bare.clone(), None, None).await.unwrap();
         assert!(unwritable(&node, &key).await);
+
+        node.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod invite_tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_record_has_to_be_laid_out_as_its_invite_says() {
+        let (mut node, dir) = record_tests::offline("layout").await;
+        let writer = Crypto::generate_keypair(CRYPTO_KIND_VLD0).unwrap();
+        let member = node.api.generate_member_id(&writer.key()).unwrap().value();
+        let other = Crypto::generate_keypair(CRYPTO_KIND_VLD0).unwrap();
+        let other = node.api.generate_member_id(&other.key()).unwrap().value();
+        let entry = |who: &BareMemberId, m_cnt| DHTSchemaSMPLMember { m_key: who.clone(), m_cnt };
+        let smpl = |o_cnt, m_cnt| DHTSchema::smpl(o_cnt, vec![entry(&member, m_cnt)]).unwrap();
+        assert!(check_layout(&smpl(128, 128), &member, 128).is_ok());
+        assert!(check_layout(&smpl(32, 32), &member, 32).is_ok());
+        // Fewer subkeys than the invite says, or more, on either side
+        for (o_cnt, m_cnt, said) in [(128, 128, 32), (4, 4, 128), (128, 4, 128), (4, 128, 128)] {
+            assert!(check_layout(&smpl(o_cnt, m_cnt), &member, said).is_err());
+        }
+        // One writer only, a writer who is not us, or a third one
+        assert!(check_layout(&DHTSchema::dflt(256).unwrap(), &member, 128).is_err());
+        assert!(check_layout(&smpl(128, 128), &other, 128).is_err());
+        let three = DHTSchema::smpl(128, vec![entry(&member, 128), entry(&other, 128)]).unwrap();
+        assert!(check_layout(&three, &member, 128).is_err());
+
+        // Through `accept`: a record of four subkeys a side, and an invite
+        // that says 128. Nothing is kept of it.
+        let desc = node.rc.create_dht_record(CRYPTO_KIND_VLD0, smpl(4, 4), None).await.unwrap();
+        node.rc.close_dht_record(desc.key()).await.unwrap();
+        let code = |n: u32| {
+            let invite = serde_json::json!({
+                "id": "Zm9vYmFyYmF6cXV4", "k": desc.key().to_string(), "w": writer.to_string(),
+                "n": n,
+            });
+            data_encoding::BASE64URL_NOPAD.encode(invite.to_string().as_bytes())
+        };
+        let refused = node.accept("ann", &code(128)).await.unwrap_err().to_string();
+        assert!(refused.contains("not laid out as the invite says"), "{refused}");
+        for n in [0, 1, 8193] {
+            let refused = node.accept("ann", &code(n)).await.unwrap_err().to_string();
+            assert!(refused.contains("cannot hold"), "{refused}");
+        }
+        assert!(node.profile.contacts.is_empty());
+        assert!(!node.profile_path.exists());
+        assert!(node.opened.lock().unwrap().is_empty());
 
         node.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);
