@@ -90,6 +90,9 @@ const MAX_MEMBERS: usize = 256;
 const MAX_NAME: usize = 64;
 /// Subkeys in a group member's head record.
 const GROUP_SLOTS: u16 = 128;
+/// How many invitations to groups one contact can have waiting for our
+/// answer; further ones are not kept.
+const MAX_INVITES: usize = 8;
 const POLL_INTERVAL: Duration = Duration::from_secs(20);
 /// How many missed messages to fetch from the DHT at the same time.
 const FETCH_BATCH: usize = 16;
@@ -203,6 +206,24 @@ enum Command {
         name: String,
         /// The member, by the name of your contact
         member: String,
+    },
+    /// List the groups contacts invited you to and you have not answered.
+    /// A group is joined only when you say so
+    Invitations,
+    /// Join a group a contact invited you to
+    GroupJoin {
+        /// The contact who invited you
+        contact: String,
+        /// The group, as `kast invitations` names it
+        group: String,
+    },
+    /// Decline a group a contact invited you to: the invitation is dropped
+    /// and the contact is told nothing
+    GroupDecline {
+        /// The contact who invited you
+        contact: String,
+        /// The group, as `kast invitations` names it
+        group: String,
     },
 }
 
@@ -488,6 +509,26 @@ struct Contact {
     /// A private relay shared with the contact for pictures and files
     #[serde(default, skip_serializing_if = "Option::is_none")]
     relay: Option<RelayConf>,
+    /// Groups this contact invited us to, which we have not answered
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    invites: Vec<GroupInvite>,
+}
+
+/// A group a contact invited us to, as kept until we join it or decline:
+/// checked when it arrived, so that nothing in it is used as it came.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+struct GroupInvite {
+    gid: String,
+    /// What the invitation goes by on the command line, and the group
+    /// after it: made from its title, of letters, digits, `-`, `_` and `.`
+    name: String,
+    /// The group's name as its creator set it, cleaned and cut
+    title: String,
+    /// The creator's head record
+    admin: String,
+    slots: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
 }
 
 /// A channel on a private relay, shared with one contact.
@@ -2053,6 +2094,97 @@ fn check_move(profile: &Profile, group: &Group, ctl: &GroupCtl) -> AnyResult<()>
     }
 }
 
+/// Whether this can be the id of a conversation or a group: both clients
+/// make them of 12 random bytes in base64url.
+fn is_id(text: &str) -> bool {
+    (1..=64).contains(&text.len())
+        && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// A name for the command line made from one a peer chose: its letters and
+/// digits, with `-` for what is between them, so that it can be typed, or
+/// copied from what this program prints, without meaning anything to a
+/// shell or to this program.
+fn handle(given: &str) -> String {
+    let mut out = String::new();
+    for c in given.chars() {
+        if c.is_alphanumeric() || c == '_' || (c == '.' && !out.is_empty()) {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+        if out.chars().count() >= MAX_NAME {
+            break;
+        }
+    }
+    let out = out.trim_end_matches(['-', '.']);
+    if out.is_empty() {
+        "group".to_owned()
+    } else {
+        out.to_owned()
+    }
+}
+
+/// Check an invitation to a group, and make of it what is kept until the
+/// user answers: the group's id, the creator's record, the size of the
+/// records and the key are each what they have to be, or it is refused.
+fn check_invite(profile: &Profile, ctl: &GroupCtl) -> AnyResult<GroupInvite> {
+    if !is_id(&ctl.gid) {
+        return Err("it names no group".into());
+    }
+    let slots = match ctl.slots {
+        0 => GROUP_SLOTS,
+        n if SLOTS.contains(&n) => n,
+        n => return Err(format!("it asks for records of {n} parts").into()),
+    };
+    let admin = record_key(&ctl.admin).map_err(|_| "its creator's record is not a record")?;
+    if profile.is_ours(&admin) {
+        return Err("it names a record of ours as its creator's".into());
+    }
+    if ctl.key.as_deref().is_some_and(|key| !is_group_key(key)) {
+        return Err("its key is not a group's key".into());
+    }
+    let title = short_name(&ctl.name);
+    Ok(GroupInvite {
+        gid: ctl.gid.clone(),
+        name: handle(&title),
+        title,
+        admin: ctl.admin.clone(),
+        slots,
+        key: ctl.key.clone(),
+    })
+}
+
+/// Keep an invitation among those waiting from one contact. Some with the
+/// name it goes by if it is new, None if it was there already; an error
+/// if the contact has as many waiting as are kept.
+fn keep_invite(held: &mut Vec<GroupInvite>, mut invite: GroupInvite) -> AnyResult<Option<String>> {
+    if let Some(known) = held.iter_mut().find(|known| known.gid == invite.gid) {
+        // Said again: what was said last holds, under the name it has
+        invite.name = known.name.clone();
+        *known = invite;
+        return Ok(None);
+    }
+    if held.len() >= MAX_INVITES {
+        return Err(format!("{MAX_INVITES} invitations of theirs wait for your answer").into());
+    }
+    let taken = |name: &str| held.iter().any(|known| known.name == name);
+    if taken(&invite.name) {
+        let wanted = invite.name.clone();
+        invite.name = (2..).map(|i| format!("{wanted}-{i}")).find(|n| !taken(n)).unwrap();
+    }
+    held.push(invite.clone());
+    Ok(Some(invite.name))
+}
+
+/// How to answer an invitation, for a line that tells of one.
+fn how_to_answer(contact: &str, invite: &GroupInvite) -> String {
+    format!(
+        "to join: kast group-join {contact} {name}   to decline: kast group-decline {contact} {name}",
+        name = invite.name
+    )
+}
+
 /// Messages per page: a record's subkeys minus the header.
 fn per_page(slots: u16) -> u64 {
     slots as u64 - 1
@@ -2715,6 +2847,7 @@ impl Node {
             acked: Seen::default(),
             extra: None,
             relay: None,
+            invites: Vec::new(),
         };
         let invite = Invite { id, k: contact.record.clone(), w: member.to_string(), n: slots };
         self.profile.contacts.insert(name.to_owned(), contact.clone());
@@ -2770,6 +2903,7 @@ impl Node {
             acked: Seen::default(),
             extra: None,
             relay: None,
+            invites: Vec::new(),
         };
         self.profile.contacts.insert(name.to_owned(), contact.clone());
         self.save()?;
@@ -2886,7 +3020,6 @@ impl Chat {
         }
         for ctl in std::mem::take(&mut self.pending_ctl) {
             let done = match ctl.t.as_str() {
-                "invite" => self.join_group(ctl).await,
                 "join" => self.admit(ctl).await,
                 "move" => self.follow_move(ctl).await,
                 _ => Ok(()),
@@ -2898,22 +3031,95 @@ impl Chat {
         Ok(())
     }
 
-    /// Join a group this contact invited us to, and tell them our head record.
-    async fn join_group(&mut self, ctl: GroupCtl) -> AnyResult<()> {
-        if self.node.profile.groups.values().any(|g| g.gid == ctl.gid) {
-            return Ok(());
+    /// The contact invites us to a group: kept for the user to answer, and
+    /// nothing is made or sent for it until they do.
+    fn take_invite(&mut self, ctl: &GroupCtl) {
+        let from = self.name.clone();
+        let invite = match check_invite(&self.node.profile, ctl) {
+            Ok(invite) => invite,
+            Err(e) => {
+                status(format!("ignored an invitation to a group from {from}: {e}"));
+                return;
+            }
+        };
+        if self.node.profile.groups.values().any(|g| g.gid == invite.gid) {
+            return;
         }
-        let slots = if ctl.slots >= 2 { ctl.slots } else { GROUP_SLOTS };
-        let (head, head_owner) = self.node.new_head(slots).await?;
+        let title = invite.title.clone();
+        match keep_invite(&mut self.contact.invites, invite) {
+            Ok(Some(name)) => {
+                let kept = self.contact.invites.iter().find(|i| i.name == name);
+                let how = kept.map(|i| how_to_answer(&from, i)).unwrap_or_default();
+                status(format!("{from} invites you to the group \"{title}\"; {how}"));
+            }
+            Ok(None) => {}
+            Err(e) => self.node.once(format!(
+                "ignored an invitation to a group from {from}: {e} (kast invitations)"
+            )),
+        }
+    }
+
+    /// Join the group `wanted` that this contact invited us to, and tell
+    /// them our head record.
+    async fn join_group(&mut self, wanted: &str) -> AnyResult<()> {
+        let Some(at) = self.contact.invites.iter().position(|i| i.name == wanted) else {
+            return Err(format!(
+                "{} has not invited you to a group named {wanted}; see: kast invitations",
+                self.name
+            )
+            .into());
+        };
+        let invite = self.contact.invites[at].clone();
+        let joined = self
+            .node
+            .profile
+            .groups
+            .iter()
+            .find(|(_, g)| g.gid == invite.gid)
+            .map(|(name, g)| (name.clone(), g.head.clone(), g.via.clone()));
+        let (name, head) = match joined {
+            // Joined before, and the answer may not have gone out: said again
+            Some((name, head, via)) if via.as_deref() == Some(&self.contact.id) => (name, head),
+            Some(_) => {
+                self.contact.invites.remove(at);
+                self.save()?;
+                return Err("you are in this group already".into());
+            }
+            None => self.make_group(&invite).await?,
+        };
+        let reply = GroupCtl { t: "join".into(), gid: invite.gid, head, ..Default::default() };
+        self.send_msg("", Some(reply), None).await?;
+        // Kept until the creator has our answer, so that it can be given again
+        self.contact.invites.retain(|i| i.name != wanted);
+        self.save()?;
+        status(format!(
+            "joined the group \"{}\", invited by {}; it is here as: kast chat {name}",
+            invite.title, self.name
+        ));
+        Ok(())
+    }
+
+    /// Make our part of a group we were invited to: our head record, and
+    /// the group in the profile. Returns its name here and our head.
+    async fn make_group(&mut self, invite: &GroupInvite) -> AnyResult<(String, String)> {
+        // Checked when it arrived; what is ours may have changed since
+        if self.node.profile.is_ours(&record_key(&invite.admin)?) {
+            return Err("the invitation names a record of ours as the creator's".into());
+        }
+        if !SLOTS.contains(&invite.slots) {
+            return Err("the invitation is not usable as it is stored".into());
+        }
+        let (head, head_owner) = self.node.new_head(invite.slots).await?;
         let mut members = BTreeMap::new();
-        members.insert(ctl.admin.clone(), Member { name: self.name.clone(), ..Default::default() });
+        members
+            .insert(invite.admin.clone(), Member { name: self.name.clone(), ..Default::default() });
         let group = Group {
-            gid: ctl.gid.clone(),
-            title: ctl.name.clone(),
-            admin: ctl.admin.clone(),
+            gid: invite.gid.clone(),
+            title: invite.title.clone(),
+            admin: invite.admin.clone(),
             head: head.clone(),
             head_owner,
-            slots,
+            slots: invite.slots,
             next_seq: 1,
             spill: Spill::default(),
             members,
@@ -2922,7 +3128,7 @@ impl Chat {
             moving: BTreeMap::new(),
             removed: Vec::new(),
             first: 1,
-            key: ctl.key.clone(),
+            key: invite.key.clone(),
             old_keys: Vec::new(),
             plain_before: false,
             via: Some(self.contact.id.clone()),
@@ -2930,13 +3136,10 @@ impl Chat {
         let key = RecordKey::from_str(&head)?;
         self.node.write_group_header(&key, &group).await?;
         self.node.flush(&key, "group").await;
-        let name = self.node.free_name(&ctl.name);
+        let name = self.node.free_name(&invite.name);
         self.node.profile.groups.insert(name.clone(), group);
-        self.node.save()?;
-        let reply = GroupCtl { t: "join".into(), gid: ctl.gid, head, ..Default::default() };
-        self.send_msg("", Some(reply), None).await?;
-        status(format!("joined group {name}, invited by {}", self.name));
-        Ok(())
+        self.save()?;
+        Ok((name, head))
     }
 
     /// The creator moved the group to new records after someone left or was
@@ -3180,6 +3383,8 @@ impl Chat {
         }
         let lag = now_ms().saturating_sub(msg.ts);
         match &msg.g {
+            // Kept with the message's number, in one write of the profile
+            Some(ctl) if ctl.t == "invite" => self.take_invite(ctl),
             Some(ctl) => self.pending_ctl.push(ctl.clone()),
             None => {
                 // Open the extra layer, or say plainly that it is missing
@@ -3566,6 +3771,14 @@ impl Chat {
         self.publish_route().await?;
         self.sync().await?;
         self.watch_peer().await;
+        for invite in &self.contact.invites {
+            status(format!(
+                "{} invited you to the group \"{}\"; {}",
+                self.name,
+                invite.title,
+                how_to_answer(&self.name, invite)
+            ));
+        }
         status("ready; type a message and press enter (ctrl-c to quit)");
 
         let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
@@ -4019,6 +4232,33 @@ async fn run() -> AnyResult<()> {
         return set_extra(&cli, name, kind.as_deref(), value.as_deref(), signer, seed);
     }
 
+    if let Command::Invitations = cli.command {
+        let path = cli.data_dir.join(&cli.profile).join("profile.json");
+        let profile: Profile = match std::fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Err(_) => Profile::default(),
+        };
+        let mut any = false;
+        for (contact, c) in &profile.contacts {
+            for invite in &c.invites {
+                any = true;
+                say(format!(
+                    "{contact} invites you to the group \"{}\"; {}",
+                    invite.title,
+                    how_to_answer(contact, invite)
+                ));
+            }
+        }
+        if !any {
+            say("no invitation to a group is waiting");
+        }
+        return Ok(());
+    }
+
+    if let Command::GroupDecline { contact, group } = &cli.command {
+        return decline_invite(&cli, contact, group);
+    }
+
     let mut node = Node::start(&cli).await?;
     let result = match &cli.command {
         Command::Invite { name } => {
@@ -4057,6 +4297,17 @@ async fn run() -> AnyResult<()> {
                 Err(e) => Err(e),
             }
         }
+        Command::GroupJoin { contact, group } => match Chat::open(node, contact).await {
+            Ok(mut chat) => {
+                let r = match chat.sync().await {
+                    Ok(()) => chat.join_group(group).await,
+                    Err(e) => Err(e),
+                };
+                chat.close().await.shutdown().await;
+                r
+            }
+            Err(e) => Err(e),
+        },
         Command::GroupCreate { name, contacts } => create_group(node, name, contacts).await,
         Command::GroupRemove { name, member } => remove_member(node, name, member).await,
         Command::Chat { name } => match Chat::open(node, name).await {
@@ -4108,7 +4359,11 @@ async fn run() -> AnyResult<()> {
             }
             Err(e) => Err(e),
         },
-        Command::Contacts | Command::Extra { .. } | Command::Relay { .. } => unreachable!(),
+        Command::Contacts
+        | Command::Extra { .. }
+        | Command::Relay { .. }
+        | Command::Invitations
+        | Command::GroupDecline { .. } => unreachable!(),
     };
     result
 }
@@ -4219,6 +4474,25 @@ fn set_extra(
     if kind.is_some() {
         write_private(&path, &serde_json::to_vec_pretty(&profile)?)?;
     }
+    Ok(())
+}
+
+/// Drop an invitation to a group without joining. Needs no network, and
+/// tells the contact nothing.
+fn decline_invite(cli: &Cli, name: &str, group: &str) -> AnyResult<()> {
+    let path = cli.data_dir.join(&cli.profile).join("profile.json");
+    let mut profile: Profile = serde_json::from_slice(&std::fs::read(&path)?)?;
+    let contact =
+        profile.contacts.get_mut(name).ok_or_else(|| format!("no contact named {name}"))?;
+    let Some(at) = contact.invites.iter().position(|i| i.name == group) else {
+        return Err(format!(
+            "{name} has not invited you to a group named {group}; see: kast invitations"
+        )
+        .into());
+    };
+    let invite = contact.invites.remove(at);
+    write_private(&path, &serde_json::to_vec_pretty(&profile)?)?;
+    say(format!("declined {name}'s invitation to the group \"{}\"", invite.title));
     Ok(())
 }
 
@@ -4842,6 +5116,81 @@ mod header_tests {
         // What an earlier version stored still loads, and says nothing new
         let stored = serde_json::to_value(&before).unwrap();
         assert!(stored.get("via").is_none());
+    }
+
+    #[test]
+    fn an_invitation_is_checked_and_kept_for_the_user_to_answer() {
+        let key = data_encoding::BASE64.encode(&[5u8; 32]);
+        let profile: Profile = serde_json::from_value(json!({
+            "contacts": {"ann": {
+                "id": "c", "record": record(10), "writer": "", "side": 0, "identity": "",
+                "next_seq": 1,
+            }},
+        }))
+        .unwrap();
+        // What an earlier version stored has no invitations, and loads
+        assert!(profile.contacts["ann"].invites.is_empty());
+        let ctl = |change: &dyn Fn(&mut GroupCtl)| {
+            let mut ctl = GroupCtl {
+                t: "invite".into(),
+                gid: "Zm9vYmFyYmF6cXV4".into(),
+                name: "Family chat".into(),
+                admin: record(2),
+                slots: 128,
+                key: Some(key.clone()),
+                ..Default::default()
+            };
+            change(&mut ctl);
+            check_invite(&profile, &ctl)
+        };
+        let invite = ctl(&|_| {}).unwrap();
+        assert_eq!((invite.name.as_str(), invite.title.as_str()), ("Family-chat", "Family chat"));
+        assert_eq!((invite.slots, invite.admin.clone()), (128, record(2)));
+        // As the first versions sent it: no size, and no key
+        assert_eq!(ctl(&|c| c.slots = 0).unwrap().slots, GROUP_SLOTS);
+        assert_eq!(ctl(&|c| c.key = None).unwrap().key, None);
+        // A size no record of a group has
+        for slots in [1, 513, 4096, u16::MAX] {
+            assert!(ctl(&|c| c.slots = slots).is_err(), "{slots}");
+        }
+        // A creator's record that is none, or is ours
+        for admin in [String::new(), "x".into(), record(10)] {
+            assert!(ctl(&|c| c.admin = admin.clone()).is_err(), "{admin}");
+        }
+        assert!(ctl(&|c| c.key = Some("AAAA".into())).is_err());
+        for gid in ["", "a b", "../x", &"g".repeat(65)] {
+            assert!(ctl(&|c| c.gid = gid.to_owned()).is_err(), "{gid}");
+        }
+        // The name is its sender's: cut, and nothing in it draws or is
+        // more than a name to a shell
+        let long = ctl(&|c| c.name = "x".repeat(5000)).unwrap();
+        assert_eq!((long.title.len(), long.name.len()), (MAX_NAME, MAX_NAME));
+        let odd = ctl(&|c| c.name = "\u{1b}[2J--rm $(x); `y` 'z' \u{202e}été\n".into()).unwrap();
+        assert_eq!(odd.name, "2J-rm-x-y-z-été");
+        assert!(!odd.title.chars().any(draws));
+        assert_eq!(ctl(&|c| c.name = "-- ;|&".into()).unwrap().name, "group");
+        assert_eq!(ctl(&|c| c.name = String::new()).unwrap().name, "group");
+        assert_eq!(handle("..hidden.file."), "hidden.file");
+
+        // Kept: a bounded number for one contact, each under a name of its own
+        let mut held = Vec::new();
+        let numbered = |n: usize| GroupInvite { gid: format!("g{n}"), ..invite.clone() };
+        assert_eq!(keep_invite(&mut held, numbered(0)).unwrap().as_deref(), Some("Family-chat"));
+        assert_eq!(keep_invite(&mut held, numbered(1)).unwrap().as_deref(), Some("Family-chat-2"));
+        // Said again, with something else in it: one invitation still
+        let again = GroupInvite { admin: record(3), ..numbered(1) };
+        assert_eq!(keep_invite(&mut held, again).unwrap(), None);
+        assert_eq!(held.len(), 2);
+        assert_eq!((held[1].name.as_str(), held[1].admin.clone()), ("Family-chat-2", record(3)));
+        for n in 2..MAX_INVITES {
+            assert!(keep_invite(&mut held, numbered(n)).unwrap().is_some());
+        }
+        assert!(keep_invite(&mut held, numbered(100)).is_err());
+        assert_eq!(held.len(), MAX_INVITES);
+        let names: std::collections::HashSet<&str> = held.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names.len(), MAX_INVITES);
+        // One that is already there can still be said again when it is full
+        assert_eq!(keep_invite(&mut held, numbered(3)).unwrap(), None);
     }
 
     #[test]
