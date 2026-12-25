@@ -1494,8 +1494,11 @@ async fn dht_put(rc: &RoutingContext, body: &[u8]) -> AnyResult<(Vec<String>, u1
     Ok((keys, chunks.len() as u16))
 }
 
-/// Read back a picture kept in DHT records.
-async fn dht_get(rc: &RoutingContext, keys: &str, count: u16) -> AnyResult<Vec<u8>> {
+/// Read back a picture kept in DHT records. The records are the sender's
+/// to name: each is opened as someone else's, which refuses a record of
+/// ours, and only a record that was opened here is closed again.
+async fn dht_get(node: &Node, keys: &str, count: u16) -> AnyResult<Vec<u8>> {
+    let rc = &node.rc;
     let keys: Vec<&str> = keys.split(',').collect();
     let count = count as usize;
     if count == 0
@@ -1507,10 +1510,8 @@ async fn dht_get(rc: &RoutingContext, keys: &str, count: u16) -> AnyResult<Vec<u
     let mut body = Vec::new();
     for (r, key) in keys.iter().enumerate() {
         let parts = (count - r * MEDIA_CHUNKS).min(MEDIA_CHUNKS);
-        let key = RecordKey::from_str(key)?;
-        let _ =
-            retry("open picture", || async { rc.open_dht_record(key.clone(), None, None).await })
-                .await?;
+        let key = record_key(key)?;
+        let opened_here = node.open_theirs(&key).await?;
         let mut jobs = Vec::new();
         for subkey in 0..parts as ValueSubkey {
             let (rc, key) = (rc.clone(), key.clone());
@@ -1522,13 +1523,21 @@ async fn dht_get(rc: &RoutingContext, keys: &str, count: u16) -> AnyResult<Vec<u
             }));
         }
         let mut missing = None;
+        let mut failed = None;
         for (i, job) in jobs.into_iter().enumerate() {
-            match job.await?? {
-                Some(value) => body.extend_from_slice(value.data()),
-                None => missing = missing.or(Some(i)),
+            match job.await {
+                Ok(Ok(Some(value))) => body.extend_from_slice(value.data()),
+                Ok(Ok(None)) => missing = missing.or(Some(i)),
+                Ok(Err(e)) => failed = failed.or(Some(e.to_string())),
+                Err(e) => failed = failed.or(Some(e.to_string())),
             }
         }
-        let _ = rc.close_dht_record(key).await;
+        if opened_here {
+            node.close_theirs(&key).await;
+        }
+        if let Some(e) = failed {
+            return Err(e.into());
+        }
         if let Some(i) = missing {
             return Err(format!(
                 "part {} of {count} is not on the network",
@@ -1590,7 +1599,7 @@ async fn upload_picture(
 /// where it was saved.
 async fn fetch_picture(node: &Node, m: &Media, relay: Option<&RelayConf>) -> AnyResult<PathBuf> {
     let body = if let Some(key) = m.u.strip_prefix(IN_DHT) {
-        dht_get(&node.rc, key, m.c).await?
+        dht_get(node, key, m.c).await?
     } else if let Some(id) = m.u.strip_prefix(IN_RELAY) {
         let relay = relay
             .filter(|r| r.state == "on")
@@ -1947,6 +1956,15 @@ async fn retry<R, F: std::future::Future<Output = VeilidAPIResult<R>>>(
     }
 }
 
+/// How this process holds a record open.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Held {
+    /// With our keypair for it: we write to it
+    Ours,
+    /// Without one, to read what someone else wrote
+    Theirs,
+}
+
 struct Node {
     api: VeilidAPI,
     rc: RoutingContext,
@@ -1955,8 +1973,10 @@ struct Node {
     profile: Profile,
     /// Where received pictures are saved
     media_dir: PathBuf,
-    /// Records opened besides the conversation's own
-    opened: std::sync::Mutex<HashSet<String>>,
+    /// The records this process has open, and how. They are told apart by
+    /// the record itself: one record has several keys as text, with and
+    /// without its encryption key
+    opened: std::sync::Mutex<std::collections::HashMap<OpaqueRecordKey, Held>>,
     /// What `once` has said already
     said: std::sync::Mutex<HashSet<String>>,
 }
@@ -2070,33 +2090,85 @@ impl Node {
         Ok(())
     }
 
-    /// Open a record unless it already is. Returns whether it was opened now.
-    async fn ensure_open(&self, key: &str, writer: Option<KeyPair>) -> AnyResult<bool> {
-        if self.opened.lock().unwrap().contains(key) {
-            return Ok(false);
-        }
+    /// Whether a key names a record we write to: one the profile holds our
+    /// keypair for, or one that is open here for writing.
+    fn is_ours(&self, key: &RecordKey) -> bool {
+        self.opened.lock().unwrap().get(&key.opaque()) == Some(&Held::Ours)
+            || self.profile.is_ours(key)
+    }
+
+    /// Note a record that was created here, which leaves it open for writing.
+    fn created(&self, key: &RecordKey) {
+        self.opened.lock().unwrap().insert(key.opaque(), Held::Ours);
+    }
+
+    /// Open one of our own records for writing, unless it is open already.
+    /// The key comes from our profile, never from a peer.
+    async fn open_ours(&self, key: &str, writer: KeyPair) -> AnyResult<()> {
         let record = RecordKey::from_str(key)?;
+        if self.opened.lock().unwrap().get(&record.opaque()) == Some(&Held::Ours) {
+            return Ok(());
+        }
         let _ = retry("open record", || async {
-            self.rc.open_dht_record(record.clone(), writer.clone(), None).await
+            self.rc.open_dht_record(record.clone(), Some(writer.clone()), None).await
         })
         .await?;
-        self.opened.lock().unwrap().insert(key.to_owned());
+        self.created(&record);
+        Ok(())
+    }
+
+    /// Open a record that someone else named, to read it: a member's head,
+    /// an extra page of a peer's outbox, a part of a picture. Returns
+    /// whether it was opened now.
+    ///
+    /// Veilid opens a record that is open already by replacing its writer
+    /// and its encryption key where it stands. So a key that names a
+    /// record we write to is refused, or whoever named it could take our
+    /// keypair off our own conversation or head record; and a record that
+    /// is open for reading is left as it is.
+    async fn open_theirs(&self, key: &RecordKey) -> AnyResult<bool> {
+        if self.is_ours(key) {
+            return Err("it names a record of our own as someone else's".into());
+        }
+        if self.opened.lock().unwrap().contains_key(&key.opaque()) {
+            return Ok(false);
+        }
+        let _ = retry("open record", || async {
+            self.rc.open_dht_record(key.clone(), None, None).await
+        })
+        .await?;
+        self.opened.lock().unwrap().insert(key.opaque(), Held::Theirs);
         Ok(true)
     }
 
-    async fn close_opened(&self) {
-        let keys: Vec<String> = self.opened.lock().unwrap().drain().collect();
-        for key in keys {
-            if let Ok(record) = RecordKey::from_str(&key) {
-                let _ = self.rc.close_dht_record(record).await;
+    /// Close a record that `open_theirs` opened just now. Never one of ours.
+    async fn close_theirs(&self, key: &RecordKey) {
+        let theirs = {
+            let mut opened = self.opened.lock().unwrap();
+            let theirs = opened.get(&key.opaque()) == Some(&Held::Theirs);
+            if theirs {
+                opened.remove(&key.opaque());
             }
+            theirs
+        };
+        if theirs {
+            let _ = self.rc.close_dht_record(key.clone()).await;
         }
     }
 
-    /// Forget an extra record nobody needs any more.
+    /// Close every record this process opened.
+    async fn close_opened(&self) {
+        let records: Vec<OpaqueRecordKey> =
+            self.opened.lock().unwrap().drain().map(|(record, _)| record).collect();
+        for record in records {
+            let _ = self.rc.close_dht_record(RecordKey::from_opaque(record, None)).await;
+        }
+    }
+
+    /// Forget an extra record of ours that nobody needs any more.
     async fn drop_record(&self, key: &str) {
-        self.opened.lock().unwrap().remove(key);
         if let Ok(record) = RecordKey::from_str(key) {
+            self.opened.lock().unwrap().remove(&record.opaque());
             let _ = self.rc.close_dht_record(record.clone()).await;
             let _ = self.rc.delete_dht_record(record).await;
         }
@@ -2128,7 +2200,7 @@ impl Node {
             return Ok(None);
         }
         if let Some(rec) = spill.pages.get(&page) {
-            self.ensure_open(&rec.key, Some(KeyPair::from_str(&rec.owner)?)).await?;
+            self.open_ours(&rec.key, KeyPair::from_str(&rec.owner)?).await?;
             return Ok(Some(RecordKey::from_str(&rec.key)?));
         }
         if acked >= page * per {
@@ -2146,7 +2218,7 @@ impl Node {
             self.rc.create_dht_record(CRYPTO_KIND_VLD0, DHTSchema::dflt(slots)?, None).await?;
         let owner = desc.owner_keypair().ok_or("new record has no owner keypair")?;
         let key = desc.key().to_string();
-        self.opened.lock().unwrap().insert(key.clone());
+        self.created(&desc.key());
         spill.pages.insert(page, PageRec { key, owner: owner.to_string() });
         status(format!("unread messages fill the ring; page {page} goes to an extra record"));
         Ok(Some(desc.key()))
@@ -2168,7 +2240,7 @@ impl Node {
             let (key, subkey) = match header.page_record(seq, slots) {
                 None => (main.clone(), base + page_slot(seq, slots)),
                 Some(key) => {
-                    self.ensure_open(&key.to_string(), None).await?;
+                    self.open_theirs(key).await?;
                     (key.clone(), page_slot(seq, slots))
                 }
             };
@@ -2248,7 +2320,7 @@ impl Node {
         let desc =
             self.rc.create_dht_record(CRYPTO_KIND_VLD0, DHTSchema::dflt(slots)?, None).await?;
         let owner = desc.owner_keypair().ok_or("new record has no owner keypair")?;
-        self.opened.lock().unwrap().insert(desc.key().to_string());
+        self.created(&desc.key());
         Ok((desc.key().to_string(), owner.to_string()))
     }
 
@@ -2285,7 +2357,7 @@ impl Node {
         group.removed.push(gone);
         let (new_head, new_owner) = self.new_head(group.slots).await?;
         // The old record says who was removed and proves where the group went
-        self.ensure_open(&group.head, Some(KeyPair::from_str(&group.head_owner)?)).await?;
+        self.open_ours(&group.head, KeyPair::from_str(&group.head_owner)?).await?;
         let old_key = RecordKey::from_str(&group.head)?;
         self.write_group_header_with(&old_key, &group, Some(move_proof(&new_head))).await?;
         self.flush(&old_key, "group").await;
@@ -2492,6 +2564,8 @@ struct Chat {
     pending_profile: Option<ProfileCard>,
     /// A word about the private relay, waiting to go out likewise
     pending_relay: Option<RelayCtl>,
+    /// How the last round failed, if it did
+    sync_error: Option<String>,
 }
 
 impl Chat {
@@ -2513,11 +2587,7 @@ impl Chat {
         // version took from the contact's header
         contact.acked.floor = contact.acked.floor.min(contact.next_seq - 1);
         let key = RecordKey::from_str(&contact.record)?;
-        let writer = KeyPair::from_str(&contact.writer)?;
-        let _ = retry("open conversation", || async {
-            node.rc.open_dht_record(key.clone(), Some(writer.clone()), None).await
-        })
-        .await?;
+        node.open_ours(&contact.record, KeyPair::from_str(&contact.writer)?).await?;
         let ack_sent = contact.seen.floor;
         Ok(Self {
             node,
@@ -2531,6 +2601,7 @@ impl Chat {
             pending_calls: Vec::new(),
             pending_profile: None,
             pending_relay: None,
+            sync_error: None,
         })
     }
 
@@ -2640,8 +2711,8 @@ impl Chat {
         else {
             return Ok(());
         };
-        self.node.ensure_open(&group.admin, None).await?;
-        let old_admin_key = RecordKey::from_str(&group.admin)?;
+        let old_admin_key = record_key(&group.admin)?;
+        self.node.open_theirs(&old_admin_key).await?;
         let rc = self.node.rc.clone();
         let value = retry("read creator header", || async {
             rc.get_dht_value(old_admin_key.clone(), 0, true).await
@@ -2720,7 +2791,7 @@ impl Chat {
             .insert(ctl.head, Member { name: self.name.clone(), was: tag, ..Default::default() });
         let group = group.clone();
         self.node.save()?;
-        self.node.ensure_open(&group.head, Some(KeyPair::from_str(&group.head_owner)?)).await?;
+        self.node.open_ours(&group.head, KeyPair::from_str(&group.head_owner)?).await?;
         let key = RecordKey::from_str(&group.head)?;
         self.node.write_group_header(&key, &group).await?;
         self.node.flush(&key, "group").await;
@@ -3164,6 +3235,15 @@ impl Chat {
         Ok(())
     }
 
+    /// Say that a round failed: once, for as long as it fails the same way.
+    fn said_sync(&mut self, done: AnyResult<()>) {
+        let failed = done.err().map(|e| e.to_string());
+        if let Some(e) = failed.as_ref().filter(|e| self.sync_error.as_ref() != Some(*e)) {
+            status(format!("sync failed: {e}"));
+        }
+        self.sync_error = failed;
+    }
+
     async fn handle_update(&mut self, update: VeilidUpdate) -> AnyResult<()> {
         match update {
             VeilidUpdate::AppCall(call) => {
@@ -3190,8 +3270,9 @@ impl Chat {
                     Err(e) => status(format!("unreadable direct message: {e}")),
                 }
             }
-            VeilidUpdate::ValueChange(change) if change.key == self.key => {
-                self.sync().await?;
+            VeilidUpdate::ValueChange(change) if change.key.opaque() == self.key.opaque() => {
+                let done = self.sync().await;
+                self.said_sync(done);
             }
             VeilidUpdate::RouteChange(change) => {
                 let own_dead = self
@@ -3263,9 +3344,8 @@ impl Chat {
                 },
                 // Watches are best-effort, so poll as a fallback
                 _ = poll.tick() => {
-                    if let Err(e) = self.sync().await {
-                        status(format!("sync failed: {e}"));
-                    }
+                    let done = self.sync().await;
+                    self.said_sync(done);
                 }
                 _ = &mut ctrl_c => {
                     status("shutting down");
@@ -3284,7 +3364,6 @@ impl Chat {
         }
         let _ = self.publish_ack().await;
         self.node.flush(&self.key, "conversation").await;
-        let _ = self.node.rc.close_dht_record(self.key.clone()).await;
         self.node.close_opened().await;
         self.node
     }
@@ -3323,7 +3402,7 @@ impl GroupChat {
             member.acked = member.acked.min(sent);
         }
         let key = RecordKey::from_str(&group.head)?;
-        node.ensure_open(&group.head, Some(KeyPair::from_str(&group.head_owner)?)).await?;
+        node.open_ours(&group.head, KeyPair::from_str(&group.head_owner)?).await?;
         Ok(Self {
             node,
             name: name.to_owned(),
@@ -3414,7 +3493,7 @@ impl GroupChat {
         let rc = self.node.rc.clone();
         let slots = self.group.slots;
         let key = record_key(head)?;
-        if self.node.ensure_open(head, None).await? {
+        if self.node.open_theirs(&key).await? {
             match rc.watch_dht_values(key.clone(), None, None, None).await {
                 Ok(true) => {}
                 _ => status("a member's record could not be watched; relying on polling"),
@@ -4615,5 +4694,113 @@ mod header_tests {
         let far = header(MAX_SEQ, Some(0), &[]);
         assert!(far.wanted(&seen, 128).is_empty());
         assert_eq!(far.settle(&mut seen, 128), 0);
+    }
+}
+
+/// Tests that run Veilid itself, without attaching it to the network: what
+/// it does with records that are open is what the client has to allow for.
+#[cfg(test)]
+mod record_tests {
+    use super::*;
+
+    /// A node with a profile of its own in a fresh directory, never attached.
+    async fn offline(name: &str) -> (Node, PathBuf) {
+        let mut raw = [0u8; 8];
+        getrandom::getrandom(&mut raw).unwrap();
+        let dir = std::env::temp_dir()
+            .join(format!("kast-test-{name}-{}", data_encoding::HEXLOWER.encode(&raw)));
+        private_dir(&dir).unwrap();
+        let config = VeilidConfig {
+            program_name: "kast-test".into(),
+            namespace: name.into(),
+            protected_store: VeilidConfigProtectedStore {
+                always_use_insecure_storage: true,
+                directory: dir.join("protected_store").to_string_lossy().to_string(),
+                ..Default::default()
+            },
+            table_store: VeilidConfigTableStore {
+                directory: dir.join("table_store").to_string_lossy().to_string(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (tx, updates) = mpsc::unbounded_channel();
+        let callback: UpdateCallback = Arc::new(move |update| {
+            let _ = tx.send(update);
+        });
+        let api = Box::pin(api_startup(callback, config)).await.unwrap();
+        let rc = api.routing_context().unwrap();
+        let node = Node {
+            api,
+            rc,
+            updates,
+            profile_path: dir.join("profile.json"),
+            profile: Profile::default(),
+            media_dir: dir.join("media"),
+            opened: Default::default(),
+            said: Default::default(),
+        };
+        (node, dir)
+    }
+
+    /// Whether writing to a record fails because it has no writer. Offline,
+    /// a write that is allowed ends some other way.
+    async fn unwritable(node: &Node, key: &RecordKey) -> bool {
+        match node.rc.set_dht_value(key.clone(), 0, b"x".to_vec(), None).await {
+            Err(e) => e.to_string().contains("not writable"),
+            Ok(_) => false,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_record_of_ours_named_by_a_peer_is_not_opened_over() {
+        let (node, dir) = offline("own").await;
+        let desc = node
+            .rc
+            .create_dht_record(CRYPTO_KIND_VLD0, DHTSchema::dflt(4).unwrap(), None)
+            .await
+            .unwrap();
+        let key = desc.key();
+        let bare = RecordKey::from_opaque(key.opaque(), None);
+        let other_secret =
+            RecordKey::from_opaque(key.opaque(), Some(BareSharedSecret::new(&[9; 32])));
+        assert!(!unwritable(&node, &key).await);
+
+        // Open here for writing: refused under every spelling of its key
+        node.created(&key);
+        for named in [&key, &bare, &other_secret] {
+            assert!(node.is_ours(named));
+            assert!(node.open_theirs(named).await.is_err());
+        }
+        assert!(!unwritable(&node, &key).await);
+        // Nor is it closed by the path that reads a picture's records
+        node.close_theirs(&bare).await;
+        assert!(!unwritable(&node, &key).await);
+        let listed = format!("{bare},{bare}");
+        assert!(dht_get(&node, &listed, 40).await.is_err());
+        assert!(!unwritable(&node, &key).await);
+
+        // Known from the profile only, not open: refused as well
+        node.opened.lock().unwrap().clear();
+        assert!(!node.is_ours(&bare));
+        let mut node = node;
+        node.profile = serde_json::from_value(serde_json::json!({
+            "groups": {"team": {
+                "gid": "g", "title": "team", "head": key.to_string(), "head_owner": "",
+                "slots": 4, "next_seq": 1, "admin": key.to_string(),
+            }},
+        }))
+        .unwrap();
+        assert!(node.is_ours(&bare));
+        assert!(node.open_theirs(&bare).await.is_err());
+        assert!(!unwritable(&node, &key).await);
+
+        // What Veilid does when the record is opened again all the same,
+        // as this client did before: our keypair is gone from it
+        let _ = node.rc.open_dht_record(bare.clone(), None, None).await.unwrap();
+        assert!(unwritable(&node, &key).await);
+
+        node.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
