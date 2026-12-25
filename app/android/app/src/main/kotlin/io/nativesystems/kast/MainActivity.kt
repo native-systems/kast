@@ -74,11 +74,11 @@ class MainActivity : FlutterActivity() {
             val out = android.graphics.Bitmap.createBitmap(side, side, android.graphics.Bitmap.Config.ARGB_8888)
             val canvas = android.graphics.Canvas(out)
             val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-            val photo = try {
-                path?.let { android.graphics.BitmapFactory.decodeFile(it) }
-            } catch (e: Exception) {
-                null
-            }
+            // A contact sent this file. It is read at about the size of the
+            // icon (twice, so that a cut from a wide one stays sharp), and
+            // not at all if it claims to be enormous: read whole, such a
+            // picture would use up the memory and end the app, at every start
+            val photo = path?.let { Pictures.decode(it, side * 2, Pictures.MOST_AVATAR_PIXELS) }
             if (photo != null) {
                 val crop = minOf(photo.width, photo.height)
                 val from = android.graphics.Rect(
@@ -431,7 +431,7 @@ class MainActivity : FlutterActivity() {
                                     if (shortcuts.isNotEmpty()) {
                                         androidx.core.content.pm.ShortcutManagerCompat.addDynamicShortcuts(app, shortcuts)
                                     }
-                                } catch (e: Exception) {
+                                } catch (e: Throwable) {
                                     android.util.Log.w("kast", "shortcuts not set: $e")
                                 }
                             }.start()
