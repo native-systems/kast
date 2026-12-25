@@ -185,7 +185,7 @@ last release signed with the old key says so and names the new one.
 
 ## The Veilid library inside the app
 
-Most of the app's native code is Veilid, and none of it is built from this
+The Rust code inside the app is Veilid, and none of it is built from this
 repository's `Cargo.lock`. The `veilid` Flutter plugin is a git dependency,
 which `app/pubspec.lock` pins to a commit. `flutter pub get` checks that
 commit out into the pub cache, and the app's build compiles the plugin's
