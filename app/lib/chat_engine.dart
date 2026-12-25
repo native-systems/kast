@@ -3796,13 +3796,7 @@ class ChatEngine extends ChangeNotifier {
       viewing = null;
     }
     c.ackTimer?.cancel();
-    for (final f in [
-      for (final m in c.messages) m.file,
-      c.avatar,
-      c.chosenAvatar,
-    ].nonNulls) {
-      unawaited(File(f).delete().then((_) {}, onError: (Object _) {}));
-    }
+    _dropFiles([for (final m in c.messages) m.file, c.avatar, c.chosenAvatar]);
     await _saveProfile();
     _log('${c.name}: deleted');
     notifyListeners();
@@ -5664,9 +5658,7 @@ class ChatEngine extends ChangeNotifier {
         'c': count,
       };
     }
-    if (old != null) {
-      unawaited(File(old).delete().then((_) {}, onError: (Object _) {}));
-    }
+    _dropFiles([old]);
     profileVersion++;
     await _saveProfile();
     notifyListeners();
@@ -5696,9 +5688,7 @@ class ChatEngine extends ChangeNotifier {
         return 'Could not read the picture';
       }
     }
-    if (old != null) {
-      unawaited(File(old).delete().then((_) {}, onError: (Object _) {}));
-    }
+    _dropFiles([old]);
     await _saveProfile();
     notifyListeners();
     _log(
@@ -5752,9 +5742,7 @@ class ChatEngine extends ChangeNotifier {
     final old = c.avatar;
     if (media == null || fetched != null) {
       c.avatar = fetched;
-      if (old != null) {
-        unawaited(File(old).delete().then((_) {}, onError: (Object _) {}));
-      }
+      _dropFiles([old]);
     }
     _log('${c.name}: received their profile');
     await _saveProfile();
@@ -6417,11 +6405,60 @@ class ChatEngine extends ChangeNotifier {
 
   void _forget(Conversation c, ChatMessage m) {
     c.messages.remove(m);
-    final f = m.file;
-    if (f != null) {
+    _dropFiles([m.file]);
+  }
+
+  /// Delete files that nothing refers to any more: call it once whatever
+  /// referred to them is gone. A file belongs to one message, but versions
+  /// that named a fetched file after what its sender called it could give
+  /// two messages one file: that file stays while either still shows it.
+  void _dropFiles(Iterable<String?> paths) {
+    final gone = paths.nonNulls.toSet();
+    if (gone.isEmpty) return;
+    final used = <String?>{
+      myAvatarFile,
+      for (final c in conversations) ...[
+        c.avatar,
+        c.chosenAvatar,
+        for (final m in c.messages) m.file,
+      ],
+    };
+    for (final f in gone.difference(used)) {
       unawaited(File(f).delete().then((_) {}, onError: (Object _) {}));
     }
   }
+
+  /// A name for a new file in the media directory, which nothing else has
+  /// and nobody else chose: [kind], the time, and 64 random bits.
+  @visibleForTesting
+  static String newFileName(String kind) {
+    final rng = Random.secure();
+    final unique = [
+      for (var i = 0; i < 8; i++)
+        rng.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ].join();
+    return '$kind-${_nowMs()}-$unique';
+  }
+
+  /// Keep what was fetched and decrypted for [m] in a file of its own.
+  Future<void> _keepFetched(ChatMessage m, Uint8List plain) async {
+    await _mediaDir.create(recursive: true);
+    // Named here, never after anything the sender wrote: a name of theirs
+    // could be that of another message's file, in any conversation
+    final file = File('${_mediaDir.path}/${newFileName('in')}');
+    await file.create(exclusive: true);
+    await file.writeAsBytes(plain, flush: true);
+    m.file = file.path;
+  }
+
+  /// For tests: where pictures and files are kept
+  @visibleForTesting
+  set mediaDirectory(Directory dir) => _mediaDir = dir;
+
+  /// For tests: keep [plain] as what was fetched for [m]
+  @visibleForTesting
+  Future<void> keepFetched(ChatMessage m, Uint8List plain) =>
+      _keepFetched(m, plain);
 
   /// The other side asked for one of its messages to be removed.
   void _forgetTheirs(Conversation c, int seq, String? from) {
@@ -6529,17 +6566,7 @@ class ChatEngine extends ChangeNotifier {
         ),
         null,
       );
-      // Named by us, never by the sender
-      final last = m.overVeilid || uri.pathSegments.isEmpty
-          ? ''
-          : uri.pathSegments.last;
-      final name = RegExp(r'^[0-9a-f]{32}$').hasMatch(last)
-          ? last
-          : 'in-${_nowMs()}-${Random().nextInt(1 << 32)}';
-      await _mediaDir.create(recursive: true);
-      final file = File('${_mediaDir.path}/$name');
-      await file.writeAsBytes(plain, flush: true);
-      m.file = file.path;
+      await _keepFetched(m, plain);
       _log(
         '${m.isFile ? 'file' : 'picture'} fetched from $from: '
         '${plain.length} bytes in ${sw.elapsedMilliseconds} ms',
@@ -6645,9 +6672,7 @@ class ChatEngine extends ChangeNotifier {
       );
     }
     await _mediaDir.create(recursive: true);
-    final file = File(
-      '${_mediaDir.path}/out-${_nowMs()}-${Random().nextInt(1 << 32)}',
-    );
+    final file = File('${_mediaDir.path}/${newFileName('out')}');
     await file.writeAsBytes(plain, flush: true);
     if (!await connected()) {
       unawaited(file.delete().then((_) {}, onError: (Object _) {}));

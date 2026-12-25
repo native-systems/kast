@@ -2,6 +2,7 @@
 // is handed over as if it had just been decrypted.
 
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart' hide EnginePhase;
@@ -368,6 +369,103 @@ void main() {
       expect(maya.relayState, isNull);
       expect(maya.relayUrl, isNull);
       expect(maya.messages, isEmpty);
+    });
+  });
+
+  group('a file that was fetched', () {
+    late Directory dir;
+    late Conversation maya;
+    late Conversation jonas;
+    late ChatEngine engine;
+
+    setUp(() {
+      dir = Directory.systemTemp.createTempSync('kast-engine-test');
+      maya = contact('Maya', 1);
+      jonas = contact('Jonas', 2);
+      engine = engineWith([maya, jonas])..mediaDirectory = dir;
+    });
+    tearDown(() => dir.deleteSync(recursive: true));
+
+    /// A picture left with a relay under [id], which its sender states
+    ChatMessage picture(Conversation c, int seq, String id) {
+      final m = ChatMessage(
+        mine: false,
+        seq: seq,
+        ts: 1,
+        text: '',
+        media: {
+          't': 'img',
+          'u': 'relay:$id',
+          'k': base64.encode(List.filled(32, 1)),
+          'n': base64.encode(List.filled(24, 2)),
+          's': 3,
+        },
+      );
+      c.messages.add(m);
+      return m;
+    }
+
+    /// Deleting is not waited for by the engine: give it the time
+    Future<void> settle() =>
+        Future<void>.delayed(const Duration(milliseconds: 50));
+
+    test('has a name of its own, whatever its sender calls it', () async {
+      // Two contacts state the same id for what they sent
+      final id = 'ab' * 16;
+      final first = picture(maya, 1, id);
+      final second = picture(jonas, 1, id);
+      await engine.keepFetched(first, Uint8List.fromList([1, 1, 1]));
+      await engine.keepFetched(second, Uint8List.fromList([2, 2, 2]));
+      expect(first.file, isNot(second.file));
+      expect(File(first.file!).readAsBytesSync(), [1, 1, 1]);
+      expect(File(second.file!).readAsBytesSync(), [2, 2, 2]);
+      for (final m in [first, second]) {
+        final name = m.file!.substring(dir.path.length + 1);
+        expect(name, matches(RegExp(r'^in-\d+-[0-9a-f]{16}$')));
+        expect(name, isNot(contains(id)));
+      }
+      // And deleting one message leaves the other's file alone
+      await engine.deleteMessage(jonas, second);
+      await settle();
+      expect(File(second.file!).existsSync(), isFalse);
+      expect(File(first.file!).readAsBytesSync(), [1, 1, 1]);
+    });
+
+    test('ten thousand names are ten thousand different ones', () {
+      final names = {
+        for (var i = 0; i < 10000; i++) ChatEngine.newFileName('in'),
+      };
+      expect(names.length, 10000);
+    });
+
+    test('shared by two messages, as an earlier version could leave it, '
+        'stays while one of them shows it', () async {
+      final id = 'cd' * 16;
+      final shared = File('${dir.path}/$id')..writeAsBytesSync([7]);
+      final first = picture(maya, 1, id)..file = shared.path;
+      final second = picture(jonas, 1, id)..file = shared.path;
+      await engine.deleteMessage(maya, first);
+      await settle();
+      expect(shared.existsSync(), isTrue);
+      await engine.deleteMessage(jonas, second);
+      await settle();
+      expect(shared.existsSync(), isFalse);
+    });
+
+    test('goes with its conversation, unless another still uses it', () async {
+      final shared = File('${dir.path}/${'ef' * 16}')..writeAsBytesSync([7]);
+      final own = File('${dir.path}/in-1-0000000000000000')
+        ..writeAsBytesSync([8]);
+      picture(maya, 1, 'ef' * 16).file = shared.path;
+      picture(maya, 2, '01' * 16).file = own.path;
+      picture(jonas, 1, 'ef' * 16).file = shared.path;
+      await engine.deleteContact(maya);
+      await settle();
+      expect(own.existsSync(), isFalse);
+      expect(shared.existsSync(), isTrue);
+      await engine.deleteContact(jonas);
+      await settle();
+      expect(shared.existsSync(), isFalse);
     });
   });
 }
