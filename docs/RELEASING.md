@@ -40,6 +40,42 @@ sign an update to that build.
 Which key a build carries is checked at every release: **Check the
 signature**, [below](#each-release).
 
+## Once: a key for what is published
+
+A SHA-256 sum beside a download shows that the file arrived whole. It does
+not show who made it: whoever can replace the file can replace the sum. So
+the list of sums is signed, with [minisign](https://jedisct1.github.io/minisign/):
+its key is one line of text, there is nothing to configure, and checking is
+one command. (GPG does the same for those who already use it; one tool is
+enough.)
+
+Make the key pair, once, in the top folder of the repository, with the line
+for the minisign you have:
+
+```
+minisign -G -p docs/release-key.pub -s ~/kast-release.minisign.key       # minisign 0.12 or older
+minisign -G -E -p docs/release-key.pub -s ~/kast-release.minisign.key    # minisign 2.0 or newer
+```
+
+Either makes an Ed25519 key, which every minisign can check. Without `-E`,
+minisign 2 makes a post-quantum key that only minisign 2 can check, and many
+systems still carry 0.12, Debian 13 among them. A second, post-quantum
+signature can be added beside the first one later.
+
+The secret key is `~/kast-release.minisign.key`, under the password
+minisign asks for. Keep it as the app's signing key is kept: offline, with
+a backup, never in the repository. The public key is `docs/release-key.pub`,
+and it is only worth what the way to it is worth. Publish it in two places
+that do not fall together:
+
+- in the repository: commit `docs/release-key.pub`, and quote the key (the
+  file's second line) in the README where it says how to get the app;
+- where the files are offered for download, on a page of the distributor's
+  own, so that someone who can change one of the two cannot change both.
+
+The key does not change from one release to the next. If it ever must, the
+last release signed with the old key says so and names the new one.
+
 ## Once: decisions only the maintainers can make
 
 - **A license.** The repository has none yet; nobody else may legally
@@ -115,7 +151,36 @@ signature**, [below](#each-release).
    certificate, the same at every release. For the bundle, the line `SHA256:`
    is that number in capitals with colons. `CN=Android Debug` is a
    debug-signed build: it is not published, whatever else is right with it.
-9. **Tag** the commit `v1.2.0` and publish the files with their SHA-256 sums.
+9. **Sign what is published.** Put the files that go out into one folder,
+   under the names they go out with (`kast-1.2.0.apk` for the APK), and in
+   that folder:
+   ```
+   sha256sum kast-1.2.0.apk <every other file> > SHA256SUMS
+   CERT=$($ANDROID_HOME/build-tools/<version>/apksigner verify --print-certs kast-1.2.0.apk \
+     | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+   minisign -S -s ~/kast-release.minisign.key -m SHA256SUMS \
+     -t "Kast 1.2.0, $(date -u +%Y-%m-%d). APK signing certificate, SHA-256: $CERT"
+   minisign -V -p <the repository>/docs/release-key.pub -m SHA256SUMS
+   ```
+   The third command asks for the key's password and writes
+   `SHA256SUMS.minisig`. The fourth checks it as a downloader will, and
+   prints the comment that was signed with it: the version, the date and the
+   certificate's number, which must be the one from step 8.
+10. **Tag and publish.** Tag the commit `v1.2.0`. Publish the files with
+    `SHA256SUMS` and `SHA256SUMS.minisig`, and in the text of the release:
+    - **the SHA-256 of the APK's signing certificate** (`$CERT` above). It is
+      the same at every release. The app shows it under Settings → Share
+      Kast and tells people to compare it, and it is what Android itself
+      holds an update to: a number that differs from the last release's is
+      another signer.
+    - **how to check a download**, with the public key from
+      `docs/release-key.pub`:
+      ```
+      minisign -V -p release-key.pub -m SHA256SUMS
+      sha256sum -c --ignore-missing SHA256SUMS
+      ```
+      The first line says whether the list of sums is the publisher's, the
+      second whether the files are the ones in the list.
 
 ## The Veilid library inside the app
 

@@ -16,5 +16,6 @@
 # Keys and files that hold secrets, wherever they are put
 *.jks
 *.keystore
+*.key
 key.properties
 *.env
