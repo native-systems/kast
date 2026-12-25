@@ -4,6 +4,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -23,7 +24,9 @@ Future<void> _copy(BuildContext context, String text, String what) async {
   if (context.mounted) _say(context, '$what copied');
 }
 
-/// Ask for one or two pieces of text. Returns null when cancelled.
+/// Ask for one or two pieces of text. Returns null when cancelled. With
+/// [secret], the first is something to keep to oneself: a shared secret or
+/// a private key. It is hidden as it is typed or pasted, until asked for.
 Future<(String, String)?> _ask(
   BuildContext context, {
   required String title,
@@ -32,71 +35,210 @@ Future<(String, String)?> _ask(
   String? secondLabel,
   String action = 'Save',
   bool lines = false,
-}) {
-  final first = TextEditingController();
-  final second = TextEditingController();
-  return showDialog<(String, String)>(
+  bool secret = false,
+}) => showDialog<(String, String)>(
+  context: context,
+  builder: (context) => _AskDialog(
+    title: title,
+    hint: hint,
+    label: label,
+    secondLabel: secondLabel,
+    action: action,
+    lines: lines,
+    secret: secret,
+  ),
+);
+
+class _AskDialog extends StatefulWidget {
+  const _AskDialog({
+    required this.title,
+    required this.hint,
+    required this.label,
+    required this.secondLabel,
+    required this.action,
+    required this.lines,
+    required this.secret,
+  });
+
+  final String title;
+  final String hint;
+  final String label;
+  final String? secondLabel;
+  final String action;
+  final bool lines;
+  final bool secret;
+
+  @override
+  State<_AskDialog> createState() => _AskDialogState();
+}
+
+class _AskDialogState extends State<_AskDialog> {
+  final _first = TextEditingController();
+  final _second = TextEditingController();
+  late bool _hidden = widget.secret;
+
+  @override
+  void dispose() {
+    _first.dispose();
+    _second.dispose();
+    super.dispose();
+  }
+
+  /// A hidden field has one line, and a key of several lines would lose
+  /// its line ends to an edit there: such a one is pasted, or shown first
+  bool get _pasteOnly => _hidden && widget.lines;
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    content: SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(widget.hint, style: Theme.of(context).textTheme.bodyMedium),
+          const SizedBox(height: 16),
+          TextField(
+            controller: _first,
+            autofocus: !_pasteOnly,
+            readOnly: _pasteOnly,
+            obscureText: _hidden,
+            // Not for the keyboard to learn
+            keyboardType: widget.secret && !(widget.lines && !_hidden)
+                ? TextInputType.visiblePassword
+                : null,
+            autocorrect: false,
+            enableSuggestions: false,
+            minLines: 1,
+            maxLines: widget.lines && !_hidden ? 5 : 1,
+            style: widget.lines
+                ? const TextStyle(fontFamily: 'monospace', fontSize: 12)
+                : null,
+            decoration: InputDecoration(
+              labelText: widget.label,
+              helperText: _pasteOnly
+                  ? 'Hidden. Paste it with the button, or show it to type.'
+                  : null,
+              helperMaxLines: 2,
+              border: const OutlineInputBorder(),
+              suffixIcon: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (widget.secret)
+                    IconButton(
+                      tooltip: _hidden ? 'Show' : 'Hide',
+                      icon: Icon(
+                        _hidden
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
+                      ),
+                      onPressed: () => setState(() => _hidden = !_hidden),
+                    ),
+                  IconButton(
+                    tooltip: 'Paste from clipboard',
+                    icon: const Icon(Icons.content_paste_go),
+                    onPressed: () async {
+                      final data = await Clipboard.getData(
+                        Clipboard.kTextPlain,
+                      );
+                      if (mounted) _first.text = data?.text?.trim() ?? '';
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (widget.secondLabel != null) ...[
+            const SizedBox(height: 12),
+            TextField(
+              controller: _second,
+              obscureText: true,
+              keyboardType: TextInputType.visiblePassword,
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: InputDecoration(
+                labelText: widget.secondLabel,
+                border: const OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.of(context).pop((_first.text, _second.text)),
+        child: Text(widget.action),
+      ),
+    ],
+  );
+}
+
+/// Ask before a key is replaced or given up, showing which: the
+/// fingerprint of the one in use as [current], of the one to come as
+/// [next]. Returns whether the answer was yes.
+Future<bool> _confirmKeys(
+  BuildContext context, {
+  required String title,
+  required String body,
+  required String action,
+  String? current,
+  String? next,
+}) async {
+  Widget key(String label, String value, Key id) => Padding(
+    padding: const EdgeInsets.only(top: 14),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: Theme.of(context).textTheme.labelMedium
+              ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          value,
+          key: id,
+          style: Theme.of(context).textTheme.bodyMedium
+              ?.copyWith(fontFamily: 'monospace'),
+        ),
+      ],
+    ),
+  );
+  final sure = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
       title: Text(title),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(hint, style: Theme.of(context).textTheme.bodyMedium),
-            const SizedBox(height: 16),
-            TextField(
-              controller: first,
-              autofocus: true,
-              autocorrect: false,
-              enableSuggestions: false,
-              minLines: 1,
-              maxLines: lines ? 5 : 1,
-              style: lines
-                  ? const TextStyle(fontFamily: 'monospace', fontSize: 12)
-                  : null,
-              decoration: InputDecoration(
-                labelText: label,
-                border: const OutlineInputBorder(),
-                suffixIcon: IconButton(
-                  tooltip: 'Paste from clipboard',
-                  icon: const Icon(Icons.content_paste_go),
-                  onPressed: () async {
-                    final data = await Clipboard.getData(Clipboard.kTextPlain);
-                    first.text = data?.text?.trim() ?? '';
-                  },
-                ),
-              ),
-            ),
-            if (secondLabel != null) ...[
-              const SizedBox(height: 12),
-              TextField(
-                controller: second,
-                obscureText: true,
-                autocorrect: false,
-                enableSuggestions: false,
-                decoration: InputDecoration(
-                  labelText: secondLabel,
-                  border: const OutlineInputBorder(),
-                ),
-              ),
-            ],
+            Text(body),
+            if (current != null)
+              key('The key in use', current, const ValueKey('key-current')),
+            if (next != null)
+              key('The new key', next, const ValueKey('key-next')),
           ],
         ),
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.of(context).pop(),
+          onPressed: () => Navigator.of(context).pop(false),
           child: const Text('Cancel'),
         ),
         FilledButton(
-          onPressed: () => Navigator.of(context).pop((first.text, second.text)),
+          onPressed: () => Navigator.of(context).pop(true),
           child: Text(action),
         ),
       ],
     ),
   );
+  return sure ?? false;
 }
 
 Widget _title(BuildContext context, String title) => Padding(
@@ -177,8 +319,89 @@ class _ExtraPageState extends State<ExtraPage> {
     await _refresh();
   }
 
+  /// The fingerprint of a public key someone gave, or null if it is none
+  Future<String?> _fingerprintOf(String kind, String key) async {
+    try {
+      if (kind == 'mlkem') {
+        final raw = kemParse(key);
+        return raw == null ? null : kemFingerprint(raw);
+      }
+      return (await compute(pgpPublicInfo, key)).fingerprint;
+    } on Object {
+      return null;
+    }
+  }
+
+  /// Leaving a layer removes what was set up for it from this phone: the
+  /// secret, or the contact's key. Not something for a single tap.
+  Future<bool> _leave(String? kind) async {
+    final now = conv.extraKind;
+    if (now == null) return true;
+    final current = await engine.extraPeerFingerprint(conv);
+    if (!mounted) return false;
+    final lost = now == 'psk'
+        ? 'The shared secret is removed from this phone.'
+        : conv.extraPeerKey == null
+        ? 'What was set up for it is removed from this phone.'
+        : '${conv.name}’s public key is removed from this phone: to use '
+              'this kind again, it has to be set and compared anew.';
+    return _confirmKeys(
+      context,
+      title: kind == null
+          ? 'Turn extra encryption off?'
+          : 'Change the kind of extra encryption?',
+      body: kind == null
+          ? 'Messages to ${conv.name} will have the standard encryption '
+                'only, and what ${conv.name} still sends under the extra '
+                'layer cannot be read here. $lost'
+          : 'Messages sent under one kind cannot be read under another, so '
+                '${conv.name} has to change at the same time. $lost',
+      current: current,
+      action: kind == null ? 'Turn off' : 'Change',
+    );
+  }
+
+  /// Set the contact's public key. Where there is one already, the two are
+  /// shown side by side first: a key that arrives in the chat is easily
+  /// taken, and messages are sealed for whoever holds it.
+  Future<void> _setTheirKey(String kind, String key) async {
+    if (conv.extraKind == kind && conv.extraPeerKey != null) {
+      final next = await _fingerprintOf(kind, key);
+      final current = await engine.extraPeerFingerprint(conv);
+      if (!mounted) return;
+      if (next == null) {
+        _say(
+          context,
+          kind == 'pgp'
+              ? 'That is not an OpenPGP public key'
+              : 'That is not an ML-KEM-768 public key',
+        );
+        return;
+      }
+      if (next == current) {
+        _say(context, 'That is the key already in use');
+        return;
+      }
+      final sure = await _confirmKeys(
+        context,
+        title: 'Replace ${conv.name}’s key?',
+        body:
+            'From then on your messages are sealed for the new key, and for '
+            'whoever holds it. Compare its fingerprint with the one '
+            '${conv.name} sees for their own key, in person or on a call, '
+            'before you replace the key you have.',
+        current: current ?? 'Could not be read',
+        next: next,
+        action: 'Replace',
+      );
+      if (!sure || !mounted) return;
+    }
+    await _apply(kind, peerKey: key);
+  }
+
   Future<void> _choose(String? kind) async {
     if (kind == conv.extraKind) return;
+    if (!await _leave(kind) || !mounted) return;
     if (kind == 'psk') {
       await _askSecret();
     } else if (kind == 'pgp' && engine.pgpKey == null) {
@@ -200,6 +423,7 @@ class _ExtraPageState extends State<ExtraPage> {
           'channel, and type the same one on both sides: at least 12 '
           'characters, and the longer the better. Never send it in this chat.',
       label: 'Secret',
+      secret: true,
     );
     if (answer != null) await _apply('psk', secret: answer.$1);
   }
@@ -214,7 +438,9 @@ class _ExtraPageState extends State<ExtraPage> {
       label: 'Public key',
       lines: true,
     );
-    if (answer != null) await _apply(kind, peerKey: answer.$1);
+    if (answer != null && answer.$1.trim().isNotEmpty) {
+      await _setTheirKey(kind, answer.$1);
+    }
   }
 
   Future<void> _ownSeed() async {
@@ -227,6 +453,7 @@ class _ExtraPageState extends State<ExtraPage> {
           'needs your new public key.',
       label: 'Seed',
       lines: true,
+      secret: true,
     );
     if (answer == null) return;
     final error = await engine.setKemSeed(conv, answer.$1);
@@ -276,7 +503,7 @@ class _ExtraPageState extends State<ExtraPage> {
           children: [
             if (sent != null)
               FilledButton.tonal(
-                onPressed: () => _apply(kind, peerKey: sent),
+                onPressed: () => _setTheirKey(kind, sent),
                 child: const Text('Use the key they sent'),
               ),
             OutlinedButton(
@@ -516,6 +743,7 @@ class _PgpKeyPageState extends State<PgpKeyPage> {
       secondLabel: 'Passphrase',
       action: 'Import',
       lines: true,
+      secret: true,
     );
     if (answer == null) return;
     await _run(() => engine.importPgpKey(answer.$1, answer.$2), 'Key imported');

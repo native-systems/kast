@@ -1,10 +1,15 @@
 // The screens, shown with a few made-up conversations and no network: enough
 // to notice a screen that no longer builds or that lost an essential control.
 
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart' hide EnginePhase;
 import 'package:kast_app/chat_engine.dart';
+import 'package:kast_app/extra_layer.dart';
+import 'package:kast_app/extra_pages.dart';
 import 'package:kast_app/main.dart';
 import 'package:kast_app/relay_page.dart';
 import 'package:kast_app/share_app_page.dart';
@@ -867,6 +872,162 @@ void main() {
     expect(find.text('Contacting the relay…'), findsNothing);
     expect(find.widgetWithText(FilledButton, 'Use this relay'), findsOneWidget);
     expect(engine.hasHomeRelay, isFalse);
+    await _close(tester);
+  });
+
+  testWidgets('a contact\'s key is not replaced or given up with one tap', (
+    tester,
+  ) async {
+    final engine = _engine();
+    Uint8List key(int fill) =>
+        Uint8List(kemPublicLength)..fillRange(0, 64, fill);
+    final old = key(1);
+    final sent = key(2);
+    final maya = engine.conversations.first
+      ..extraKind = 'mlkem'
+      ..kemSeed = base64.encode(Uint8List(64))
+      ..extraPeerKey = base64.encode(old)
+      ..messages.add(
+        ChatMessage(
+          mine: false,
+          seq: 2,
+          ts: 1750000060000,
+          text: '$kemPrefix${base64.encode(sent)}',
+        ),
+      );
+    // Tall enough for the whole page to be built
+    tester.view
+      ..physicalSize = const Size(800, 2400)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await _show(tester, engine, ExtraPage(engine: engine, conv: maya));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text(kemFingerprint(old)), findsOneWidget);
+
+    // The key that came in the chat: both fingerprints, then a choice
+    final use = find.widgetWithText(FilledButton, 'Use the key they sent');
+    await tester.ensureVisible(use);
+    await tester.tap(use);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Replace Maya’s key?'), findsOneWidget);
+    Text shown(String id) => tester.widget<Text>(find.byKey(ValueKey(id)));
+    expect(shown('key-current').data, kemFingerprint(old));
+    expect(shown('key-next').data, kemFingerprint(sent));
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(maya.extraPeerKey, base64.encode(old));
+
+    await tester.tap(use);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.widgetWithText(FilledButton, 'Replace'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(maya.extraPeerKey, base64.encode(sent));
+    await tester.pump(const Duration(seconds: 5));
+
+    // The same key again is not a question
+    await tester.tap(use);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Replace Maya’s key?'), findsNothing);
+    expect(find.text('That is the key already in use'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+
+    // Off: the key that would be given up is shown, and nothing happens
+    // without a yes
+    final off = find.widgetWithText(RadioListTile<String>, 'Off');
+    await tester.ensureVisible(off);
+    await tester.tap(off);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Turn extra encryption off?'), findsOneWidget);
+    expect(shown('key-current').data, kemFingerprint(sent));
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(maya.extraKind, 'mlkem');
+    expect(maya.extraPeerKey, isNotNull);
+    await tester.tap(off);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.widgetWithText(FilledButton, 'Turn off'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(maya.extraKind, isNull);
+    expect(maya.extraPeerKey, isNull);
+    await _close(tester);
+  });
+
+  testWidgets('a secret and a private key are hidden as they are entered', (
+    tester,
+  ) async {
+    final engine = _engine();
+    final maya = engine.conversations.first;
+    await _show(tester, engine, ExtraPage(engine: engine, conv: maya));
+    await tester.tap(
+      find.widgetWithText(RadioListTile<String>, 'Shared secret'),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final secret = find.widgetWithText(TextField, 'Secret');
+    expect(tester.widget<TextField>(secret).obscureText, isTrue);
+    await tester.tap(find.byTooltip('Show'));
+    await tester.pump();
+    expect(tester.widget<TextField>(secret).obscureText, isFalse);
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(maya.extraKind, isNull);
+
+    // A private key has several lines: hidden, it is pasted whole
+    tester
+        .state<NavigatorState>(find.byType(Navigator))
+        .push(
+          MaterialPageRoute<void>(builder: (_) => PgpKeyPage(engine: engine)),
+        );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.text('Import a private key'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final private = find.widgetWithText(TextField, 'Private key');
+    expect(tester.widget<TextField>(private).obscureText, isTrue);
+    expect(tester.widget<TextField>(private).readOnly, isTrue);
+    expect(
+      tester
+          .widget<TextField>(find.widgetWithText(TextField, 'Passphrase'))
+          .obscureText,
+      isTrue,
+    );
+    const armored = '-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nabc\ndef\n';
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async => call.method == 'Clipboard.getData'
+          ? <String, dynamic>{'text': armored}
+          : null,
+    );
+    await tester.tap(find.byTooltip('Paste from clipboard'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    // Its line ends are kept, and it stays hidden
+    expect(tester.widget<TextField>(private).controller!.text, armored.trim());
+    expect(tester.widget<TextField>(private).obscureText, isTrue);
+    await tester.tap(find.byTooltip('Show'));
+    await tester.pump();
+    expect(tester.widget<TextField>(private).obscureText, isFalse);
+    expect(tester.widget<TextField>(private).readOnly, isFalse);
+    expect(tester.widget<TextField>(private).maxLines, 5);
+    expect(tester.widget<TextField>(private).controller!.text, armored.trim());
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      null,
+    );
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     await _close(tester);
   });
 
