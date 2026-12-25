@@ -1,0 +1,42 @@
+# What "tool/audit.sh android" holds against the crates of the Veilid library
+# inside the Android app. They are not in this repository's Cargo.lock: the
+# library is built by the "veilid" Flutter plugin from Veilid's own lockfile
+# (see tool/audit.sh). Read by cargo-deny; only "advisories" is used.
+
+[graph]
+# The crates that are compiled for Android, and no others of the 600 and more
+# in Veilid's lockfile: arm64 is the APK that is handed out, the three
+# together are an app bundle.
+targets = [
+    "aarch64-linux-android",
+    "armv7-linux-androideabi",
+    "x86_64-linux-android",
+]
+# The library is built, never tested, here
+exclude-dev = true
+
+[advisories]
+# A known vulnerability always stops the check, and so does a crate reported
+# as unsound. A withdrawn version only warns and an unmaintained crate is not
+# reported: which crates Veilid uses is Veilid's to decide, and nothing here
+# can change it short of a newer Veilid.
+unsound = "all"
+yanked = "warn"
+unmaintained = "none"
+
+# Advisories that are set aside. This repository cannot update a crate in
+# Veilid's lockfile, so an entry stays until the app moves to a Veilid that
+# has. Each needs the reason why the library is not affected meanwhile, and a
+# date after which it stops the check again.
+ignore = [
+    # serde_json 1.0.154; fixed in 1.0.157. Both are about RawValue, which
+    # exists only with serde_json's "raw_value" feature. The library is built
+    # without it ("cargo tree -e features -i serde_json" for the plugin's
+    # crate shows "default" and "std"), so the code in question is not in it.
+    { id = "RUSTSEC-2026-0649", reason = "serde_json's raw_value feature is not enabled in the library", expiry = "2027-03-31" },
+    { id = "RUSTSEC-2026-0650", reason = "serde_json's raw_value feature is not enabled in the library", expiry = "2027-03-31" },
+    # serde_json 1.0.154; fixed in 1.0.156. Needs JSON text read straight into
+    # a map whose keys are bool. veilid-core and veilid-flutter, the only
+    # crates of the library that depend on serde_json, have no such map.
+    { id = "RUSTSEC-2026-0659", reason = "no map with bool keys is read from JSON in Veilid's crates", expiry = "2027-03-31" },
+]

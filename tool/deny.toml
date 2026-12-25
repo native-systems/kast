@@ -1,0 +1,29 @@
+# What "tool/audit.sh rust" holds against Cargo.lock, the lockfile of the
+# Linux client and the relay. Read by cargo-deny; of its checks only
+# "advisories" is used, which looks every crate up in the RustSec advisory
+# database (https://rustsec.org).
+
+[advisories]
+# A crate with a known vulnerability always stops the check. So does, with
+# the settings below, one that is reported as unsound, wherever it is among
+# the dependencies, and one whose version its authors have withdrawn. A crate
+# reported as unmaintained stops it only if the client or the relay depends
+# on it directly.
+unsound = "all"
+yanked = "deny"
+unmaintained = "workspace"
+
+# Advisories that are set aside. Each needs the reason why it does not
+# matter here and a date after which it stops the check again, so that it is
+# looked at once more. Take an entry out as soon as an update makes it moot;
+# cargo-deny says so when it finds none of the crate left.
+ignore = [
+    # The rsa crate's private-key operations leak timing (the Marvin attack),
+    # in every 0.9 release. It is here through Arti 0.49, the Tor inside the
+    # relay, which needs rsa 0.9. Arti's maintainers set the advisory aside
+    # in their own audit: used as a client, Arti does no RSA private-key
+    # operation, it only checks signatures. The relay uses it as a client and
+    # a hidden service, not as a Tor relay. rsa 0.10 has the fix: update Arti
+    # when a release of it uses that, and delete this.
+    { id = "RUSTSEC-2023-0071", reason = "rsa 0.9 comes with Arti 0.49, which only checks signatures with it; no fixed 0.9 exists", expiry = "2027-03-31" },
+]
