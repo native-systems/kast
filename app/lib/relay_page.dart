@@ -4,8 +4,8 @@
 import 'package:flutter/material.dart';
 
 import 'chat_engine.dart';
-import 'relay.dart' show shortOnion;
-import 'tor.dart';
+import 'links.dart' show showHidden;
+import 'relay.dart';
 
 /// Settings → Personal relay: set one up, see how it is doing, or leave it.
 class HomeRelayPage extends StatefulWidget {
@@ -21,6 +21,7 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
   final _address = TextEditingController();
   final _setupKey = TextEditingController();
   bool _busy = false;
+  bool _showKey = false;
   String? _error;
 
   @override
@@ -62,12 +63,47 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
   }
 
   Future<void> _use() async {
+    // Setting up sends the setup key and the secret of the new account.
+    // Over plain HTTP anyone on the way reads both, so that is a question
+    // to ask before anything is sent, not a warning to show afterwards.
+    final url = relayAddress(_address.text);
+    if (url != null && relaySetupExposed(url)) {
+      final sure = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Set up without encryption?'),
+          content: SingleChildScrollView(
+            child: Text(
+              '${showHidden(url)}\n\n'
+              'This address is not HTTPS. The setup key and the secret of '
+              'your new account on the relay would cross the network '
+              'unprotected: anyone on the way could read them, open '
+              'accounts on the relay with the key, and take over yours.\n\n'
+              'Use an https:// address or a Tor hidden service (.onion), '
+              'or set the relay up from inside its own network, by its '
+              'numeric address there.',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Send them unprotected'),
+            ),
+          ],
+        ),
+      );
+      if (sure != true || !mounted) return;
+    }
     setState(() {
       _busy = true;
       _error = null;
     });
     final error = await widget.engine.setHomeRelay(
-      _address.text,
+      url ?? _address.text,
       _setupKey.text,
     );
     if (!mounted) return;
@@ -151,8 +187,7 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
             if (engine.hasHomeRelay) ...[
               // A hidden service needs no certificate: Tor itself makes sure
               // of who answers, and encrypts the way there
-              if ((engine.homeRelayUrl ?? '').startsWith('http://') &&
-                  !engine.homeRelayIsOnion) ...[
+              if (relayUnprotected(engine.homeRelayUrl)) ...[
                 Text(
                   'This relay’s address is not HTTPS. Someone on the network '
                   'path could take over your account on it.',
@@ -243,12 +278,27 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
                     ),
                   ),
                   const SizedBox(height: 12),
+                  // The key opens accounts on the relay: not for whoever
+                  // looks at the screen, nor for the keyboard to learn
                   TextField(
                     controller: _setupKey,
                     enabled: !_busy,
+                    obscureText: !_showKey,
+                    keyboardType: TextInputType.visiblePassword,
                     autocorrect: false,
                     enableSuggestions: false,
-                    decoration: const InputDecoration(labelText: 'Setup key'),
+                    decoration: InputDecoration(
+                      labelText: 'Setup key',
+                      suffixIcon: IconButton(
+                        tooltip: _showKey ? 'Hide the key' : 'Show the key',
+                        icon: Icon(
+                          _showKey
+                              ? Icons.visibility_off_outlined
+                              : Icons.visibility_outlined,
+                        ),
+                        onPressed: () => setState(() => _showKey = !_showKey),
+                      ),
+                    ),
                     onSubmitted: (_) => _use(),
                   ),
                   const SizedBox(height: 16),
@@ -374,8 +424,7 @@ class _RelayPageState extends State<RelayPage> {
               style: faint,
             ),
             const SizedBox(height: 20),
-            if ((conv.relayUrl ?? '').startsWith('http://') &&
-                !isOnion(conv.relayHost)) ...[
+            if (relayUnprotected(conv.relayUrl)) ...[
               Text(
                 'This relay’s address is not HTTPS. Someone on the network '
                 'path could use your channel on it, though not read what it '
@@ -423,17 +472,28 @@ class _RelayPageState extends State<RelayPage> {
               'asked' => _Card(
                 icon: Icons.help_outline,
                 title: '${conv.name} offers a relay',
+                // The address whole, as it is read: what is accepted is
+                // this server and no other
                 body: engine.overTor(conv.relayUrl)
-                    ? '${conv.relayUrl}\n\nIf you accept, this phone will '
-                          'contact that server for pictures, files and calls '
-                          'in this conversation. It does so through Tor, '
-                          'so the server does not learn your network '
-                          'address. Calls through Tor lag.'
-                    : '${conv.relayUrl}\n\nIf you accept, this phone will '
-                          'contact that server for pictures, files and calls '
-                          'in this conversation, which shows it your network '
-                          'address. Accept only if you trust ${conv.name} with '
-                          'that.',
+                    ? '${showHidden(conv.relayUrl!)}\n\nIf you accept, this '
+                          'phone will contact that server for pictures, '
+                          'files and calls in this conversation. It does so '
+                          'through Tor, so the server does not learn your '
+                          'network address. Calls through Tor lag.'
+                    : engine.hasHomeRelay
+                    // With a relay of our own, it is that relay which
+                    // goes to theirs, and its address which they see
+                    ? '${showHidden(conv.relayUrl!)}\n\nIf you accept, your '
+                          'relay will contact that server for pictures, '
+                          'files and calls in this conversation, which '
+                          'shows it your relay’s network address, not this '
+                          'phone’s. Accept only if you trust ${conv.name} '
+                          'with that.'
+                    : '${showHidden(conv.relayUrl!)}\n\nIf you accept, this '
+                          'phone will contact that server for pictures, '
+                          'files and calls in this conversation, which '
+                          'shows it your network address. Accept only if '
+                          'you trust ${conv.name} with that.',
                 actions: [
                   OutlinedButton(
                     onPressed: () => engine.answerRelay(conv, accept: false),

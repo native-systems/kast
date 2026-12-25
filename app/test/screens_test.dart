@@ -765,6 +765,111 @@ void main() {
     await _close(tester);
   });
 
+  testWidgets('an offered relay is answered where its address stands whole', (
+    tester,
+  ) async {
+    final engine = _engine();
+    final jonas = engine.conversations.last
+      // As it may have been kept before addresses were made plain
+      ..relayUrl = 'HTTP://relay.example.org:8080/kast';
+    await _show(tester, engine, DetailsPage(engine: engine, conv: jonas));
+    final row = find.widgetWithText(ListTile, 'Relay');
+    await tester.scrollUntilVisible(row, 300);
+    // How it is reached, its name and its port; and that it is not HTTPS
+    expect(
+      find.descendant(
+        of: row,
+        matching: find.textContaining('http://relay.example.org:8080'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: row, matching: find.textContaining('not HTTPS')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: row,
+        matching: find.textContaining('this phone’s network address'),
+      ),
+      findsOneWidget,
+    );
+    // Nothing is accepted from here: the button leads to the relay's page
+    expect(find.text('Accept'), findsNothing);
+    await tester.tap(find.widgetWithText(FilledButton, 'Answer'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(jonas.relayOn, isFalse);
+    expect(find.widgetWithText(FilledButton, 'Accept'), findsOneWidget);
+    expect(find.textContaining('HTTP://relay.example.org:8080/kast'), findsOne);
+    expect(find.textContaining('This relay’s address is not HTTPS'), findsOne);
+    expect(find.textContaining('shows it your network address'), findsOne);
+
+    // With a relay of our own, that relay goes to theirs, not this phone
+    engine
+      ..homeRelayUrl = 'https://mine.example.org'
+      ..homeRelaySecret = '11' * 32;
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    engine.notifyListeners();
+    await tester.pump();
+    expect(
+      find.textContaining('shows it your relay’s network address'),
+      findsOne,
+    );
+    expect(find.textContaining('your relay will contact'), findsOne);
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(
+      find.descendant(
+        of: row,
+        matching: find.textContaining('your relay’s network address'),
+      ),
+      findsOneWidget,
+    );
+    await _close(tester);
+  });
+
+  testWidgets('a relay is not set up over plain HTTP without a question', (
+    tester,
+  ) async {
+    final engine = _engine();
+    await _show(tester, engine, HomeRelayPage(engine: engine));
+    // The setup key is not shown as it is typed, unless asked for
+    final key = find.widgetWithText(TextField, 'Setup key');
+    expect(tester.widget<TextField>(key).obscureText, isTrue);
+    await tester.tap(find.byTooltip('Show the key'));
+    await tester.pump();
+    expect(tester.widget<TextField>(key).obscureText, isFalse);
+    await tester.tap(find.byTooltip('Hide the key'));
+    await tester.pump();
+    expect(tester.widget<TextField>(key).obscureText, isTrue);
+
+    // Capitals do not get an address past the question
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Relay address'),
+      'HTTP://Relay.Example.org:8787',
+    );
+    await tester.enterText(key, 'setup-key');
+    await tester.tap(find.widgetWithText(FilledButton, 'Use this relay'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Set up without encryption?'), findsOneWidget);
+    expect(
+      find.textContaining('http://relay.example.org:8787'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('cross the network unprotected'), findsOne);
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    // Nothing was sent: the page still waits for the button
+    expect(find.text('Contacting the relay…'), findsNothing);
+    expect(find.widgetWithText(FilledButton, 'Use this relay'), findsOneWidget);
+    expect(engine.hasHomeRelay, isFalse);
+    await _close(tester);
+  });
+
   testWidgets('Share Kast shows the file and its numbers, and hands it on', (
     tester,
   ) async {

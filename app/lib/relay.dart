@@ -6,6 +6,8 @@ import 'dart:typed_data';
 
 import 'package:pqcrypto/pqcrypto.dart';
 
+import 'links.dart' show hasHidden;
+
 /// Start of the address of a blob held in the conversation's relay channel
 const inRelay = 'relay:';
 
@@ -64,16 +66,23 @@ String shortOnion(String text) => text.replaceAllMapped(
 /// Without http:// or https:// in front it is taken as HTTPS, unless it is
 /// a numeric address on the local network or a Tor hidden service, where
 /// there is no certificate.
+///
+/// What comes back is the address as it is read, not as it was typed: the
+/// scheme and the name in small letters, a port only where it is not the
+/// usual one, no slash at the end. So `HTTP://Relay.Example` is
+/// `http://relay.example`, and what is said about an address, and what is
+/// done with it, go by the same text. A name is plain letters, digits,
+/// dots and hyphens; an address with a space, a backslash or anything
+/// unseen in it is none.
 String? relayAddress(String input) {
   var url = input.trim();
-  if (url.isEmpty) return null;
+  if (url.isEmpty || hasHidden(url) || RegExp(r'[\s\\]').hasMatch(url)) {
+    return null;
+  }
   if (!url.contains('://')) {
     final host = Uri.tryParse('https://$url')?.host ?? '';
     final plain = isLocalHost(host) || host.toLowerCase().endsWith('.onion');
     url = '${plain ? 'http' : 'https'}://$url';
-  }
-  while (url.endsWith('/')) {
-    url = url.substring(0, url.length - 1);
   }
   final uri = Uri.tryParse(url);
   if (uri == null ||
@@ -84,8 +93,49 @@ String? relayAddress(String input) {
       uri.userInfo.isNotEmpty) {
     return null;
   }
-  return url;
+  final origin = relayOrigin(url);
+  if (origin == null) return null;
+  var path = uri.path;
+  while (path.endsWith('/')) {
+    path = path.substring(0, path.length - 1);
+  }
+  return '$origin$path';
 }
+
+/// Where the relay at [url] is and how it is reached: the scheme, the name
+/// and the port of its address, as they are read. Null if it has no name
+/// that can be shown as it is.
+String? relayOrigin(String? url) {
+  final uri = Uri.tryParse((url ?? '').trim());
+  if (uri == null || uri.host.isEmpty) return null;
+  final host = uri.host;
+  // An IPv6 address is the one name with colons, and stands in brackets
+  final v6 = host.contains(':');
+  if (v6
+      ? !RegExp(r'^[0-9a-f:.]+$').hasMatch(host)
+      : !RegExp(r'^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$').hasMatch(host)) {
+    return null;
+  }
+  final port = uri.hasPort ? ':${uri.port}' : '';
+  return '${uri.scheme}://${v6 ? '[$host]' : host}$port';
+}
+
+/// Whether what goes to the relay at [url] crosses the network unprotected:
+/// its address is not HTTPS, and it is not a Tor hidden service, to which
+/// Tor itself encrypts the way and makes sure of who answers. This goes by
+/// the address as it is read: `HTTP://…` is plain HTTP like `http://…`.
+bool relayUnprotected(String? url) {
+  final uri = Uri.tryParse((url ?? '').trim());
+  if (uri == null || uri.host.isEmpty) return false;
+  return uri.scheme != 'https' && !uri.host.endsWith('.onion');
+}
+
+/// Whether setting up a personal relay at [url] would send its setup key
+/// and the secret of the new account where others can read them: over
+/// plain HTTP, to somewhere that is neither a numeric address on the local
+/// network nor a Tor hidden service.
+bool relaySetupExposed(String url) =>
+    relayUnprotected(url) && !isLocalHost(Uri.tryParse(url)?.host ?? '');
 
 /// Whether a blob id from a relay is what it should be
 bool isBlobId(String id) => RegExp(r'^[0-9a-f]{32}$').hasMatch(id);

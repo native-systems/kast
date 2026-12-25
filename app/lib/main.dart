@@ -18,7 +18,7 @@ import 'extra_pages.dart';
 import 'links.dart';
 import 'logo.dart';
 import 'picture_clean.dart';
-import 'relay.dart' show shortOnion;
+import 'relay.dart' show relayOrigin, relayUnprotected, shortOnion;
 import 'relay_page.dart';
 import 'search.dart';
 import 'share_app_page.dart';
@@ -6492,6 +6492,11 @@ class _DetailsPageState extends State<DetailsPage> {
     final code = conv.safetyCode;
     final sent = conv.messages.where((m) => m.mine).length;
     final own = KeyPair.fromString(conv.identity).key.toString();
+    void openRelay() => Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => RelayPage(engine: engine, conv: conv),
+      ),
+    );
     return [
       _section('Safety code'),
       Padding(
@@ -6622,26 +6627,28 @@ class _DetailsPageState extends State<DetailsPage> {
                 ? 'In use: your relay'
                 : 'In use: ${conv.relayHost}',
           'offered' => 'Offered, waiting for ${conv.name}',
-          'asked' when engine.overTor(conv.relayUrl) && !engine.hasHomeRelay =>
-            '${conv.name} offers ${conv.relayHost}, which this phone '
-                'reaches through Tor. Tap for more, or to decline.',
+          // An offer is answered on the relay's own page, where the
+          // address stands whole. Here: how it is reached, its name and
+          // port, and who would be seen by it.
           'asked' =>
-            '${conv.name} offers ${conv.relayHost}. That server will see '
-                'this phone’s network address. Tap for more, or to decline.',
+            '${conv.name} offers '
+                '${shortOnion(relayOrigin(conv.relayUrl) ?? showHidden(conv.relayUrl ?? ''))}'
+                '${relayUnprotected(conv.relayUrl) ? ', which is not HTTPS' : ''}. '
+                '${engine.overTor(conv.relayUrl)
+                    ? 'This phone would reach it through Tor.'
+                    : engine.hasHomeRelay
+                    ? 'That server would see your relay’s network address.'
+                    : 'That server would see this phone’s network address.'}',
           _ => 'None: pictures and files go over Veilid, and no calls',
         }),
         trailing: conv.relayState == 'asked'
             ? FilledButton.tonal(
-                onPressed: () => engine.answerRelay(conv, accept: true),
-                child: const Text('Accept'),
+                onPressed: openRelay,
+                child: const Text('Answer'),
               )
             : const Icon(Icons.chevron_right),
         enabled: conv.peerJoined,
-        onTap: () => Navigator.of(context).push(
-          MaterialPageRoute<void>(
-            builder: (_) => RelayPage(engine: engine, conv: conv),
-          ),
-        ),
+        onTap: openRelay,
       ),
       _key('Your public key in this conversation', own),
       if (conv.peerIdentity != null)
