@@ -55,9 +55,10 @@ for a in "$@"; do
 done
 
 # build <cargo's subcommand> <target>
+# --locked: with the versions Cargo.lock names, or not at all
 build() {
     CARGO_PROFILE_RELEASE_STRIP=true CARGO_PROFILE_RELEASE_DEBUG=false \
-        cargo "$1" -p kast-relay --release --target "$2"
+        cargo "$1" -p kast-relay --release --locked --target "$2"
 }
 
 # pack_linux <target> <package>: build for one kind of Linux and pack it
