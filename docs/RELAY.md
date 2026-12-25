@@ -99,8 +99,9 @@ With [Caddy](https://caddyserver.com), which obtains certificates by itself,
 [`relay/deploy/Caddyfile`](../relay/deploy/Caddyfile) is all that is needed.
 With another web server, forward everything to `127.0.0.1:8787`, allow
 request bodies of 9 MB, let a request take two minutes and a WebSocket
-connection stay open for hours, and turn off its access log if you do not
-want addresses recorded.
+connection stay open for hours, send `Strict-Transport-Security` as the
+Caddyfile does, and turn off its access log if you do not want addresses
+recorded.
 
 Check it from elsewhere:
 

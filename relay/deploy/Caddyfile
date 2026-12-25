@@ -1,5 +1,8 @@
 # HTTPS in front of the relay, with certificates obtained automatically.
 relay.example.org {
+	# A browser that has been here once uses HTTPS for this name for a
+	# year, also when it is given an address that starts with http://
+	header Strict-Transport-Security "max-age=31536000"
 	request_body {
 		max_size 9MB
 	}
