@@ -523,6 +523,82 @@ void main() {
     await _close(tester);
   });
 
+  testWidgets('the question about a link says where it leads, and shows '
+      'all of it', (tester) async {
+    final engine = _engine();
+    // Words that look like a site, enough of them to push the rest out of
+    // sight, and only then the site; after it, a long path
+    final long =
+        'http://accounts.example.com.${'signin.' * 28}xn--80ak6aa92e.example'
+        '/a?next=https://accounts.example.com/${'session-' * 8}end';
+    final maya = engine.conversations.first
+      ..messages.add(
+        ChatMessage(mine: false, seq: 2, ts: 1750000060000, text: long),
+      )
+      ..messages.add(
+        ChatMessage(
+          mine: false,
+          seq: 3,
+          ts: 1750000120000,
+          text: 'Log in at https://bank.example@evil.example today',
+        ),
+      );
+    await _show(tester, engine, ChatPage(engine: engine, conversation: maya));
+    await tester.tapAt(
+      tester.getTopLeft(find.textContaining('accounts', findRichText: true)) +
+          const Offset(40, 10),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Open this link?'), findsOneWidget);
+    // The site, from the address itself, on a line of its own
+    final site = tester.widget<Text>(find.byKey(const ValueKey('link-site')));
+    expect(site.data, endsWith('.xn--80ak6aa92e.example'));
+    expect(site.maxLines, isNull);
+    expect(site.overflow, isNull);
+    // And the address whole: nothing cut, the end included
+    final address = tester.widget<Text>(
+      find.byKey(const ValueKey('link-address')),
+    );
+    expect(address.data, long);
+    expect(address.maxLines, isNull);
+    expect(address.overflow, isNull);
+    expect(
+      find.ancestor(
+        of: find.byKey(const ValueKey('link-address')),
+        matching: find.byType(Scrollbar),
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Not encrypted (http)'), findsOneWidget);
+    expect(find.textContaining('can look like others'), findsOneWidget);
+    // Another app may take the address, not only the browser
+    expect(find.textContaining('or in another app'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    // An address with a name before the site is not a link at all: a tap
+    // on it opens the message's menu, which offers no link either
+    final words = find.textContaining('bank.example', findRichText: true);
+    await tester.tapAt(tester.getTopLeft(words) + const Offset(120, 10));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Open this link?'), findsNothing);
+    engine.tapLinks = false;
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    engine.notifyListeners();
+    await tester.pump();
+    await tester.tapAt(const Offset(400, 100));
+    await tester.pump();
+    await tester.longPress(words);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Copy'), findsOneWidget);
+    expect(find.textContaining('Open link'), findsNothing);
+    await _close(tester);
+  });
+
   testWidgets('the theme follows the phone unless one is chosen', (
     tester,
   ) async {

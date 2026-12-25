@@ -4474,31 +4474,25 @@ class _Bubble extends StatelessWidget {
   }
 }
 
-/// Ask before a link leaves Kast for the browser, showing where it goes
+/// Ask before a link leaves Kast, showing where it leads
 Future<void> _openLink(
   BuildContext context,
   ChatEngine engine,
   String url,
 ) async {
+  final target = linkTarget(url);
+  if (target == null) {
+    // Not underlined in a message either: where it leads cannot be said
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Kast does not open this address')),
+    );
+    return;
+  }
   final choice = await showDialog<String>(
     context: context,
     builder: (context) => AlertDialog(
       title: const Text('Open this link?'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(url, maxLines: 6, overflow: TextOverflow.ellipsis),
-          const SizedBox(height: 12),
-          Text(
-            'It opens in your browser, outside Kast. The site sees this '
-            'phone’s network address.',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
-          ),
-        ],
-      ),
+      content: _LinkQuestion(url: url, target: target),
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop('copy'),
@@ -4527,6 +4521,104 @@ Future<void> _openLink(
         const SnackBar(content: Text('No app could open this link')),
       );
     }
+  }
+}
+
+/// What is said of a link before it is opened: the site it leads to, on a
+/// line of its own and taken from the address as a browser reads it, then
+/// the address whole. However long it is, its end is never cut off: it
+/// scrolls. What an address shows first need not be where it leads.
+class _LinkQuestion extends StatefulWidget {
+  const _LinkQuestion({required this.url, required this.target});
+
+  final String url;
+  final LinkTarget target;
+
+  @override
+  State<_LinkQuestion> createState() => _LinkQuestionState();
+}
+
+class _LinkQuestionState extends State<_LinkQuestion> {
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final faint = text.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
+    final warning = text.bodySmall?.copyWith(color: scheme.error);
+    final target = widget.target;
+    return SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('It leads to', style: faint),
+          const SizedBox(height: 2),
+          Text(
+            target.hostAndPort,
+            key: const ValueKey('link-site'),
+            style: text.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+          ),
+          if (target.host.length > 40) ...[
+            const SizedBox(height: 4),
+            Text(
+              'A long name is read from its end: the last parts say whose '
+              'site it is.',
+              style: faint,
+            ),
+          ],
+          if (!target.secure) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Not encrypted (http): others on the network can read and '
+              'change what goes to and from this site.',
+              style: warning,
+            ),
+          ],
+          if (target.foreign) ...[
+            const SizedBox(height: 4),
+            Text(
+              'This name has letters from outside the plain Latin alphabet, '
+              'or stands for some (xn--). Such letters can look like '
+              'others: make sure it is the site you mean.',
+              style: warning,
+            ),
+          ],
+          const SizedBox(height: 14),
+          Text('The whole address', style: faint),
+          const SizedBox(height: 2),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 132),
+            child: Scrollbar(
+              controller: _scroll,
+              thumbVisibility: true,
+              child: SingleChildScrollView(
+                controller: _scroll,
+                padding: const EdgeInsets.only(right: 10),
+                child: Text(
+                  showHidden(widget.url),
+                  key: const ValueKey('link-address'),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Text(
+            'It opens outside Kast: in your browser, or in another app that '
+            'takes such addresses. The site sees this phone’s network '
+            'address.',
+            style: faint,
+          ),
+        ],
+      ),
+    );
   }
 }
 
