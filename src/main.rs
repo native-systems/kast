@@ -1746,11 +1746,63 @@ fn shown(node: &Node, msg: &Message, relay: Option<&RelayConf>) -> String {
     }
 }
 
-/// Whether two record key strings name the same record, whether or not each
-/// carries the record's encryption key as its last part.
+/// The record that a key names, in any spelling Veilid parses and with or
+/// without the record's encryption key.
+fn record_of(key: &str) -> Option<OpaqueRecordKey> {
+    let key = RecordKey::from_str(key).ok()?;
+    // Veilid parses nothing at all as a key too, of no bytes
+    (key.ref_value().ref_key().len() == 32).then(|| key.opaque())
+}
+
+/// Whether two record key strings name the same record.
 fn same_record(a: &str, b: &str) -> bool {
-    let base = |s: &str| s.split(':').take(2).collect::<Vec<_>>().join(":");
-    base(a) == base(b)
+    record_of(a).is_some_and(|record| Some(record) == record_of(b))
+}
+
+impl Profile {
+    /// Every record we write to: our conversations, our head records in
+    /// groups, and the extra records of both.
+    fn own_records(&self) -> impl Iterator<Item = &str> {
+        fn pages(spill: &Spill) -> impl Iterator<Item = &str> {
+            spill.pages.values().map(|page| page.key.as_str())
+        }
+        let contacts = self
+            .contacts
+            .values()
+            .flat_map(|c| std::iter::once(c.record.as_str()).chain(pages(&c.spill)));
+        let groups = self
+            .groups
+            .values()
+            .flat_map(|g| std::iter::once(g.head.as_str()).chain(pages(&g.spill)));
+        contacts.chain(groups)
+    }
+
+    /// Whether a key names a record we write to.
+    fn is_ours(&self, key: &RecordKey) -> bool {
+        let record = key.opaque();
+        self.own_records().any(|own| record_of(own).as_ref() == Some(&record))
+    }
+}
+
+/// Check the head record a contact gives when they join a group or follow
+/// its move, before the creator lists it for every member: it has to be a
+/// record key, and neither a record of ours nor one that the group has or
+/// had for someone, which it would otherwise replace in the list.
+fn joining_head(profile: &Profile, group: &Group, head: &str) -> AnyResult<()> {
+    let key = record_key(head).map_err(|_| "it names no record")?;
+    if profile.is_ours(&key) {
+        return Err("it names a record of ours".into());
+    }
+    let mut known = group
+        .members
+        .keys()
+        .chain(group.old.keys())
+        .chain(group.removed.iter())
+        .chain([&group.head, &group.admin]);
+    if known.any(|other| same_record(other, head)) {
+        return Err("it names a record that someone in the group has, or had".into());
+    }
+    Ok(())
 }
 
 /// Messages per page: a record's subkeys minus the header.
@@ -1905,6 +1957,8 @@ struct Node {
     media_dir: PathBuf,
     /// Records opened besides the conversation's own
     opened: std::sync::Mutex<HashSet<String>>,
+    /// What `once` has said already
+    said: std::sync::Mutex<HashSet<String>>,
 }
 
 impl Node {
@@ -1957,7 +2011,28 @@ impl Node {
 
         let rc = api.routing_context()?;
         let media_dir = dir.join("media");
-        Ok(Self { api, rc, updates, profile_path, profile, media_dir, opened: Default::default() })
+        Ok(Self {
+            api,
+            rc,
+            updates,
+            profile_path,
+            profile,
+            media_dir,
+            opened: Default::default(),
+            said: Default::default(),
+        })
+    }
+
+    /// Say something the first time only: a fault that stays is found again
+    /// at every round, twenty seconds apart.
+    fn once(&self, line: String) {
+        let mut said = self.said.lock().unwrap();
+        if said.len() > 500 {
+            said.clear();
+        }
+        if said.insert(line.clone()) {
+            status(line);
+        }
     }
 
     fn save(&self) -> AnyResult<()> {
@@ -2622,25 +2697,28 @@ impl Chat {
     /// Creator: add the contact, who accepted our invitation, to the group.
     async fn admit(&mut self, ctl: GroupCtl) -> AnyResult<()> {
         let conversation = self.contact.id.clone();
-        let Some((name, group)) = self
-            .node
-            .profile
-            .groups
-            .iter_mut()
-            .find(|(_, g)| g.gid == ctl.gid && g.admin == g.head)
+        let Some((name, group)) =
+            self.node.profile.groups.iter().find(|(_, g)| g.gid == ctl.gid && g.admin == g.head)
         else {
             return Ok(());
         };
-        let invited = group.invited.remove(&conversation).is_some();
-        let tag = group.moving.remove(&conversation);
-        if !invited && tag.is_none() {
+        if !group.invited.contains_key(&conversation) && !group.moving.contains_key(&conversation) {
             status("ignored a group reply from a contact who was not invited");
             return Ok(());
         }
+        let (name, checked) = (name.clone(), group.clone());
+        if let Err(e) = joining_head(&self.node.profile, &checked, &ctl.head) {
+            // They stay invited: a reply that can be used may still come
+            status(format!("ignored {}'s reply about group {name}: {e}", self.name));
+            return Ok(());
+        }
+        let Some(group) = self.node.profile.groups.get_mut(&name) else { return Ok(()) };
+        group.invited.remove(&conversation);
+        let tag = group.moving.remove(&conversation);
         group
             .members
             .insert(ctl.head, Member { name: self.name.clone(), was: tag, ..Default::default() });
-        let (name, group) = (name.clone(), group.clone());
+        let group = group.clone();
         self.node.save()?;
         self.node.ensure_open(&group.head, Some(KeyPair::from_str(&group.head_owner)?)).await?;
         let key = RecordKey::from_str(&group.head)?;
@@ -3221,6 +3299,9 @@ struct GroupChat {
     key: RecordKey,
     /// The read confirmations last published in our header
     acks_sent: BTreeMap<String, u64>,
+    /// Members whose record could not be read: how often in a row, and when
+    /// to try again
+    waits: std::collections::HashMap<String, (u32, Instant)>,
 }
 
 impl GroupChat {
@@ -3243,7 +3324,14 @@ impl GroupChat {
         }
         let key = RecordKey::from_str(&group.head)?;
         node.ensure_open(&group.head, Some(KeyPair::from_str(&group.head_owner)?)).await?;
-        Ok(Self { node, name: name.to_owned(), group, key, acks_sent: BTreeMap::new() })
+        Ok(Self {
+            node,
+            name: name.to_owned(),
+            group,
+            key,
+            acks_sent: BTreeMap::new(),
+            waits: Default::default(),
+        })
     }
 
     fn save(&mut self) -> AnyResult<()> {
@@ -3281,7 +3369,28 @@ impl GroupChat {
             .cloned()
             .collect();
         while let Some(head) = queue.pop_front() {
-            self.sync_member(&head, &mut queue, &mut followed).await?;
+            // A member whose record could not be read is left alone for a
+            // while, so that it does not slow every round for the others
+            if self.waits.get(&head).is_some_and(|(_, until)| Instant::now() < *until) {
+                continue;
+            }
+            // What one member wrote, or failed to, stops at that member:
+            // the others are still read, and what was read is still saved
+            match self.sync_member(&head, &mut queue, &mut followed).await {
+                Ok(()) => {
+                    self.waits.remove(&head);
+                }
+                Err(e) => {
+                    let who = match self.group.member_mut(&head) {
+                        Some(member) => member.name.clone(),
+                        None => "a member".to_owned(),
+                    };
+                    let failed = self.waits.get(&head).map_or(0, |(n, _)| *n) + 1;
+                    let pause = POLL_INTERVAL * (1 << failed.min(5));
+                    self.waits.insert(head.clone(), (failed, Instant::now() + pause));
+                    self.node.once(format!("{who} is not read for now: {e}"));
+                }
+            }
         }
         for head in followed {
             self.group.old.remove(&head);
@@ -3341,7 +3450,10 @@ impl GroupChat {
                 if let Some(was) = &entry.w {
                     followed.extend(self.group.old.keys().filter(|o| head_tag(o) == *was).cloned());
                 }
-                if entry.h != self.group.head && !self.group.members.contains_key(&entry.h) {
+                // Never a record of ours, and nobody twice under two spellings
+                let ours = record_key(&entry.h).is_ok_and(|key| self.node.profile.is_ours(&key));
+                let known = self.group.members.keys().any(|h| same_record(h, &entry.h));
+                if !ours && !known && !same_record(&entry.h, &self.group.head) {
                     status(format!("{} is in the group", entry.n));
                     self.group.members.insert(
                         entry.h.clone(),
@@ -3386,7 +3498,14 @@ impl GroupChat {
                         }
                     }
                     Ok(_) => {}
-                    Err(e) => status(format!("unreadable message #{seq}: {e}")),
+                    Err(e) => {
+                        // Counted as received, as in a conversation: said
+                        // once, and it does not hold back what follows
+                        status(format!("unreadable message #{seq} from {name}: {e}"));
+                        if let Some(member) = self.group.member_mut(head) {
+                            member.seen.insert(seq);
+                        }
+                    }
                 }
             }
         }
@@ -3934,8 +4053,23 @@ mod tests {
 
     #[test]
     fn records_match_with_or_without_their_encryption_key() {
-        assert!(same_record("VLD0:abc:secret", "VLD0:abc"));
-        assert!(!same_record("VLD0:abc:secret", "VLD0:abd:secret"));
+        let key = |n: u8, secret: Option<u8>| {
+            RecordKey::new(
+                CRYPTO_KIND_VLD0,
+                BareRecordKey::new(
+                    BareOpaqueRecordKey::new(&[n; 32]),
+                    secret.map(|s| BareSharedSecret::new(&[s; 32])),
+                ),
+            )
+            .to_string()
+        };
+        assert!(same_record(&key(1, Some(5)), &key(1, None)));
+        assert!(same_record(&key(1, Some(5)), &key(1, Some(6))));
+        assert!(!same_record(&key(1, Some(5)), &key(2, Some(5))));
+        // Veilid parses a key without its kind as the same record
+        assert!(same_record(&key(1, Some(5)), key(1, None).strip_prefix("VLD0:").unwrap()));
+        assert!(!same_record("", ""));
+        assert!(!same_record("not a key", "not a key"));
     }
 
     #[test]
@@ -4279,6 +4413,47 @@ mod header_tests {
         let header: Header = serde_json::from_value(plain()).unwrap();
         let expect = Expect { slots: 1, sent: 2, group: None };
         assert!(check_header(header, none(), &expect).is_err());
+    }
+
+    #[test]
+    fn a_joining_head_must_be_a_record_nobody_has() {
+        let group: Group = serde_json::from_value(json!({
+            "gid": "g", "title": "team", "head": record(1), "head_owner": "", "slots": 128,
+            "next_seq": 1, "admin": record(1),
+            "members": {record(2): {"name": "ann"}},
+            "old": {record(3): {"name": "bob"}},
+            "removed": [record(4)],
+        }))
+        .unwrap();
+        let profile: Profile = serde_json::from_value(json!({
+            "contacts": {"ann": {
+                "id": "c", "record": record(10), "writer": "", "side": 0, "identity": "",
+                "next_seq": 1,
+                "spill": {"main": 0, "pages": {"1": {"key": record(11), "owner": ""}}},
+            }},
+            "groups": {"team": group.clone(), "other": {
+                "gid": "h", "title": "other", "head": record(12), "head_owner": "", "slots": 128,
+                "next_seq": 1, "admin": record(20),
+                "spill": {"main": 0, "pages": {"3": {"key": record(13), "owner": ""}}},
+            }},
+        }))
+        .unwrap();
+        assert!(joining_head(&profile, &group, &record(50)).is_ok());
+        // Not a record key, or one in a spelling of its own
+        for head in ["", "x", "VLD0:AAAA", record(50).strip_prefix("VLD0:").unwrap()] {
+            assert!(joining_head(&profile, &group, head).is_err(), "{head:?}");
+        }
+        // Our own head here, a member's, one from before a move, a removed
+        // member's; then our records elsewhere: a conversation, its extra
+        // page, our head in another group and its extra page
+        for taken in [1, 2, 3, 4, 10, 11, 12, 13] {
+            assert!(joining_head(&profile, &group, &record(taken)).is_err(), "{taken}");
+            // Nor under the same record's other spelling
+            let bare = record(taken).rsplit_once(':').unwrap().0.to_owned();
+            assert!(joining_head(&profile, &group, &bare).is_err(), "{taken} bare");
+        }
+        // The creator of another group is nothing of ours
+        assert!(joining_head(&profile, &group, &record(20)).is_ok());
     }
 
     #[test]
