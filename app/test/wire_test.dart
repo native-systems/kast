@@ -8,11 +8,11 @@ import 'package:kast_app/wire.dart';
 
 /// A record key that is well formed, different for each [i]
 String rk(int i, {bool secret = false}) {
-  final part = i.toString().padLeft(43, 'A');
+  final part = '${i.toString().padLeft(42, 'A')}A';
   return secret ? 'VLD0:$part:${'s' * 43}' : 'VLD0:$part';
 }
 
-final identity = 'VLD0:${'i' * 43}';
+final identity = 'VLD0:${'i' * 42}A';
 
 List<int> bytes(Object? json) => utf8.encode(jsonEncode(json));
 
@@ -910,7 +910,7 @@ void main() {
     Map<String, Object?> invite([Map<String, Object?> change = const {}]) => {
       'id': 'c0ffee',
       'k': rk(1, secret: true),
-      'w': 'VLD0:${'p' * 43}:${'s' * 43}',
+      'w': 'VLD0:${'p' * 42}A:${'s' * 43}',
       'n': 64,
       ...change,
     };
@@ -936,7 +936,7 @@ void main() {
       expect(() => InviteCode.parse(code(invite({'k': 'x'}))), isWireError);
       expect(() => InviteCode.parse(code(invite({'k': null}))), isWireError);
       expect(
-        () => InviteCode.parse(code(invite({'w': 'VLD0:${'p' * 43}'}))),
+        () => InviteCode.parse(code(invite({'w': 'VLD0:${'p' * 42}A'}))),
         isWireError,
       );
       expect(() => InviteCode.parse(code(invite({'w': 5}))), isWireError);
@@ -1058,6 +1058,10 @@ void main() {
       expect(isRecordKey('VLD1:${'A' * 43}'), isFalse);
       expect(isRecordKey('VLD0:${'A' * 42}'), isFalse);
       expect(isRecordKey('VLD0:${'A' * 42}+'), isFalse);
+      // A last character that Veilid's own reading of the key refuses
+      expect(isRecordKey('VLD0:${'A' * 42}B'), isFalse);
+      expect(isRecordKey('VLD0:${'A' * 43}:${'A' * 42}7'), isFalse);
+      expect(isPublicKey('VLD0:${'A' * 42}_'), isFalse);
       expect(isRecordKey('${rk(1)}:${'A' * 43}:${'A' * 43}'), isFalse);
       expect(isRecordKey(' ${rk(1)}'), isFalse);
       expect(isRecordKey(''), isFalse);

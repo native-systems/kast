@@ -74,7 +74,10 @@ const _clockSkewMs = 10 * 60 * 1000;
 
 // -------------------------------------------------------------------- keys
 
-const _b43 = '[A-Za-z0-9_-]{43}';
+// 32 bytes in base64url without padding: 43 characters, of which the last
+// carries four bits only. Veilid refuses any other last character, here and
+// in its own code, so a key that passes these can be handed to it.
+const _b43 = '[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]';
 final _recordKey = RegExp('^VLD0:$_b43(:$_b43)?\$');
 final _publicKey = RegExp('^VLD0:$_b43\$');
 final _keyPair = RegExp('^VLD0:$_b43:$_b43\$');
