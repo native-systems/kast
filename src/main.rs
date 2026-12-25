@@ -604,7 +604,7 @@ async fn relay_put(relay: &RelayConf, body: Vec<u8>) -> AnyResult<String> {
             .await?;
     let id = String::from_utf8_lossy(&out).trim().to_owned();
     if status != 201 || id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(format!("the relay answered {status}: {id}").into());
+        return Err(format!("the relay answered {status}: {}", brief(&out)).into());
     }
     Ok(format!("{IN_RELAY}{id}"))
 }
@@ -741,9 +741,10 @@ fn is_public_key(text: &str) -> bool {
     })
 }
 
-/// A name that a peer chose, cut to a length that fits a line.
+/// A name that a peer chose, for keeping: without the characters that
+/// `draws`, and cut to a length that fits a line.
 fn short_name(given: &str) -> String {
-    let name: String = given.chars().filter(|c| !c.is_control()).take(MAX_NAME).collect();
+    let name: String = given.chars().filter(|c| !draws(*c)).take(MAX_NAME).collect();
     let name = name.trim();
     if name.is_empty() {
         "?".to_owned()
@@ -1361,7 +1362,8 @@ fn open_extra(
     use ml_kem::kem::Decapsulate;
     let b64 = &data_encoding::BASE64;
     let conf = contact.extra.as_ref().filter(|c| c.kind == x.t).ok_or_else(|| {
-        format!("it uses extra encryption ({}) that is not set up for this contact", x.t)
+        let kind: String = x.t.chars().take(16).collect();
+        format!("it uses extra encryption ({kind}) that is not set up for this contact")
     })?;
     let (plain, note) = if x.t == "pgp" {
         let (out, status) = gpg(&["--decrypt"], x.d.as_bytes())?;
@@ -1393,7 +1395,10 @@ fn open_extra(
                     .map_err(|_| "the ML-KEM ciphertext has the wrong size")?;
                 (kem_key(api, &shared)?, "ML-KEM-768")
             }
-            other => return Err(format!("unknown kind of extra encryption: {other}").into()),
+            other => {
+                let kind: String = other.chars().take(16).collect();
+                return Err(format!("unknown kind of extra encryption: {kind}").into());
+            }
         };
         let nonce = Nonce::new(&b64.decode(x.n.as_bytes())?);
         let plain = cs
@@ -1687,7 +1692,7 @@ fn silent(msg: &Message, from: &str) -> bool {
     if let Some(card) = &msg.p {
         status(format!(
             "{from} calls themselves “{}”{}",
-            card.n,
+            short_name(&card.n),
             if card.m.is_some() { " and has a picture" } else { "" }
         ));
         return true;
@@ -1820,8 +1825,52 @@ fn print_qr(code: &str) {
     }
 }
 
+/// Whether a character can change what a terminal shows beyond its own
+/// place in the line: the control characters (C0 with escape, tab and the
+/// line breaks, DEL, and C1 with its one-character form of an escape
+/// sequence), the line and paragraph separators, and the characters that
+/// set the direction of the text around them.
+fn draws(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Make text that someone else chose safe to print: every character that
+/// `draws` is replaced by its number, written out. A message, a name, an
+/// address or an error can then neither start a new line that looks like
+/// one of ours, nor move the cursor, nor wipe or reorder what stands
+/// before it on its own line, such as the mark of an unprotected message.
+fn clean(text: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if !draws(c) {
+            out.push(c);
+            continue;
+        }
+        // Writing to a String does not fail
+        let _ = match c as u32 {
+            n if n < 0x100 => write!(out, "\\x{n:02x}"),
+            n => write!(out, "\\u{{{n:04x}}}"),
+        };
+    }
+    out
+}
+
+/// Print a line of our own on standard output. Whatever a peer chose in it
+/// is shown as text, never acted on by the terminal.
+fn say(line: impl AsRef<str>) {
+    println!("{}", clean(line.as_ref()));
+}
+
+/// Print a line about what the client is doing, on standard error.
 fn status(msg: impl AsRef<str>) {
-    eprintln!("[kast] {}", msg.as_ref());
+    eprintln!("[kast] {}", clean(msg.as_ref()));
+}
+
+/// The start of what a server answered, for an error message.
+fn brief(body: &[u8]) -> String {
+    String::from_utf8_lossy(body).trim().chars().take(120).collect()
 }
 
 /// Retry an operation while Veilid reports the network is not ready yet.
@@ -2695,7 +2744,7 @@ impl Chat {
                 if status_code != 201 && status_code != 200 {
                     return Err(format!(
                         "the relay did not open a channel ({status_code}: {})",
-                        String::from_utf8_lossy(&out).trim()
+                        brief(&out)
                     )
                     .into());
                 }
@@ -2768,10 +2817,10 @@ impl Chat {
                     }
                 } else if !silent(&msg, "the contact") {
                     let text = shown(&self.node, &msg, self.contact.relay.as_ref());
-                    println!(
+                    say(format!(
                         "< {mark}{text}    [#{} via {}, {} ms after sending]",
                         msg.seq, path, lag
-                    )
+                    ))
                 }
             }
         }
@@ -3331,9 +3380,9 @@ impl GroupChat {
                         let lag = now_ms().saturating_sub(msg.ts);
                         if !silent(&msg, &name) {
                             let text = shown(&self.node, &msg, None);
-                            println!(
+                            say(format!(
                                 "< {name}: {text}    [#{seq} via dht, {lag} ms after sending]"
-                            );
+                            ));
                         }
                     }
                     Ok(_) => {}
@@ -3462,7 +3511,7 @@ async fn main() {
     let code = match run().await {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("error: {e}");
+            eprintln!("error: {}", clean(&e.to_string()));
             1
         }
     };
@@ -3481,11 +3530,14 @@ async fn run() -> AnyResult<()> {
             Err(_) => Profile::default(),
         };
         for (name, c) in &profile.contacts {
-            println!("{name}\t{}", if c.side == 0 { "invited by you" } else { "invited you" });
+            let how = if c.side == 0 { "invited by you" } else { "invited you" };
+            println!("{}\t{how}", clean(name));
         }
         for (name, g) in &profile.groups {
-            let members: Vec<&str> = g.members.values().map(|m| m.name.as_str()).collect();
-            println!("{name}\tgroup with {}", members.join(", "));
+            // The names of members are the creator's, and a group's own
+            // name was its creator's choice too
+            let members: Vec<String> = g.members.values().map(|m| clean(&m.name)).collect();
+            println!("{}\tgroup with {}", clean(name), members.join(", "));
         }
         return Ok(());
     }
@@ -3496,8 +3548,8 @@ async fn run() -> AnyResult<()> {
         let contact =
             profile.contacts.get(name).ok_or_else(|| format!("no contact named {name}"))?;
         match &contact.relay {
-            None => println!("no private relay with {name}"),
-            Some(r) => println!(
+            None => say(format!("no private relay with {name}")),
+            Some(r) => say(format!(
                 "private relay with {name}: {} ({})",
                 r.url,
                 match r.state.as_str() {
@@ -3505,7 +3557,7 @@ async fn run() -> AnyResult<()> {
                     "offered" => "proposed by you, not answered yet",
                     _ => "proposed by them: accept or decline",
                 }
-            ),
+            )),
         }
         return Ok(());
     }
@@ -3690,25 +3742,26 @@ fn set_extra(
         Some(other) => return Err(format!("unknown kind: {other} (psk, mlkem, pgp or off)").into()),
     }
     match &contact.extra {
-        None => println!("extra encryption with {name}: off"),
-        Some(c) if c.kind == "psk" => println!("extra encryption with {name}: shared secret"),
+        None => say(format!("extra encryption with {name}: off")),
+        Some(c) if c.kind == "psk" => say(format!("extra encryption with {name}: shared secret")),
         Some(c) if c.kind == "mlkem" => {
-            println!("extra encryption with {name}: ML-KEM-768");
+            say(format!("extra encryption with {name}: ML-KEM-768"));
             let own = kem_public(c.kem_seed.as_deref().unwrap_or(""))?;
-            println!("your public key, to give to {name}:\n{KEM_PREFIX}{}", b64.encode(&own));
-            println!("its fingerprint: {}", kem_fingerprint(&own));
+            say(format!("your public key, to give to {name}:"));
+            say(format!("{KEM_PREFIX}{}", b64.encode(&own)));
+            say(format!("its fingerprint: {}", kem_fingerprint(&own)));
             match &c.peer_key {
-                Some(key) => println!(
+                Some(key) => say(format!(
                     "{name}'s public key is set; its fingerprint, to compare with them: {}",
                     kem_fingerprint(&b64.decode(key.as_bytes())?)
-                ),
-                None => println!("{name}'s public key is not set yet: messages cannot be sent"),
+                )),
+                None => say(format!("{name}'s public key is not set yet: messages cannot be sent")),
             }
         }
-        Some(c) => println!(
+        Some(c) => say(format!(
             "extra encryption with {name}: OpenPGP, to key {}",
             c.peer_key.as_deref().unwrap_or("?")
-        ),
+        )),
     }
     if kind.is_some() {
         write_private(&path, &serde_json::to_vec_pretty(&profile)?)?;
@@ -3923,6 +3976,43 @@ mod tests {
         assert_eq!(safe_name("a\u{0}b;c.txt"), "ab_c.txt");
         assert_eq!(safe_name(".."), "file");
         assert_eq!(safe_name(""), "file");
+    }
+
+    #[test]
+    fn text_from_a_peer_cannot_draw_on_the_terminal() {
+        // Ordinary text is left alone, in any script and with emoji
+        for text in ["hello", "żółć", "שלום", "مرحبا", "日本語", "👨‍👩‍👧 👍🏽", "a\\b \"c\""]
+        {
+            assert_eq!(clean(text), text);
+        }
+        // A forged line, and the erasing of what stands before the text
+        assert_eq!(
+            clean("hi\n[kast] safety code with bob: 0000"),
+            "hi\\x0a[kast] safety code with bob: 0000"
+        );
+        assert_eq!(clean("\r\u{1b}[2K\u{1b}[1Afine"), "\\x0d\\x1b[2K\\x1b[1Afine");
+        assert_eq!(clean("a\tb\u{7f}\u{0}\u{8}"), "a\\x09b\\x7f\\x00\\x08");
+        // C1: a one-character CSI and a next-line
+        assert_eq!(clean("\u{9b}2J\u{85}"), "\\x9b2J\\x85");
+        // Separators and the characters that turn text around
+        assert_eq!(clean("a\u{2028}b\u{2029}c"), "a\\u{2028}b\\u{2029}c");
+        assert_eq!(clean("\u{202e}detcetorp\u{202c}"), "\\u{202e}detcetorp\\u{202c}");
+        assert_eq!(clean("\u{2066}x\u{2069}"), "\\u{2066}x\\u{2069}");
+        for c in ('\u{0}'..='\u{9f}').chain('\u{2000}'..='\u{206f}') {
+            let cleaned = clean(&c.to_string());
+            let listed = c < ' '
+                || ('\u{7f}'..='\u{9f}').contains(&c)
+                || ('\u{2028}'..='\u{202e}').contains(&c)
+                || ('\u{2066}'..='\u{2069}').contains(&c);
+            assert_eq!(cleaned != c.to_string(), listed, "U+{:04x}", c as u32);
+            assert!(cleaned.chars().all(|c| !draws(c)));
+        }
+        // A name is kept without them, and short
+        assert_eq!(short_name(" Ann\u{1b}[31m\n "), "Ann[31m");
+        assert_eq!(short_name("\u{202e}"), "?");
+        assert_eq!(short_name(&"é".repeat(300)).chars().count(), MAX_NAME);
+        assert_eq!(brief(b"  no such channel\n"), "no such channel");
+        assert_eq!(brief(&[b'x'; 5000]).len(), 120);
     }
 
     #[test]
