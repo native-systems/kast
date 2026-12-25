@@ -369,9 +369,11 @@ fn group_open(
     let crypto = api.crypto().ok()?;
     let cs = crypto.get(CRYPTO_KIND_VLD0)?;
     let aad = group_aad(&group.gid, head, what);
-    group.key.iter().chain(group.old_keys.iter()).find_map(|key| {
-        cs.decrypt_aead(&body, &nonce, &group_secret(key).ok()?, Some(&aad)).ok()
-    })
+    group
+        .key
+        .iter()
+        .chain(group.old_keys.iter())
+        .find_map(|key| cs.decrypt_aead(&body, &nonce, &group_secret(key).ok()?, Some(&aad)).ok())
 }
 
 /// A group message as read from `head`, opened. A group with a key takes
