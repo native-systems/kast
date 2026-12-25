@@ -100,7 +100,7 @@ last release signed with the old key says so and names the new one.
    cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked && cargo test --workspace --locked
    cd app && flutter pub get --enforce-lockfile && flutter analyze && flutter test
    ```
-4. **Known vulnerabilities.**
+4. **Known vulnerabilities.** From the top of the repository:
    ```
    tool/audit.sh
    ```
@@ -108,7 +108,8 @@ last release signed with the old key says so and names the new one.
    advisory database: those of `Cargo.lock`, which are the Linux client and
    the relay, and those of the Veilid library inside the app, which are
    **not** in `Cargo.lock` (see [below](#the-veilid-library-inside-the-app)).
-   It needs `cargo-deny`, and `flutter pub get` to have run. No release goes
+   It needs `flutter pub get` to have run, and `cargo-deny`, in the version
+   CI uses: `cargo install --locked cargo-deny@0.22.3`. No release goes
    out while it fails. An advisory is either answered by an update or, if it
    cannot matter here, set aside in `tool/deny.toml` or
    `tool/deny-android.toml` with the reason and a date; the script names the
