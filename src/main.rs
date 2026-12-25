@@ -74,6 +74,20 @@ const CALL_RINGS_MS: u64 = 45_000;
 
 /// Extra records kept per outbox before the oldest unread one is given up.
 const MAX_PAGES: usize = 8;
+/// Most extra records read from a peer's header: twice what this version keeps.
+const MAX_PEER_PAGES: usize = 2 * MAX_PAGES;
+/// The largest sequence number taken from a peer: what a JSON number holds
+/// exactly in every implementation, and far enough from the end of u64 that
+/// no sum or product of checked numbers overflows.
+const MAX_SEQ: u64 = (1 << 53) - 1;
+/// Subkeys a side of a conversation or a head record may have: at least a
+/// header and one message, and few enough for two sides to fit in a record
+/// with room for a message in each value.
+const SLOTS: std::ops::RangeInclusive<u16> = 2..=512;
+/// Most members taken from a group creator's header.
+const MAX_MEMBERS: usize = 256;
+/// Most characters kept of a name that a peer chose.
+const MAX_NAME: usize = 64;
 /// Subkeys in a group member's head record.
 const GROUP_SLOTS: u16 = 128;
 const POLL_INTERVAL: Duration = Duration::from_secs(20);
@@ -230,6 +244,9 @@ struct Member {
     /// The tag of the head record this member had before the group moved
     #[serde(default, skip_serializing_if = "Option::is_none")]
     was: Option<String>,
+    /// The member's header said they left, and we said so once
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    left: bool,
 }
 
 /// A short name for a head record that does not give the record away.
@@ -599,9 +616,9 @@ impl Seen {
         seq <= self.floor || self.extra.contains(&seq)
     }
     fn insert(&mut self, seq: u64) {
-        self.extra.insert(seq);
-        while self.extra.remove(&(self.floor + 1)) {
-            self.floor += 1;
+        if seq > self.floor {
+            self.extra.insert(seq);
+            self.settle();
         }
     }
     /// Everything up to `floor` is received.
@@ -609,9 +626,17 @@ impl Seen {
         if floor > self.floor {
             self.floor = floor;
             self.extra.retain(|s| *s > floor);
-            while self.extra.remove(&(self.floor + 1)) {
-                self.floor += 1;
+            self.settle();
+        }
+    }
+    /// Move the floor up over the numbers that follow it without a gap. The
+    /// floor may be the largest number there is: nothing follows that one.
+    fn settle(&mut self) {
+        while let Some(next) = self.floor.checked_add(1) {
+            if !self.extra.remove(&next) {
+                break;
             }
+            self.floor = next;
         }
     }
 }
@@ -657,6 +682,9 @@ struct Header {
     /// Groups with a key: the members and the name, sealed
     #[serde(default, skip_serializing_if = "Option::is_none")]
     x: Option<GroupSealed>,
+    /// Groups: the writer has left. The app says so; this client never does
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    left: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -668,6 +696,304 @@ struct MemberEntry {
     /// The tag of the head record this member had before the group moved
     #[serde(default, skip_serializing_if = "Option::is_none")]
     w: Option<String>,
+}
+
+/// A record key that a peer, an invite or the profile names, in the one
+/// spelling Veilid writes. The same key also parses without its kind, or
+/// without the record's encryption key: taking only this spelling lets
+/// records be told apart by their text as well.
+fn record_key(text: &str) -> AnyResult<RecordKey> {
+    let key = RecordKey::from_str(text).map_err(|_| "not a record key")?;
+    let value = key.ref_value();
+    let whole = key.kind() == CRYPTO_KIND_VLD0
+        && value.ref_key().len() == 32
+        && value.ref_encryption_key().is_none_or(|k| k.len() == 32)
+        && key.to_string() == text;
+    if !whole {
+        return Err("not a record key".into());
+    }
+    Ok(key)
+}
+
+/// Whether this is an identity public key in the one spelling Veilid writes.
+fn is_public_key(text: &str) -> bool {
+    PublicKey::from_str(text).is_ok_and(|key| {
+        key.kind() == CRYPTO_KIND_VLD0 && key.ref_value().len() == 32 && key.to_string() == text
+    })
+}
+
+/// A name that a peer chose, cut to a length that fits a line.
+fn short_name(given: &str) -> String {
+    let name: String = given.chars().filter(|c| !c.is_control()).take(MAX_NAME).collect();
+    let name = name.trim();
+    if name.is_empty() {
+        "?".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// Whether this is the tag of a head record, as `head_tag` makes it.
+fn is_tag(text: &str) -> bool {
+    text.len() == 16 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// What we know that a peer's header has to agree with.
+struct Expect<'a> {
+    /// Subkeys of the record the header is in, as the invite or the group
+    /// set them: ours to know, never the header's to say
+    slots: u16,
+    /// The last number we have sent to this reader, who cannot have read more
+    sent: u64,
+    /// For a group member's head: our own head record, by which the header
+    /// confirms what its writer has read of us. None for a conversation
+    group: Option<&'a str>,
+}
+
+/// What a peer's header says, after `check_header`: every number is in
+/// range and every key parses, so that no loop or allocation that follows
+/// grows with something the peer chose.
+#[derive(Debug, Default)]
+struct PeerHeader {
+    /// The number their next message will get: 1 to MAX_SEQ
+    next: u64,
+    /// Their private route: as published, and decoded
+    route: Option<(String, Vec<u8>)>,
+    /// Their identity public key; empty in a group
+    id: String,
+    /// How far they have read what we wrote: never beyond what we sent
+    ack: u64,
+    /// The page their ring holds; none in a header from before paging
+    main: Option<u64>,
+    /// The pages they keep in extra records
+    pages: BTreeMap<u64, RecordKey>,
+    /// Groups: the first number kept in this record; 1 otherwise
+    first: u64,
+    /// Groups: the member has left
+    left: bool,
+    /// Groups: what only members may read
+    listed: Listed,
+}
+
+/// The private part of a group header, checked.
+#[derive(Debug, Default)]
+struct Listed {
+    members: Vec<MemberEntry>,
+    removed: Vec<String>,
+    moved: Option<String>,
+    /// How many members were left out: not a record key, named twice, or
+    /// more than a group may have
+    ignored: usize,
+}
+
+/// Check everything a peer's header says, for a conversation and for a
+/// group. This is the only way a header that someone else wrote is taken:
+/// the header is not signed, so whoever can write the record chose every
+/// field of it. `private` is what the header's sealed part opened to.
+fn check_header(header: Header, private: HeaderPrivate, expect: &Expect) -> AnyResult<PeerHeader> {
+    if !SLOTS.contains(&expect.slots) {
+        return Err(format!("a record of {} subkeys cannot be read", expect.slots).into());
+    }
+    let last_page = page_of(MAX_SEQ, expect.slots);
+    if header.next == 0 || header.next > MAX_SEQ {
+        return Err(format!("its message counter is out of range: {}", header.next).into());
+    }
+    let ack = match expect.group {
+        None => header.ack,
+        Some(own) => header.acks.get(own).copied().unwrap_or(0),
+    };
+    if ack > expect.sent {
+        // Taking it would let the writer of this header make us drop pages
+        // and reuse the ring over messages that were never read
+        return Err(format!(
+            "it confirms message #{ack}, and only {} were sent; was this profile restored from an old copy?",
+            expect.sent
+        )
+        .into());
+    }
+    if header.main.is_some_and(|page| page > last_page) {
+        return Err("the page of its ring is out of range".into());
+    }
+    if header.pages.len() > MAX_PEER_PAGES {
+        return Err(format!(
+            "it lists {} extra pages; at most {MAX_PEER_PAGES} are read",
+            header.pages.len()
+        )
+        .into());
+    }
+    let mut pages = BTreeMap::new();
+    let mut records = HashSet::new();
+    for (page, key) in &header.pages {
+        if *page > last_page {
+            return Err("an extra page is out of range".into());
+        }
+        let key =
+            record_key(key).map_err(|_| format!("page {page} is not kept in a record key"))?;
+        if !records.insert(key.opaque()) {
+            return Err("two extra pages name the same record".into());
+        }
+        pages.insert(*page, key);
+    }
+    let route = match header.route.filter(|route| !route.is_empty()) {
+        None => None,
+        Some(text) => {
+            let blob = data_encoding::BASE64
+                .decode(text.as_bytes())
+                .map_err(|_| "its route is not base64")?;
+            Some((text, blob))
+        }
+    };
+    let (id, first, left, listed) = match expect.group {
+        None => {
+            if !is_public_key(&header.id) {
+                return Err("its identity is not a public key".into());
+            }
+            (header.id, 1, false, Listed::default())
+        }
+        Some(_) => {
+            let first = header.first.unwrap_or(1);
+            if first == 0 || first > header.next {
+                return Err(format!("its first message number is out of range: {first}").into());
+            }
+            (String::new(), first, header.left, check_listed(private))
+        }
+    };
+    Ok(PeerHeader {
+        next: header.next,
+        route,
+        id,
+        ack,
+        main: header.main,
+        pages,
+        first,
+        left,
+        listed,
+    })
+}
+
+/// Check the members a group's creator lists. An entry that cannot be used
+/// is left out and counted, not refused with the whole header: the entry is
+/// what a member sent the creator, and one member must not be able to make
+/// the creator's header unreadable for all the others.
+fn check_listed(private: HeaderPrivate) -> Listed {
+    let mut listed = Listed::default();
+    let mut heads = HashSet::new();
+    for entry in private.members {
+        let usable = listed.members.len() < MAX_MEMBERS
+            && record_key(&entry.h).is_ok_and(|key| heads.insert(key.opaque()));
+        if !usable {
+            listed.ignored += 1;
+            continue;
+        }
+        listed.members.push(MemberEntry {
+            h: entry.h,
+            n: short_name(&entry.n),
+            w: entry.w.filter(|w| is_tag(w)),
+        });
+    }
+    listed.removed =
+        private.removed.into_iter().filter(|h| record_key(h).is_ok()).take(MAX_MEMBERS).collect();
+    listed.moved =
+        private.moved.filter(|m| m.len() == 64 && m.bytes().all(|b| b.is_ascii_hexdigit()));
+    listed
+}
+
+impl PeerHeader {
+    /// The numbers the writer still keeps, as ranges (first, last) in
+    /// ascending order that neither overlap nor touch: the page in its ring
+    /// and those in its extra records, as far as `next`. There is at most
+    /// one range per record, each no longer than a page, whatever `next` is.
+    fn kept(&self, slots: u16) -> Vec<(u64, u64)> {
+        let per = per_page(slots);
+        let last = self.next - 1;
+        let page = |p: u64| (p * per + 1, (p + 1) * per);
+        let mut ranges: Vec<(u64, u64)> = self.pages.keys().map(|p| page(*p)).collect();
+        ranges.push(match self.main {
+            Some(p) => page(p),
+            // A plain ring: the last page's worth is still there
+            None => (self.next.saturating_sub(per), last),
+        });
+        let mut ranges: Vec<(u64, u64)> = ranges
+            .into_iter()
+            .map(|(from, to)| (from.max(self.first).max(1), to.min(last)))
+            .filter(|(from, to)| from <= to)
+            .collect();
+        ranges.sort_unstable();
+        let mut merged: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
+        for (from, to) in ranges {
+            match merged.last_mut() {
+                Some((_, end)) if from <= *end + 1 => *end = (*end).max(to),
+                _ => merged.push((from, to)),
+            }
+        }
+        merged
+    }
+
+    /// The numbers to fetch: those the writer still keeps that we have not
+    /// received, in ascending order. At most a page for each of its records.
+    fn wanted(&self, seen: &Seen, slots: u16) -> Vec<u64> {
+        self.kept(slots)
+            .into_iter()
+            .flat_map(|(from, to)| from.max(seen.floor.saturating_add(1))..=to)
+            .filter(|seq| !seen.contains(*seq))
+            .collect()
+    }
+
+    /// After fetching: count as received what the writer no longer keeps,
+    /// up to the first number that is still awaited, and return how many
+    /// messages were lost that way. Worked out from the ranges, however far
+    /// apart the numbers are.
+    fn settle(&self, seen: &mut Seen, slots: u16) -> u64 {
+        let kept = self.kept(slots);
+        let awaited = kept
+            .iter()
+            .flat_map(|&(from, to)| from.max(seen.floor.saturating_add(1))..=to)
+            .find(|seq| !seen.contains(*seq));
+        let upto = awaited.map_or(self.next - 1, |seq| seq - 1);
+        if upto <= seen.floor {
+            return 0;
+        }
+        let within = |from: u64, to: u64| {
+            let (from, to) = (from.max(seen.floor + 1), to.min(upto));
+            if from <= to {
+                to - from + 1
+            } else {
+                0
+            }
+        };
+        let still_kept: u64 = kept.iter().map(|&(from, to)| within(from, to)).sum();
+        let had = seen
+            .extra
+            .range(..=upto)
+            .filter(|&&seq| !kept.iter().any(|&(from, to)| from <= seq && seq <= to))
+            .count() as u64;
+        let lost = (upto - seen.floor) - still_kept - had;
+        seen.raise(upto);
+        lost
+    }
+
+    /// Where message `seq`, one of `wanted`, is read from: the record of
+    /// its extra page, or None for the ring of the main record.
+    fn page_record(&self, seq: u64, slots: u16) -> Option<&RecordKey> {
+        self.pages.get(&page_of(seq, slots))
+    }
+}
+
+/// Take a peer's header as it is stored: typed, opened where it is sealed
+/// for a group's members, and checked.
+fn peer_header(
+    api: &VeilidAPI,
+    stored: &[u8],
+    expect: &Expect,
+    group: Option<(&Group, &str)>,
+) -> AnyResult<PeerHeader> {
+    let header: Header =
+        serde_json::from_slice(stored).map_err(|e| format!("its header is not valid: {e}"))?;
+    let private = match group {
+        Some((group, head)) => header_private(api, group, head, &header),
+        None => HeaderPrivate::default(),
+    };
+    check_header(header, private, expect)
 }
 
 /// A group invitation or the reply to one, carried in a one-to-one message.
@@ -1408,33 +1734,6 @@ fn page_slot(seq: u64, slots: u16) -> ValueSubkey {
     (1 + (seq - 1) % per_page(slots)) as ValueSubkey
 }
 
-/// Where a reader finds a message.
-enum Source {
-    Main,
-    Extra(String),
-    /// Overwritten or given up by the writer
-    Lost,
-}
-
-fn source(header: &Header, seq: u64, slots: u16) -> Source {
-    let page = page_of(seq, slots);
-    if let Some(key) = header.pages.get(&page) {
-        return Source::Extra(key.clone());
-    }
-    match header.main {
-        Some(main) if main == page => Source::Main,
-        Some(_) => Source::Lost,
-        // A plain ring: the last page's worth is still there
-        None if seq + per_page(slots) >= header.next => Source::Main,
-        None => Source::Lost,
-    }
-}
-
-enum Fetched {
-    Lost,
-    Value(Option<ValueData>),
-}
-
 fn header_slot(side: u8, slots: u16) -> ValueSubkey {
     side as ValueSubkey * slots as ValueSubkey
 }
@@ -1702,42 +2001,36 @@ impl Node {
     }
 
     /// Fetch messages of an outbox whose main record is `main`, with its header
-    /// at subkey `base`. Results come back in the order asked.
+    /// at subkey `base`: numbers the header says its writer still keeps, as
+    /// `PeerHeader::wanted` gives them. Results come back in the order asked.
     async fn fetch(
         &self,
         main: &RecordKey,
         base: ValueSubkey,
         slots: u16,
-        header: &Header,
+        header: &PeerHeader,
         wanted: &[u64],
-    ) -> AnyResult<Vec<Fetched>> {
+    ) -> AnyResult<Vec<Option<ValueData>>> {
         let mut jobs = Vec::new();
         for &seq in wanted {
-            let (key, subkey) = match source(header, seq, slots) {
-                Source::Lost => {
-                    jobs.push(None);
-                    continue;
-                }
-                Source::Main => (main.clone(), base + page_slot(seq, slots)),
-                Source::Extra(key) => {
-                    self.ensure_open(&key, None).await?;
-                    (RecordKey::from_str(&key)?, page_slot(seq, slots))
+            let (key, subkey) = match header.page_record(seq, slots) {
+                None => (main.clone(), base + page_slot(seq, slots)),
+                Some(key) => {
+                    self.ensure_open(&key.to_string(), None).await?;
+                    (key.clone(), page_slot(seq, slots))
                 }
             };
             let rc = self.rc.clone();
-            jobs.push(Some(tokio::spawn(async move {
+            jobs.push(tokio::spawn(async move {
                 retry("read message", || async {
                     rc.get_dht_value(key.clone(), subkey, true).await
                 })
                 .await
-            })));
+            }));
         }
         let mut out = Vec::new();
         for job in jobs {
-            out.push(match job {
-                None => Fetched::Lost,
-                Some(job) => Fetched::Value(job.await??),
-            });
+            out.push(job.await??);
         }
         Ok(out)
     }
@@ -1995,7 +2288,10 @@ impl Node {
         })
         .await?
         .ok_or("the invite is not on the network yet; try again shortly")?;
-        let header: Header = serde_json::from_slice(header.data())?;
+        // We have sent nothing yet, so the inviter cannot have read anything
+        let expect = Expect { slots: invite.n, sent: 0, group: None };
+        let header = peer_header(&self.api, header.data(), &expect, None)
+            .map_err(|e| format!("the inviter's side of the conversation cannot be used: {e}"))?;
         let contact = Contact {
             id: invite.id,
             record: invite.k,
@@ -2054,6 +2350,16 @@ impl Chat {
             .get(name)
             .cloned()
             .ok_or_else(|| format!("no contact named {name}"))?;
+        if !SLOTS.contains(&contact.slots) || contact.next_seq == 0 || contact.side > 1 {
+            return Err(format!(
+                "the conversation with {name} is not usable as it is stored; ask for a new invite"
+            )
+            .into());
+        }
+        let mut contact = contact;
+        // Nobody can have read more than we sent, whatever an earlier
+        // version took from the contact's header
+        contact.acked.floor = contact.acked.floor.min(contact.next_seq - 1);
         let key = RecordKey::from_str(&contact.record)?;
         let writer = KeyPair::from_str(&contact.writer)?;
         let _ = retry("open conversation", || async {
@@ -2190,8 +2496,14 @@ impl Chat {
         })
         .await?
         .ok_or("the creator's record could not be read")?;
-        let header: Header = serde_json::from_slice(value.data())?;
-        let header = header_private(&self.node.api, &group, &group.admin, &header);
+        let expect = Expect {
+            slots: group.slots,
+            sent: group.next_seq.saturating_sub(1),
+            group: Some(&group.head),
+        };
+        let header =
+            peer_header(&self.node.api, value.data(), &expect, Some((&group, &group.admin)))?
+                .listed;
         if header.moved.as_deref() != Some(move_proof(&ctl.admin).as_str()) {
             return Err("the group's creator has not confirmed this move".into());
         }
@@ -2374,6 +2686,9 @@ impl Chat {
     }
 
     fn deliver(&mut self, msg: &Message, path: &str) -> AnyResult<()> {
+        if msg.seq == 0 || msg.seq > MAX_SEQ {
+            return Err(format!("a message numbered {} is not taken", msg.seq).into());
+        }
         if self.contact.seen.contains(msg.seq) {
             return Ok(());
         }
@@ -2449,7 +2764,10 @@ impl Chat {
             // The contact has not accepted the invite yet
             return Ok(());
         };
-        let header: Header = serde_json::from_slice(value.data())?;
+        // Nothing the header says is used before it has been checked
+        let expect = Expect { slots, sent: self.contact.next_seq.saturating_sub(1), group: None };
+        let header = peer_header(&self.node.api, value.data(), &expect, None)
+            .map_err(|e| format!("the contact's side of the conversation is not read: {e}"))?;
         match &self.contact.peer_identity {
             None => {
                 status(format!("{} accepted the invite", self.name));
@@ -2465,9 +2783,8 @@ impl Chat {
         }
 
         match &header.route {
-            Some(b64) if self.peer_route.as_ref().map(|(b, _)| b) != Some(b64) => {
-                let blob = data_encoding::BASE64.decode(b64.as_bytes())?;
-                match self.node.api.import_remote_private_route(blob) {
+            Some((b64, blob)) if self.peer_route.as_ref().map(|(b, _)| b) != Some(b64) => {
+                match self.node.api.import_remote_private_route(blob.clone()) {
                     Ok(id) => {
                         status("peer route found; direct delivery available");
                         self.peer_route = Some((b64.clone(), id));
@@ -2480,24 +2797,18 @@ impl Chat {
         }
 
         self.contact.acked.raise(header.ack);
-        let wanted: Vec<u64> = (self.contact.seen.floor + 1..header.next)
-            .filter(|seq| !self.contact.seen.contains(*seq))
-            .collect();
+        // Only what the contact still keeps is fetched; the rest is counted
+        // as lost below, without going through the numbers one by one
+        let wanted = header.wanted(&self.contact.seen, slots);
         // Fetch a batch at a time in parallel, but deliver in order
         let base = header_slot(peer, slots);
-        let mut lost = 0;
         for batch in wanted.chunks(FETCH_BATCH) {
             let fetched = self.node.fetch(&key, base, slots, &header, batch).await?;
-            for (&seq, got) in batch.iter().zip(fetched) {
-                match got {
-                    Fetched::Lost => {
-                        self.contact.seen.insert(seq);
-                        lost += 1;
-                    }
-                    Fetched::Value(value) => self.take_stored(seq, value)?,
-                }
+            for (&seq, value) in batch.iter().zip(fetched) {
+                self.take_stored(seq, value)?;
             }
         }
+        let lost = header.settle(&mut self.contact.seen, slots);
         if lost > 0 {
             status(format!("{lost} older messages are no longer available"));
             self.save()?;
@@ -2843,6 +3154,16 @@ impl GroupChat {
             .get(name)
             .cloned()
             .ok_or_else(|| format!("no group named {name}"))?;
+        if !SLOTS.contains(&group.slots) || group.next_seq == 0 {
+            return Err(format!("the group {name} is not usable as it is stored").into());
+        }
+        let mut group = group;
+        // Nobody can have read more than we sent, whatever an earlier
+        // version took from a member's header
+        let sent = group.next_seq - 1;
+        for member in group.members.values_mut().chain(group.old.values_mut()) {
+            member.acked = member.acked.min(sent);
+        }
         let key = RecordKey::from_str(&group.head)?;
         node.ensure_open(&group.head, Some(KeyPair::from_str(&group.head_owner)?)).await?;
         Ok(Self { node, name: name.to_owned(), group, key, acks_sent: BTreeMap::new() })
@@ -2867,8 +3188,6 @@ impl GroupChat {
     /// Read every other member's head: the member list from the creator, and
     /// from each the messages we lack.
     async fn sync(&mut self) -> AnyResult<()> {
-        let rc = self.node.rc.clone();
-        let slots = self.group.slots;
         let mut queue: VecDeque<String> = VecDeque::new();
         // The creator first: their header names members we may not know yet
         if self.group.admin != self.group.head {
@@ -2885,91 +3204,7 @@ impl GroupChat {
             .cloned()
             .collect();
         while let Some(head) = queue.pop_front() {
-            let key = RecordKey::from_str(&head)?;
-            if self.node.ensure_open(&head, None).await? {
-                match rc.watch_dht_values(key.clone(), None, None, None).await {
-                    Ok(true) => {}
-                    _ => status("a member's record could not be watched; relying on polling"),
-                }
-            }
-            let Some(value) = retry("read member header", || async {
-                rc.get_dht_value(key.clone(), 0, true).await
-            })
-            .await?
-            else {
-                continue;
-            };
-            let header: Header = serde_json::from_slice(value.data())?;
-            if head == self.group.admin {
-                let listed = header_private(&self.node.api, &self.group, &head, &header);
-                if listed.removed.contains(&self.group.head) {
-                    status("you were removed from this group; nothing new will arrive");
-                }
-                if listed.moved.is_some() {
-                    status("the group moved to new keys");
-                }
-                for entry in &listed.members {
-                    if let Some(was) = &entry.w {
-                        followed
-                            .extend(self.group.old.keys().filter(|o| head_tag(o) == *was).cloned());
-                    }
-                    if entry.h != self.group.head && !self.group.members.contains_key(&entry.h) {
-                        status(format!("{} is in the group", entry.n));
-                        self.group.members.insert(
-                            entry.h.clone(),
-                            Member {
-                                name: entry.n.clone(),
-                                was: entry.w.clone(),
-                                ..Default::default()
-                            },
-                        );
-                        queue.push_back(entry.h.clone());
-                    }
-                }
-            }
-            let own = self.group.head.clone();
-            let Some(member) = self.group.member_mut(&head) else { continue };
-            // A record the member moved to starts at the number they had reached
-            if let Some(first) = header.first {
-                member.seen.floor = member.seen.floor.max(first.saturating_sub(1));
-            }
-            member.acked = member.acked.max(header.acks.get(&own).copied().unwrap_or(0));
-            let wanted: Vec<u64> = (member.seen.floor + 1..header.next)
-                .filter(|seq| !member.seen.contains(*seq))
-                .collect();
-            let name = member.name.clone();
-            let mut lost = 0;
-            for batch in wanted.chunks(FETCH_BATCH) {
-                let fetched = self.node.fetch(&key, 0, slots, &header, batch).await?;
-                for (&seq, got) in batch.iter().zip(fetched) {
-                    match got {
-                        Fetched::Lost => {
-                            self.group.member_mut(&head).unwrap().seen.insert(seq);
-                            lost += 1;
-                        }
-                        Fetched::Value(None) => {}
-                        Fetched::Value(Some(value)) => {
-                            match group_message(&self.node.api, &self.group, &head, value.data()) {
-                                Ok(msg) if msg.seq == seq => {
-                                    self.group.member_mut(&head).unwrap().seen.insert(seq);
-                                    let lag = now_ms().saturating_sub(msg.ts);
-                                    if !silent(&msg, &name) {
-                                        let text = shown(&self.node, &msg, None);
-                                        println!(
-                                            "< {name}: {text}    [#{seq} via dht, {lag} ms after sending]"
-                                        );
-                                    }
-                                }
-                                Ok(_) => {}
-                                Err(e) => status(format!("unreadable message #{seq}: {e}")),
-                            }
-                        }
-                    }
-                }
-            }
-            if lost > 0 {
-                status(format!("{lost} older messages from {name} are no longer available"));
-            }
+            self.sync_member(&head, &mut queue, &mut followed).await?;
         }
         for head in followed {
             self.group.old.remove(&head);
@@ -2977,6 +3212,113 @@ impl GroupChat {
         self.save()?;
         if self.acks() != self.acks_sent {
             self.write_header().await?;
+        }
+        Ok(())
+    }
+
+    /// Read one member's head record: its header, checked, and the messages
+    /// we lack. The creator's header also names members, who are added to
+    /// `queue`, and says which old records have been `followed`.
+    async fn sync_member(
+        &mut self,
+        head: &str,
+        queue: &mut VecDeque<String>,
+        followed: &mut Vec<String>,
+    ) -> AnyResult<()> {
+        let rc = self.node.rc.clone();
+        let slots = self.group.slots;
+        let key = record_key(head)?;
+        if self.node.ensure_open(head, None).await? {
+            match rc.watch_dht_values(key.clone(), None, None, None).await {
+                Ok(true) => {}
+                _ => status("a member's record could not be watched; relying on polling"),
+            }
+        }
+        let Some(value) =
+            retry("read member header", || async { rc.get_dht_value(key.clone(), 0, true).await })
+                .await?
+        else {
+            return Ok(());
+        };
+        let expect = Expect {
+            slots,
+            sent: self.group.next_seq.saturating_sub(1),
+            group: Some(&self.group.head),
+        };
+        let header = peer_header(&self.node.api, value.data(), &expect, Some((&self.group, head)))?;
+        if head == self.group.admin {
+            let listed = &header.listed;
+            if listed.removed.contains(&self.group.head) {
+                status("you were removed from this group; nothing new will arrive");
+            }
+            if listed.moved.is_some() {
+                status("the group moved to new keys");
+            }
+            if listed.ignored > 0 {
+                status(format!(
+                    "{} members listed by the group's creator were left out: their records cannot be used",
+                    listed.ignored
+                ));
+            }
+            for entry in &listed.members {
+                if let Some(was) = &entry.w {
+                    followed.extend(self.group.old.keys().filter(|o| head_tag(o) == *was).cloned());
+                }
+                if entry.h != self.group.head && !self.group.members.contains_key(&entry.h) {
+                    status(format!("{} is in the group", entry.n));
+                    self.group.members.insert(
+                        entry.h.clone(),
+                        Member {
+                            name: entry.n.clone(),
+                            was: entry.w.clone(),
+                            ..Default::default()
+                        },
+                    );
+                    queue.push_back(entry.h.clone());
+                }
+            }
+        }
+        let current = self.group.members.contains_key(head);
+        let Some(member) = self.group.member_mut(head) else { return Ok(()) };
+        // A record the member moved to starts at the number they had reached
+        member.seen.raise(header.first - 1);
+        member.acked = member.acked.max(header.ack);
+        let name = member.name.clone();
+        if header.left && current && !member.left {
+            member.left = true;
+            status(format!("{name} left the group"));
+        }
+        // Only what the member still keeps is fetched; the rest is counted
+        // as lost below, without going through the numbers one by one
+        let wanted = header.wanted(&member.seen, slots);
+        for batch in wanted.chunks(FETCH_BATCH) {
+            let fetched = self.node.fetch(&key, 0, slots, &header, batch).await?;
+            for (&seq, value) in batch.iter().zip(fetched) {
+                let Some(value) = value else { continue };
+                match group_message(&self.node.api, &self.group, head, value.data()) {
+                    Ok(msg) if msg.seq == seq => {
+                        if let Some(member) = self.group.member_mut(head) {
+                            member.seen.insert(seq);
+                        }
+                        let lag = now_ms().saturating_sub(msg.ts);
+                        if !silent(&msg, &name) {
+                            let text = shown(&self.node, &msg, None);
+                            println!(
+                                "< {name}: {text}    [#{seq} via dht, {lag} ms after sending]"
+                            );
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => status(format!("unreadable message #{seq}: {e}")),
+                }
+            }
+        }
+        let lost = match self.group.member_mut(head) {
+            Some(member) => header.settle(&mut member.seen, slots),
+            None => 0,
+        };
+        if lost > 0 {
+            status(format!("{lost} older messages from {name} are no longer available"));
         }
         Ok(())
     }
@@ -3558,5 +3900,363 @@ mod tests {
     #[test]
     fn fingerprints_compare_without_spaces_or_case() {
         assert_eq!(fingerprint("1fdc 6974 a8f9"), "1FDC6974A8F9");
+    }
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A record key as Veilid writes it, made of one repeated byte.
+    fn record(n: u8) -> String {
+        RecordKey::new(
+            CRYPTO_KIND_VLD0,
+            BareRecordKey::new(
+                BareOpaqueRecordKey::new(&[n; 32]),
+                Some(BareSharedSecret::new(&[n; 32])),
+            ),
+        )
+        .to_string()
+    }
+
+    fn identity() -> String {
+        PublicKey::new(CRYPTO_KIND_VLD0, BarePublicKey::new(&[7; 32])).to_string()
+    }
+
+    /// Check the header of a conversation's other side, as stored, when we
+    /// have sent `sent` messages.
+    fn side(stored: &serde_json::Value, sent: u64) -> AnyResult<PeerHeader> {
+        let header: Header = serde_json::from_slice(stored.to_string().as_bytes())?;
+        check_header(header, HeaderPrivate::default(), &Expect { slots: 128, sent, group: None })
+    }
+
+    /// Check a group member's header, as stored, with our head record `own`.
+    fn member(
+        stored: &serde_json::Value,
+        private: HeaderPrivate,
+        own: &str,
+        sent: u64,
+    ) -> AnyResult<PeerHeader> {
+        let header: Header = serde_json::from_slice(stored.to_string().as_bytes())?;
+        check_header(header, private, &Expect { slots: 128, sent, group: Some(own) })
+    }
+
+    fn plain() -> serde_json::Value {
+        json!({"v": 3, "next": 5, "route": null, "id": identity(), "ack": 2, "main": 0})
+    }
+
+    fn with(field: &str, value: serde_json::Value) -> serde_json::Value {
+        let mut header = plain();
+        header[field] = value;
+        header
+    }
+
+    #[test]
+    fn a_header_as_both_clients_write_it_is_taken() {
+        let header = side(&plain(), 2).unwrap();
+        assert_eq!((header.next, header.ack, header.main, header.first), (5, 2, Some(0), 1));
+        assert!(header.route.is_none() && header.pages.is_empty() && !header.left);
+        // With pages and a route, and fields this version does not know
+        let mut stored = with("pages", json!({"1": record(1), "2": record(2)}));
+        stored["route"] = json!("AAEC");
+        stored["sig"] = json!("of a later version");
+        stored["next"] = json!(300);
+        let header = side(&stored, 2).unwrap();
+        assert_eq!(header.pages.len(), 2);
+        assert_eq!(header.route.unwrap().1, vec![0, 1, 2]);
+        // From before paging and read confirmations
+        let old = json!({"v": 1, "next": 9, "id": identity()});
+        let header = side(&old, 0).unwrap();
+        assert_eq!((header.next, header.ack, header.main), (9, 0, None));
+    }
+
+    #[test]
+    fn a_counter_out_of_range_is_refused() {
+        for next in [json!(0), json!(u64::MAX), json!(MAX_SEQ + 1)] {
+            assert!(side(&with("next", next), 2).is_err());
+        }
+        assert!(side(&with("next", json!(MAX_SEQ)), 2).is_ok());
+    }
+
+    #[test]
+    fn a_field_of_the_wrong_type_is_refused() {
+        for (field, value) in [
+            ("next", json!(-1)),
+            ("next", json!(1.5)),
+            ("next", json!("5")),
+            ("next", json!(null)),
+            ("ack", json!(-3)),
+            ("ack", json!("2")),
+            ("main", json!("0")),
+            ("main", json!(-1)),
+            ("pages", json!([record(1)])),
+            ("pages", json!({"one": record(1)})),
+            ("pages", json!({"-1": record(1)})),
+            ("pages", json!({"1": 5})),
+            ("route", json!(7)),
+            ("id", json!(null)),
+            ("left", json!("yes")),
+            ("first", json!("1")),
+            ("acks", json!({"a": -1})),
+            ("acks", json!([1])),
+            ("v", json!(300)),
+        ] {
+            assert!(side(&with(field, value.clone()), 2).is_err(), "{field}: {value}");
+        }
+        // Not JSON, or not an object
+        for stored in ["", "[]", "5", "{\"next\":1", "\u{0}"] {
+            assert!(serde_json::from_slice::<Header>(stored.as_bytes()).is_err(), "{stored:?}");
+        }
+    }
+
+    #[test]
+    fn a_confirmation_of_what_was_never_sent_is_refused() {
+        assert!(side(&plain(), 2).is_ok());
+        assert!(side(&plain(), 1).is_err());
+        assert!(side(&with("ack", json!(u64::MAX)), 1_000_000).is_err());
+        // In a group, the confirmation is the one for our own head record
+        let own = record(9);
+        let stored =
+            json!({"v": 3, "next": 5, "main": 0, "acks": {own.clone(): 4, record(8): 900}});
+        assert_eq!(member(&stored, HeaderPrivate::default(), &own, 4).unwrap().ack, 4);
+        assert!(member(&stored, HeaderPrivate::default(), &own, 3).is_err());
+        // Another member's record says nothing about ours
+        assert_eq!(member(&stored, HeaderPrivate::default(), &record(7), 0).unwrap().ack, 0);
+    }
+
+    #[test]
+    fn pages_are_counted_ranged_and_parsed() {
+        let last = page_of(MAX_SEQ, 128);
+        assert!(side(&with("main", json!(last)), 2).is_ok());
+        assert!(side(&with("main", json!(last + 1)), 2).is_err());
+        assert!(side(&with("main", json!(u64::MAX)), 2).is_err());
+        assert!(side(&with("pages", json!({last.to_string(): record(1)})), 2).is_ok());
+        assert!(side(&with("pages", json!({(last + 1).to_string(): record(1)})), 2).is_err());
+        assert!(side(&with("pages", json!({u64::MAX.to_string(): record(1)})), 2).is_err());
+        let many = |n: u8| {
+            let pages: serde_json::Map<String, serde_json::Value> =
+                (1..=n).map(|p| (p.to_string(), json!(record(p)))).collect();
+            with("pages", serde_json::Value::Object(pages))
+        };
+        assert!(side(&many(MAX_PEER_PAGES as u8), 2).is_ok());
+        assert!(side(&many(MAX_PEER_PAGES as u8 + 1), 2).is_err());
+        // A key that is not one, and the same record under two spellings
+        for key in ["", "VLD0:", "nonsense", "VLD0:abc:def:ghi", "../../etc/passwd"] {
+            assert!(side(&with("pages", json!({"1": key})), 2).is_err(), "{key:?}");
+        }
+        let bare = record(1).rsplit_once(':').unwrap().0.to_owned();
+        assert!(side(&with("pages", json!({"1": record(1), "2": bare})), 2).is_err());
+        assert!(side(&with("pages", json!({"1": record(1), "2": record(1)})), 2).is_err());
+    }
+
+    #[test]
+    fn a_record_key_has_one_spelling() {
+        let key = record(3);
+        assert!(record_key(&key).is_ok());
+        // Without the encryption key it is a key still, of an older record
+        let bare = key.rsplit_once(':').unwrap().0;
+        assert!(record_key(bare).is_ok());
+        // Veilid also parses these, as the same record
+        let no_kind = key.strip_prefix("VLD0:").unwrap();
+        assert!(RecordKey::from_str(no_kind).is_ok());
+        assert!(record_key(no_kind).is_err());
+        assert!(record_key(&key.replace("VLD0:", "XXXX:")).is_err());
+        assert!(record_key(&format!("{key} ")).is_err());
+        assert!(record_key("VLD0:AAAA").is_err());
+        assert!(record_key("").is_err());
+        assert!(is_public_key(&identity()));
+        assert!(!is_public_key(identity().strip_prefix("VLD0:").unwrap()));
+        assert!(!is_public_key("VLD0:AAAA"));
+        assert!(!is_public_key(""));
+    }
+
+    #[test]
+    fn a_route_and_an_identity_must_parse() {
+        assert!(side(&with("route", json!("not base64!")), 2).is_err());
+        assert!(side(&with("route", json!("")), 2).unwrap().route.is_none());
+        assert!(side(&with("id", json!("")), 2).is_err());
+        assert!(side(&with("id", json!("VLD0:AAAA")), 2).is_err());
+        assert!(side(&with("id", json!("\u{1b}[2J")), 2).is_err());
+    }
+
+    #[test]
+    fn a_group_header_is_checked_too() {
+        let own = record(9);
+        let stored =
+            |first: serde_json::Value| json!({"v": 3, "next": 50, "main": 0, "first": first});
+        let none = HeaderPrivate::default;
+        assert_eq!(member(&stored(json!(40)), none(), &own, 0).unwrap().first, 40);
+        assert_eq!(member(&stored(json!(50)), none(), &own, 0).unwrap().first, 50);
+        assert!(member(&stored(json!(51)), none(), &own, 0).is_err());
+        assert!(member(&stored(json!(0)), none(), &own, 0).is_err());
+        assert!(member(&stored(json!(u64::MAX)), none(), &own, 0).is_err());
+        let left = json!({"v": 3, "next": 2, "main": 0, "left": true});
+        assert!(member(&left, none(), &own, 0).unwrap().left);
+        // A record with a number of subkeys this client cannot work with
+        let header: Header = serde_json::from_value(plain()).unwrap();
+        let expect = Expect { slots: 1, sent: 2, group: None };
+        assert!(check_header(header, none(), &expect).is_err());
+    }
+
+    #[test]
+    fn unusable_members_are_left_out_not_fatal() {
+        let entry = |h: &str, n: &str, w: Option<&str>| MemberEntry {
+            h: h.to_owned(),
+            n: n.to_owned(),
+            w: w.map(str::to_owned),
+        };
+        let long = "x".repeat(500);
+        let private = HeaderPrivate {
+            members: vec![
+                entry(&record(1), "ann", Some("0123456789abcdef")),
+                entry("not a record", "bad", None),
+                entry(&record(1), "ann again", None),
+                entry(&record(2), &long, Some("not a tag")),
+                entry(&record(3), "\u{7}\n", None),
+            ],
+            name: Some("team".into()),
+            removed: vec![record(4), "rubbish".into()],
+            moved: Some("zz".into()),
+        };
+        let stored = json!({"v": 3, "next": 1});
+        let listed = member(&stored, private, &record(9), 0).unwrap().listed;
+        let names: Vec<&str> = listed.members.iter().map(|m| m.n.as_str()).collect();
+        assert_eq!(names, ["ann", &long[..MAX_NAME], "?"]);
+        assert_eq!(listed.ignored, 2);
+        assert_eq!(listed.members[0].w.as_deref(), Some("0123456789abcdef"));
+        assert_eq!(listed.members[1].w, None);
+        assert_eq!(listed.removed, vec![record(4)]);
+        assert_eq!(listed.moved, None);
+        // More members than a group may have
+        let crowd = HeaderPrivate {
+            members: (0..=255u8)
+                .flat_map(|a| [(a, 0u8), (a, 1)])
+                .map(|(a, b)| {
+                    let mut raw = [a; 32];
+                    raw[0] = b;
+                    let key = RecordKey::new(
+                        CRYPTO_KIND_VLD0,
+                        BareRecordKey::new(BareOpaqueRecordKey::new(&raw), None),
+                    );
+                    entry(&key.to_string(), "m", None)
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let listed = member(&stored, crowd, &record(9), 0).unwrap().listed;
+        assert_eq!((listed.members.len(), listed.ignored), (MAX_MEMBERS, 512 - MAX_MEMBERS));
+    }
+
+    fn header(next: u64, main: Option<u64>, pages: &[u64]) -> PeerHeader {
+        PeerHeader {
+            next,
+            main,
+            pages: pages.iter().map(|p| (*p, record_key(&record(*p as u8)).unwrap())).collect(),
+            first: 1,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn what_is_kept_is_a_page_per_record_whatever_the_counter() {
+        // A plain ring keeps the last page's worth
+        let ring = header(1000, None, &[]);
+        assert_eq!(ring.kept(128), vec![(873, 999)]);
+        assert_eq!(header(5, None, &[]).kept(128), vec![(1, 4)]);
+        assert_eq!(header(1, None, &[]).kept(128), vec![]);
+        // A ring that holds page 0, and extra records for pages 5 and 6
+        let paged = header(127 * 6 + 10, Some(0), &[5, 6]);
+        assert_eq!(paged.kept(128), vec![(1, 127), (636, 771)]);
+        // The largest counter there is: still three short ranges
+        let far = header(MAX_SEQ, Some(0), &[7, page_of(MAX_SEQ - 1, 128)]);
+        let kept = far.kept(128);
+        assert_eq!(kept.len(), 3);
+        assert!(kept.iter().all(|(from, to)| to - from < 127));
+        assert_eq!(kept[2].1, MAX_SEQ - 1);
+        // A page beyond the counter holds nothing
+        assert_eq!(header(10, Some(0), &[3]).kept(128), vec![(1, 9)]);
+        // A group's record starts at `first`
+        let moved = PeerHeader { first: 900, ..header(1000, None, &[]) };
+        assert_eq!(moved.kept(128), vec![(900, 999)]);
+    }
+
+    #[test]
+    fn the_lost_range_is_worked_out_without_walking_it() {
+        // Nothing received, and a counter as far away as it can be
+        let far = header(MAX_SEQ, None, &[]);
+        let mut seen = Seen::default();
+        let wanted = far.wanted(&seen, 128);
+        assert_eq!(wanted.len(), 127);
+        assert_eq!((wanted[0], wanted[126]), (MAX_SEQ - 127, MAX_SEQ - 1));
+        // Before anything arrives, what the writer gave up is counted lost
+        assert_eq!(far.settle(&mut seen, 128), MAX_SEQ - 128);
+        assert_eq!(seen.floor, MAX_SEQ - 128);
+        assert!(seen.extra.is_empty());
+        // Once the rest has arrived the floor is the last number
+        for seq in wanted {
+            seen.insert(seq);
+        }
+        assert_eq!(far.settle(&mut seen, 128), 0);
+        assert_eq!(seen.floor, MAX_SEQ - 1);
+        assert!(far.wanted(&seen, 128).is_empty());
+    }
+
+    #[test]
+    fn gaps_between_pages_are_lost_once_what_is_before_them_arrived() {
+        // Ring: page 0. Extra records: pages 5 and 6. Pages 1 to 4 were given up
+        let paged = header(127 * 6 + 10, Some(0), &[5, 6]);
+        let mut seen = Seen { floor: 10, extra: BTreeSet::new() };
+        let wanted = paged.wanted(&seen, 128);
+        assert_eq!(wanted.len(), 117 + 136);
+        assert_eq!((wanted[0], wanted[116], wanted[117]), (11, 127, 636));
+        // Message 50 has not reached the network yet: nothing after it is
+        // given up, though later messages are taken
+        for seq in wanted.iter().filter(|s| **s != 50) {
+            seen.insert(*seq);
+        }
+        assert_eq!(paged.settle(&mut seen, 128), 0);
+        assert_eq!(seen.floor, 49);
+        assert_eq!(paged.wanted(&seen, 128), vec![50]);
+        // It arrives: the four pages in between are counted as lost
+        seen.insert(50);
+        assert_eq!(paged.settle(&mut seen, 128), 4 * 127);
+        assert_eq!(seen.floor, 127 * 6 + 9);
+        assert!(seen.extra.is_empty());
+        // A message that came over the route and is no longer kept is not lost
+        let mut seen = Seen { floor: 127, extra: BTreeSet::from([200, 636]) };
+        assert_eq!(paged.settle(&mut seen, 128), 4 * 127 - 1);
+        assert_eq!(seen.floor, 636);
+        for seq in paged.wanted(&seen, 128) {
+            seen.insert(seq);
+        }
+        assert_eq!(paged.settle(&mut seen, 128), 0);
+        assert_eq!(seen.floor, 127 * 6 + 9);
+    }
+
+    #[test]
+    fn a_header_that_went_back_changes_nothing() {
+        let stale = header(20, Some(0), &[]);
+        let mut seen = Seen { floor: 500, extra: BTreeSet::from([600]) };
+        assert!(stale.wanted(&seen, 128).is_empty());
+        assert_eq!(stale.settle(&mut seen, 128), 0);
+        assert_eq!((seen.floor, seen.extra.len()), (500, 1));
+    }
+
+    #[test]
+    fn the_largest_number_does_not_overflow() {
+        let mut seen = Seen::default();
+        seen.raise(u64::MAX);
+        assert_eq!(seen.floor, u64::MAX);
+        seen.insert(u64::MAX);
+        seen.insert(5);
+        assert!(seen.contains(u64::MAX) && seen.extra.is_empty());
+        let mut seen = Seen { floor: u64::MAX - 1, extra: BTreeSet::new() };
+        seen.insert(u64::MAX);
+        assert_eq!(seen.floor, u64::MAX);
+        // A floor left in a profile by an earlier version
+        let far = header(MAX_SEQ, Some(0), &[]);
+        assert!(far.wanted(&seen, 128).is_empty());
+        assert_eq!(far.settle(&mut seen, 128), 0);
     }
 }
