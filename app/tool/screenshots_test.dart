@@ -62,6 +62,16 @@ Future<void> _loadFonts() async {
           .then((b) => ByteData.view(b.buffer)),
     );
   await icons.load();
+  // The app's own font, from its assets: without it every letter is a box
+  final plex = FontLoader('IBM Plex Sans');
+  for (final f in ['Regular', 'Italic', 'Medium', 'SemiBold', 'Bold']) {
+    plex.addFont(
+      File('assets/fonts/IBMPlexSans-$f.ttf')
+          .readAsBytes()
+          .then((b) => ByteData.view(b.buffer)),
+    );
+  }
+  await plex.load();
   // The safety code and keys use the system's monospace font
   for (final path in [
     '/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf',
@@ -312,12 +322,7 @@ void main() {
       for (final n in ['Maya Okafor', 'Jonas Lindqvist', 'Léa Moreau'])
         n: _pair(),
     };
-    group.group!
-      ..admin = group.record
-      ..members.addAll({
-        for (final e in heads.entries)
-          e.value: GroupMember(head: e.value, name: e.key),
-      });
+    group.group!.admin = group.record;
     group
       ..created = _at(18, 30, daysAgo: 6)
       ..messages.addAll([
@@ -358,6 +363,22 @@ void main() {
       );
     final tomas = _contact('Tomás Herrera')
       ..messages.add(_mine('Call you after lunch', _at(12, 30, daysAgo: 2)));
+    // As on the phone of a group's creator: each member joined through the
+    // conversation with them, and that, not the name, gives them the
+    // contact's picture
+    final through = {
+      'Maya Okafor': chat,
+      'Jonas Lindqvist': jonasC,
+      'Léa Moreau': leaC,
+    };
+    group.group!.members.addAll({
+      for (final e in heads.entries)
+        e.value: GroupMember(
+          head: e.value,
+          name: e.key,
+          via: through[e.key]!.id,
+        ),
+    });
     final flat = Conversation(
       name: 'Flat 4B',
       id: _b64(9),
@@ -371,6 +392,7 @@ void main() {
     flat.group!.members[heads.values.first] = GroupMember(
       head: heads.values.first,
       name: 'Priya Raman',
+      via: priya.id,
     );
     flat.messages.add(
       _theirs(

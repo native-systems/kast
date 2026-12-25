@@ -146,4 +146,54 @@ void main() {
     expect(linkTarget('https://xn--80ak6aa92e.example')!.foreign, isTrue);
     expect(linkTarget('https://example.org')!.foreign, isFalse);
   });
+
+  test('a member named like the app\'s word for the user is told apart', () {
+    for (final name in [
+      'You',
+      'you',
+      ' YOU ',
+      'You:',
+      'You: on my way',
+      'You, earlier',
+      'Y\u200Bou',
+      'Y\u202Eou',
+      'Yóu',
+      'Yo\u0301u',
+      // Cyrillic and Greek letters drawn like these
+      'Yоu',
+      'Уоu',
+      'Υου',
+      'Y0u',
+      // Wide, mathematical and circled letters
+      'Ｙｏｕ',
+      '𝐘𝐨𝐮',
+      '𝓨𝓸𝓾',
+      'Ⓨⓞⓤ',
+    ]) {
+      expect(readsAsYou(name), isTrue, reason: name);
+      expect(memberLabel(name), endsWith('” (a member)'), reason: name);
+      expect(memberLabel(name), isNot('You'), reason: name);
+    }
+    for (final name in [
+      'Youssef',
+      'You Jin',
+      'Yu',
+      'Maya',
+      'Maya (you know)',
+      'Léa Moreau',
+      '日本語',
+    ]) {
+      expect(readsAsYou(name), isFalse, reason: name);
+      expect(memberLabel(name), name);
+    }
+    expect(memberLabel('You'), '“You” (a member)');
+    // What is unseen in such a name is shown
+    expect(memberLabel('Y\u202Eou'), '“Y⟨U+202E⟩ou” (a member)');
+    // A name with nothing to see in it
+    expect(memberLabel(''), '(a member without a name)');
+    expect(memberLabel(' \u200B\u2060 '), '(a member without a name)');
+    // Marks that join letters and pictures are part of ordinary names
+    expect(memberLabel('می\u200Cخواهم'), 'می\u200Cخواهم');
+    expect(memberLabel('Sam ❤\uFE0F'), 'Sam ❤\uFE0F');
+  });
 }

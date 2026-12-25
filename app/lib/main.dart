@@ -864,7 +864,7 @@ Widget _conversationTile(
       : '${last.mine
             ? 'You: '
             : last.from != null
-            ? '${last.from}: '
+            ? '${memberLabel(last.from!)}: '
             : ''}${shortOnion(last.summary)}';
   final unread = c.unread > 0;
   final draft = unread ? '' : c.draft.trim();
@@ -1382,7 +1382,7 @@ class _ContactsPageState extends State<ContactsPage> {
     final who = m.mine
         ? 'You: '
         : m.from != null
-        ? '${m.from}: '
+        ? '${memberLabel(m.from!)}: '
         : '';
     final (piece, at) = searchSnippet(hit.text, words);
     final plain = text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant);
@@ -4302,7 +4302,7 @@ class _Bubble extends StatelessWidget {
               children: [
                 SizedBox(
                   width: 32,
-                  child: first ? _MemberAvatar(engine, from) : null,
+                  child: first ? _MemberAvatar(engine, conv, from) : null,
                 ),
                 const SizedBox(width: 8),
                 Flexible(child: column),
@@ -4329,7 +4329,7 @@ class _Bubble extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.only(left: 8, bottom: 3),
             child: Text(
-              message.from!,
+              memberLabel(message.from!),
               style: text.labelMedium?.copyWith(
                 color: scheme.primary,
                 fontWeight: FontWeight.w600,
@@ -4945,8 +4945,11 @@ class _LatestButton extends StatelessWidget {
 }
 
 /// Whose message it is, in words
-String _author(Conversation conv, bool mine, String? from) =>
-    mine ? 'You' : from ?? conv.name;
+String _author(Conversation conv, bool mine, String? from) => mine
+    ? 'You'
+    : from != null
+    ? memberLabel(from)
+    : conv.name;
 
 /// The message that another one answers, in short: who said it and how it
 /// began
@@ -5053,7 +5056,7 @@ class _ReplyStrip extends StatelessWidget {
                 Text(
                   message.mine
                       ? 'Replying to yourself'
-                      : 'Replying to ${message.from ?? conv.name}',
+                      : 'Replying to ${_author(conv, false, message.from)}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: text.labelMedium?.copyWith(
@@ -5084,24 +5087,59 @@ class _ReplyStrip extends StatelessWidget {
   }
 }
 
-/// A group member's picture beside their messages: the colour of their
-/// contact if we have one by that name, so it matches the conversation list
+/// The contact that the member called [name] in [group] is known to be on
+/// this phone, or null. A name says nothing: the group's creator gives the
+/// members their names, and could give a stranger the name of someone the
+/// user knows. What counts is what this phone recorded itself: the
+/// conversation a member joined through, in a group made here, and the one
+/// the invitation came through, for the creator of a group joined. A
+/// message carries its sender's name alone, so where two members have the
+/// same name and are not the same contact, neither is taken for one.
+Conversation? memberContact(
+  ChatEngine engine,
+  Conversation group,
+  String name,
+) {
+  final state = group.group;
+  if (state == null) return null;
+  final ways = {
+    for (final m in [...state.members.values, ...state.old.values])
+      if (m.name == name) m.via,
+  };
+  if (ways.length != 1 || ways.single == null) return null;
+  return engine.conversations
+      .where((c) => !c.isGroup && c.id == ways.single)
+      .firstOrNull;
+}
+
+/// A group member's picture, beside their messages and in the list of
+/// members: the picture and colours of the contact they are known to be
+/// (see [memberContact]), and for anyone else their initial on colours of
+/// their own. With [member], it is that member and no other of the name.
 class _MemberAvatar extends StatelessWidget {
-  const _MemberAvatar(this.engine, this.name);
+  const _MemberAvatar(this.engine, this.group, this.name, {this.member});
 
   final ChatEngine engine;
+  final Conversation group;
   final String name;
+  final GroupMember? member;
 
   @override
   Widget build(BuildContext context) {
-    final contact = engine.conversations
-        .where((c) => !c.isGroup && c.name == name)
-        .firstOrNull;
+    final via = member?.via;
+    final contact = member == null
+        ? memberContact(engine, group, name)
+        : via == null
+        ? null
+        : engine.conversations
+              .where((c) => !c.isGroup && c.id == via)
+              .firstOrNull;
     final trimmed = name.trim();
     final picture = contact?.picture;
     return _Disc(
-      // The same blend as in the list, for a member who is also a contact
-      seed: contact?.id ?? name,
+      // The same blend as in the list for a member known to be a contact,
+      // and one of their own in this group for the others
+      seed: contact?.id ?? 'member ${group.id} $name',
       radius: 16,
       image: picture != null && File(picture).existsSync()
           ? ResizeImage(FileImage(File(picture)), width: 96)
@@ -6234,7 +6272,7 @@ Future<void> _messageDetails(
 ) {
   final rows = <(String, String)>[
     (
-      m.mine ? 'Sent' : 'Sent by ${m.from ?? conv.name}',
+      m.mine ? 'Sent' : 'Sent by ${_author(conv, false, m.from)}',
       _exactWhen(context, m.ts),
     ),
     ('Number in the conversation', '#${m.seq}'),
@@ -6666,8 +6704,8 @@ class _DetailsPageState extends State<DetailsPage> {
       for (final m in [...group.members.values, ...group.old.values])
         ListTile(
           contentPadding: _pad,
-          leading: _MemberAvatar(engine, m.name),
-          title: Text(m.name),
+          leading: _MemberAvatar(engine, conv, m.name, member: m),
+          title: Text(memberLabel(m.name)),
           subtitle: m.left
               ? const Text('Left the group')
               : m.head == group.admin
@@ -6702,6 +6740,22 @@ class _DetailsPageState extends State<DetailsPage> {
           title: const Text('Add members'),
           onTap: _addMembers,
         ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+        child: Text(
+          isAdmin
+              ? 'The members see each other under the names you have for '
+                    'them as contacts.'
+              : 'The names of the members are given by the group’s '
+                    'creator, and nothing checks them. Only a member shown '
+                    'with a contact’s picture or colours is known to be '
+                    'that contact; a name alone does not make someone the '
+                    'person you know by it.',
+          key: const ValueKey('member-names'),
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+        ),
+      ),
       _section('Group'),
       _row(
         Icons.event_outlined,

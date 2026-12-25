@@ -1,6 +1,7 @@
 // Finding the web addresses in a message, so that they can be tapped, and
 // saying where one leads before it is opened. A message is written by
-// someone else: nothing here trusts how an address looks.
+// someone else: nothing here trusts how an address looks. The same goes
+// for a name that someone else gave: see [memberLabel].
 
 /// A piece of a message: plain words, or with [url] an address to open
 typedef TextPiece = ({String text, String? url});
@@ -32,6 +33,67 @@ String showHidden(String text) => text.replaceAllMapped(_hidden, (m) {
   final code = m[0]!.runes.first.toRadixString(16).toUpperCase();
   return '⟨U+${code.padLeft(4, '0')}⟩';
 });
+
+/// Letters drawn like y, o and u without being them, for [readsAsYou]
+final _looksLike = {
+  for (final e in const {
+    'y': 'ýÿŷỳỵỷỹƴʏУуҮүΥγ¥',
+    'o': 'òóôõöōŏőǒọỏơøОоΟοՕօ0ᴏ',
+    'u': 'ùúûüũūŭůűųǔụủưυՍսᴜʋµ',
+  }.entries)
+    for (final r in e.value.runes) r: e.key,
+};
+
+/// Where the alphabet starts over in another dress: wide letters, letters
+/// in circles, brackets and squares, and the letters of flags
+const _dressed = [
+  0xFF21, 0xFF41, 0x24B6, 0x24D0, 0x249C, //
+  0x1F110, 0x1F130, 0x1F150, 0x1F170, 0x1F1E6,
+];
+
+final _marks = RegExp(r'\p{M}', unicode: true);
+final _spaces = RegExp(r'[\s\p{Z}]+', unicode: true);
+
+/// [text] in plain small letters, as far as y, o and u go: without what is
+/// not seen and without accents, a look-alike or a dressed-up letter as
+/// the letter it reads as, and its spaces single
+String _plainLetters(String text) {
+  final out = StringBuffer();
+  final bare = text.replaceAll(_hidden, '').replaceAll(_marks, '');
+  for (final r in bare.runes) {
+    // The mathematical alphabets: capitals then small letters, over and over
+    if (r >= 0x1D400 && r <= 0x1D6A3) {
+      out.writeCharCode(0x61 + (r - 0x1D400) % 26);
+      continue;
+    }
+    final start = _dressed.where((s) => r >= s && r < s + 26).firstOrNull;
+    if (start != null) {
+      out.writeCharCode(0x61 + r - start);
+      continue;
+    }
+    final small = String.fromCharCode(r).toLowerCase();
+    out.write(_looksLike[r] ?? _looksLike[small.runes.first] ?? small);
+  }
+  return out.toString().replaceAll(_spaces, ' ').trim();
+}
+
+final _you = RegExp(r'^you( ?[^\p{L}\p{N} ].*)?$', unicode: true, dotAll: true);
+
+/// Whether [name] reads as the word the app uses for the user: "You", in
+/// any case or dress, with letters that only look like these, with unseen
+/// characters in between, or followed by something that is not part of a
+/// name ("You: on my way"). "Youssef" and "You Jin" are names.
+bool readsAsYou(String name) => _you.hasMatch(_plainLetters(name));
+
+/// The name of a group's member as it is shown. A group's creator gives
+/// the members their names, so a name is not allowed to pass for the app's
+/// own words: one that reads as "You" is set in quotes and called a
+/// member's, and one with nothing to see in it is said to be none.
+String memberLabel(String name) {
+  final shown = name.trim();
+  if (_plainLetters(shown).isEmpty) return '(a member without a name)';
+  return readsAsYou(shown) ? '“${showHidden(shown)}” (a member)' : shown;
+}
 
 /// Where a web address leads, for the question asked before it is opened
 class LinkTarget {

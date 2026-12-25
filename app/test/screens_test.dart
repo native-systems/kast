@@ -599,6 +599,110 @@ void main() {
     await _close(tester);
   });
 
+  testWidgets('a group member is a contact only where this phone knows it', (
+    tester,
+  ) async {
+    final engine = _engine();
+    final maya = engine.conversations[0];
+    final jonas = engine.conversations[1];
+    // A group that Jonas made and invited us to. He gave the members their
+    // names: one is called like our contact Maya, one like the app's word
+    // for ourselves.
+    const admin = 'VLD0:$_c';
+    const stranger = 'VLD0:$_b';
+    const other = 'VLD0:KOLgabi9_VOROD-TZ1C1YCEc1mYPMCinPYf-ghFt7GQ';
+    final state = GroupState(title: 'Trip', admin: admin)
+      ..members[admin] = GroupMember(head: admin, name: 'Jonas', via: jonas.id)
+      ..members[stranger] = GroupMember(head: stranger, name: 'Maya')
+      ..members[other] = GroupMember(head: other, name: 'You');
+    final group =
+        Conversation(
+            name: 'Trip',
+            id: 'conv-trip',
+            record: '$_a:$_b',
+            writer: 'VLD0:$_c:$_b',
+            side: 0,
+            identity: '',
+            slots: 64,
+            group: state,
+          )
+          ..open = true
+          ..messages.addAll([
+            ChatMessage(
+              mine: false,
+              seq: 1,
+              ts: 1750000000000,
+              text: 'Send it to me',
+              from: 'Maya',
+            ),
+            ChatMessage(
+              mine: false,
+              seq: 2,
+              ts: 1750000060000,
+              text: 'I agree',
+              from: 'You',
+            ),
+          ]);
+    engine.conversations.add(group);
+
+    // The name of a contact does not make a member that contact
+    expect(memberContact(engine, group, 'Maya'), isNull);
+    expect(memberContact(engine, group, 'Nobody'), isNull);
+    // The creator is the contact the invitation came from
+    expect(memberContact(engine, group, 'Jonas'), same(jonas));
+    // Unless someone else in the group has that name too: a message only
+    // says the name
+    state.members[_a] = GroupMember(head: _a, name: 'Jonas');
+    expect(memberContact(engine, group, 'Jonas'), isNull);
+    state.members.remove(_a);
+    // A contact deleted since is no contact
+    state.members[stranger] = GroupMember(
+      head: stranger,
+      name: 'Maya',
+      via: 'conv-gone',
+    );
+    expect(memberContact(engine, group, 'Maya'), isNull);
+    state.members[stranger] = GroupMember(head: stranger, name: 'Maya');
+    expect(maya.name, 'Maya');
+
+    // In the list, a member called "You" does not read as our own message
+    await _show(tester, engine);
+    expect(find.text('“You” (a member): I agree'), findsOneWidget);
+    expect(find.textContaining('You: I agree'), findsNothing);
+
+    // Nor above their message
+    tester
+        .state<NavigatorState>(find.byType(Navigator))
+        .push(
+          MaterialPageRoute<void>(
+            builder: (_) => ChatPage(engine: engine, conversation: group),
+          ),
+        );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('“You” (a member)'), findsOneWidget);
+    expect(find.text('You'), findsNothing);
+
+    // The details say who gave the names
+    tester
+        .state<NavigatorState>(find.byType(Navigator))
+        .push(
+          MaterialPageRoute<void>(
+            builder: (_) => DetailsPage(engine: engine, conv: group),
+          ),
+        );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    final note = find.byKey(const ValueKey('member-names'));
+    await tester.scrollUntilVisible(note, 200);
+    expect(
+      tester.widget<Text>(note).data,
+      contains('given by the group’s creator'),
+    );
+    expect(find.text('“You” (a member)'), findsOneWidget);
+    await _close(tester);
+  });
+
   testWidgets('the theme follows the phone unless one is chosen', (
     tester,
   ) async {
