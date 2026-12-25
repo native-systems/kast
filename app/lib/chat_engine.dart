@@ -3956,6 +3956,14 @@ class ChatEngine extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// For tests: take [message] as contact [c] wrote it, as if it had just
+  /// been decrypted, and wait for what that sets off.
+  @visibleForTesting
+  Future<void> receive(Conversation c, Map<String, dynamic> message) async {
+    await _deliver(c, WireMessage.parse(message, now: _nowMs()), 'test');
+    await _serial('test', () async {});
+  }
+
   /// Tell the contact how far we have read, shortly after receiving directly.
   void _scheduleAck(Conversation c) {
     if (c.ackTimer != null || c.isGroup || hidePresence) {
@@ -4034,16 +4042,30 @@ class ChatEngine extends ChangeNotifier {
           if (g == null) {
             return;
           }
-          final invited = g.group!.invited.remove(c.id) != null;
-          final tag = g.group!.moving.remove(c.id);
-          if (!invited && tag == null) {
+          final group = g.group!;
+          if (!group.invited.containsKey(c.id) &&
+              !group.moving.containsKey(c.id)) {
             _log(
               '${g.name}: ignored a reply from ${c.name}, who was not invited',
             );
             return;
           }
+          // The record they say is theirs: not one of ours, and not one
+          // that already is, or was, somebody's in this group. Taken as it
+          // comes, a reply could put its sender in another member's place.
           final head = ctl.head;
-          g.group!.members[head] = GroupMember(
+          if (_isOurs(head) ||
+              group.reads(head) ||
+              group.removed.any((r) => sameRecord(r, head))) {
+            _log(
+              '${g.name}: ignored a reply from ${c.name}: the record in it '
+              'is already in use',
+            );
+            return;
+          }
+          group.invited.remove(c.id);
+          final tag = group.moving.remove(c.id);
+          group.members[head] = GroupMember(
             head: head,
             name: c.name,
             via: c.id,
@@ -4073,6 +4095,21 @@ class ChatEngine extends ChangeNotifier {
           if (g == null || g.group!.closed) {
             return;
           }
+          // Only the creator says where the group went, over the
+          // conversation its invitation came through. Another member knows
+          // the new record too, once the creator's old one proves it: taken
+          // from them, our reply would go to them and not to the creator.
+          if (!_createdBy(g, c)) {
+            _log(
+              '${g.name}: ignored word from ${c.name} that the group moved: '
+              'they did not create it',
+            );
+            return;
+          }
+          if (_isOurs(ctl.admin) || g.group!.reads(ctl.admin)) {
+            _log('${g.name}: ignored a move to a record already in use');
+            return;
+          }
           // Acted on only once the creator's old record confirms it
           g.group!.pendingMove = {
             'admin': ctl.admin,
@@ -4088,6 +4125,16 @@ class ChatEngine extends ChangeNotifier {
     } on Object catch (e) {
       _log('${c.name}: group message not handled: $e');
     }
+  }
+
+  /// Whether [c] is the conversation with the creator of group [g]: the one
+  /// its invitation came through.
+  bool _createdBy(Conversation g, Conversation c) {
+    final group = g.group!;
+    final creator = group.members[group.admin];
+    if (creator == null || c.isGroup) return false;
+    // A group joined before conversations were noted knows the name only
+    return creator.via != null ? creator.via == c.id : creator.name == c.name;
   }
 
   /// Create a group and invite [contacts] to it over their conversations.
@@ -4413,11 +4460,19 @@ class ChatEngine extends ChangeNotifier {
     final via = conversations
         .where((o) => o.id == pending['via'] && !o.isGroup)
         .firstOrNull;
-    if (via == null) {
+    // Also for word of a move noted by a version that took it from anyone
+    if (via == null || !_createdBy(c, via)) {
       g.pendingMove = null;
       return;
     }
-    final newAdmin = pending['admin'] as String;
+    final newAdmin = pending['admin'];
+    if (newAdmin is! String ||
+        !isRecordKey(newAdmin) ||
+        _isOurs(newAdmin) ||
+        g.reads(newAdmin)) {
+      g.pendingMove = null;
+      return;
+    }
     final desc = await _rc.createDHTRecord(
       cryptoKindVLD0,
       DHTSchema.dflt(oCnt: c.slots),
