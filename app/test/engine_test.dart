@@ -85,10 +85,13 @@ void main() {
   });
   setUp(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(
-          const MethodChannel('kast/native'),
-          (call) async => null,
-        );
+        .setMockMethodCallHandler(const MethodChannel('kast/native'), (
+          call,
+        ) async {
+          // No Tor here: it fails at once and is not waited for
+          if (call.method == 'torStart') throw PlatformException(code: 'no');
+          return null;
+        });
   });
 
   group('word that a group moved', () {
@@ -258,6 +261,113 @@ void main() {
       await engine.receive(ben, join(22));
       expect(g.group!.members[rk(22)]!.name, 'Ben');
       expect(g.group!.members[rk(22)]!.was, headTag(rk(12)));
+    });
+  });
+
+  group('a relay offered by a contact', () {
+    late Conversation maya;
+    late ChatEngine engine;
+    const onion =
+        'http://kastrelayexamplekastrelayexamplekastrelayexamplekastre.onion';
+
+    setUp(() {
+      maya = contact('Maya', 1);
+      engine = engineWith([maya]);
+    });
+
+    void withOwnRelay() => engine
+      ..homeRelayUrl = 'https://home.example.net'
+      ..homeRelaySecret = 'cd' * 32
+      // Not in use just now, so that nothing here looks for a network
+      ..relayPaused = true;
+
+    Map<String, dynamic> offer(String url) => wire({
+      'r': {'t': 'offer', 'u': url, 's': 'ab' * 32, 'h': 1},
+    });
+
+    test('is a question on a phone without a relay of its own', () async {
+      await engine.receive(maya, offer('https://relay.example.org'));
+      expect(maya.relayState, 'asked');
+      expect(maya.relayUrl, 'https://relay.example.org');
+      expect(
+        maya.messages.last.text,
+        contains('Answer in the contact details'),
+      );
+    });
+
+    test('is a question on a phone with a relay of its own', () async {
+      // Taken unasked, the contact's relay would learn the address of ours,
+      // and ours would connect wherever the contact said
+      withOwnRelay();
+      expect(engine.hasHomeRelay, isTrue);
+      await engine.receive(maya, offer('https://relay.example.org'));
+      expect(maya.relayState, 'asked');
+      expect(maya.relayOn, isFalse);
+      expect(maya.messages.last.event, isTrue);
+      expect(maya.messages.last.quiet, isFalse);
+      expect(
+        maya.messages.last.text,
+        contains('Answer in the contact details'),
+      );
+      // And the answer is the user's
+      await engine.answerRelay(maya, accept: true);
+      expect(maya.relayOn, isTrue);
+      expect(maya.relayUnasked, isFalse);
+    });
+
+    test('is taken unasked where Tor hides this phone from it', () async {
+      withOwnRelay();
+      await engine.receive(maya, offer(onion));
+      expect(maya.relayState, 'on');
+      expect(maya.relayUnasked, isTrue);
+      expect(maya.messages.last.text, contains('over Tor'));
+    });
+
+    test('taken because every relay goes through Tor, is a question once '
+        'that is turned off', () async {
+      withOwnRelay();
+      engine.relaysOverTor = true;
+      final jonas = contact('Jonas', 2);
+      engine.conversations.add(jonas);
+      await engine.receive(maya, offer('https://relay.example.org'));
+      await engine.receive(jonas, offer(onion));
+      expect(maya.relayState, 'on');
+      expect(jonas.relayState, 'on');
+      await engine.setRelaysOverTor(false);
+      expect(maya.relayState, 'asked');
+      expect(maya.messages.last.text, contains('Without Tor'));
+      expect(maya.messages.last.text, contains('the address of your relay'));
+      // A hidden service is reached through Tor whatever the setting
+      expect(jonas.relayState, 'on');
+      // What the user accepted knowingly stays accepted
+      await engine.answerRelay(maya, accept: true);
+      await engine.setRelaysOverTor(true);
+      await engine.setRelaysOverTor(false);
+      expect(maya.relayState, 'on');
+    });
+
+    test('that makes no sense is not an offer', () async {
+      await engine.receive(
+        maya,
+        wire({
+          'r': {'t': 'offer', 'u': 'ftp://relay.example.org', 's': 'ab' * 32},
+        }),
+      );
+      await engine.receive(
+        maya,
+        wire({
+          'r': {'t': 'offer', 'u': 'https://relay.example.org', 's': 'secret'},
+        }),
+      );
+      await engine.receive(
+        maya,
+        wire({
+          'r': {'t': 'offer', 'u': 7, 's': 'ab' * 32},
+        }),
+      );
+      expect(maya.relayState, isNull);
+      expect(maya.relayUrl, isNull);
+      expect(maya.messages, isEmpty);
     });
   });
 }

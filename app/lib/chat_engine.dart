@@ -633,6 +633,7 @@ class Conversation implements SeenState {
       c.relaySecret = relay['secret'] as String?;
       c.relayState = relay['state'] as String?;
       c.relayHome = (relay['home'] as bool?) ?? false;
+      c.relayUnasked = (relay['unasked'] as bool?) ?? false;
     }
     c.profileSent = (j['profile_sent'] as int?) ?? 0;
     c.peerName = j['peer_name'] as String?;
@@ -762,6 +763,11 @@ class Conversation implements SeenState {
   /// Whether that relay is the personal relay of one of the two, offered
   /// without being asked for
   bool relayHome = false;
+
+  /// Whether the contact's relay was taken into use without a question,
+  /// because this phone reaches it through Tor: the question is asked once
+  /// Tor no longer stands between
+  bool relayUnasked = false;
 
   /// Whether one of the two said no to a relay, or stopped one: ours is
   /// then not offered again unless we ask for it
@@ -949,6 +955,7 @@ class Conversation implements SeenState {
         'secret': relaySecret,
         'state': relayState,
         if (relayHome) 'home': true,
+        if (relayUnasked) 'unasked': true,
       },
     if (relayRefused) 'relay_refused': true,
     if (peerName != null) 'peer_name': peerName,
@@ -2647,6 +2654,29 @@ class ChatEngine extends ChangeNotifier {
       _warmTor();
     } else {
       unawaited(Tor.stop());
+    }
+    if (!value) {
+      // A contact's relay that was taken into use because Tor hid us from
+      // it would now see an address of ours: that was never agreed to
+      for (final c in conversations) {
+        if (!c.relayOn || !c.relayUnasked || overTor(c.relayUrl)) continue;
+        c
+          ..relayState = 'asked'
+          ..relayUnasked = false;
+        _event(
+          c,
+          hasHomeRelay
+              ? 'Without Tor, ${c.relayHost} would see the address of your '
+                    'relay. Answer in the contact details.'
+              : 'Without Tor, ${c.relayHost} would see your network '
+                    'address. Answer in the contact details.',
+          quiet: false,
+        );
+        // Their side still shows the relay in use: it is not, until we answer
+        unawaited(_post(c, '', relay: {'t': 'hold'}));
+      }
+      await _saveProfile();
+      notifyListeners();
     }
     // Our own relay is reached the other way from now on
     if (viaRelay && !homeRelayIsOnion) {
@@ -5156,7 +5186,9 @@ class ChatEngine extends ChangeNotifier {
   Future<void> answerRelay(Conversation c, {required bool accept}) async {
     if (c.relayState != 'asked') return;
     if (accept) {
-      c.relayState = 'on';
+      c
+        ..relayState = 'on'
+        ..relayUnasked = false;
       _event(c, 'You accepted the private relay at ${c.relayHost}');
     } else {
       _event(c, 'You declined the private relay');
@@ -5194,7 +5226,8 @@ class ChatEngine extends ChangeNotifier {
       ..relayUrl = null
       ..relaySecret = null
       ..relayState = null
-      ..relayHome = false;
+      ..relayHome = false
+      ..relayUnasked = false;
   }
 
   /// A contact said something about a private relay.
@@ -5224,21 +5257,21 @@ class ChatEngine extends ChangeNotifier {
         c
           ..relayUrl = url
           ..relaySecret = secret
-          ..relayHome = home;
-        if (hasHomeRelay) {
-          // Reached through our own relay, or through Tor, theirs never
-          // sees this phone: nothing to ask
+          ..relayHome = home
+          ..relayUnasked = false;
+        if (hasHomeRelay && overTor(url)) {
+          // Reached through Tor, theirs sees no address of ours: nothing to
+          // ask. Through our own relay it would see that relay's address,
+          // which at home is the address of the house, and would have our
+          // relay connect to a host the contact chose: that is a question.
           c
             ..relayState = 'on'
-            ..relayRefused = false;
+            ..relayRefused = false
+            ..relayUnasked = true;
           _event(
             c,
-            overTor(url)
-                ? 'Pictures, files and calls with ${c.name} now go '
-                      'through their relay at ${c.relayHost}, which this '
-                      'phone reaches over Tor'
-                : 'Pictures, files and calls with ${c.name} now go from '
-                      'your relay to theirs at ${c.relayHost}',
+            'Pictures, files and calls with ${c.name} now go through their '
+            'relay at ${c.relayHost}, which this phone reaches over Tor',
           );
           if (_torWanted) _warmTor();
           unawaited(_post(c, '', relay: {'t': 'accept'}));
