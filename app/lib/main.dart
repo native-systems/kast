@@ -17,6 +17,7 @@ import 'chat_engine.dart';
 import 'extra_pages.dart';
 import 'links.dart';
 import 'logo.dart';
+import 'picture_clean.dart';
 import 'relay.dart' show shortOnion;
 import 'relay_page.dart';
 import 'search.dart';
@@ -726,17 +727,26 @@ Future<void> _changePicture(
   } else {
     final XFile? picked;
     try {
-      picked = await ImagePicker().pickImage(
-        source: ImageSource.gallery,
-        maxWidth: 512,
-        maxHeight: 512,
-        imageQuality: 85,
-      );
+      // As the gallery has it: made small, and into a file that holds only
+      // the picture, below
+      picked = await ImagePicker().pickImage(source: ImageSource.gallery);
     } on PlatformException {
       return;
     }
     if (picked == null) return;
-    error = await engine.setChosenPicture(c, picked.path);
+    try {
+      final clean = await cleanPicture(
+        picked.path,
+        side: avatarSide,
+        quality: 85,
+      );
+      error = await engine.setChosenPicture(c, clean);
+      discardClean(clean);
+    } on FormatException catch (e) {
+      error = e.message;
+    } finally {
+      unawaited(discardPicked(picked.path));
+    }
   }
   messenger.showSnackBar(
     SnackBar(
@@ -3404,13 +3414,11 @@ class _ChatPageState extends State<ChatPage> {
   Future<void> _pickPicture({bool camera = false}) async {
     final XFile? picked;
     try {
-      // Scaled down by the system: a photo straight from the camera is
-      // several megabytes
+      // As the camera or the gallery has it. A photo's file is several
+      // megabytes and says where, when and with what it was taken: what is
+      // sent is a smaller file made from its pixels alone
       picked = await ImagePicker().pickImage(
         source: camera ? ImageSource.camera : ImageSource.gallery,
-        maxWidth: 1600,
-        maxHeight: 1600,
-        imageQuality: 80,
       );
     } on PlatformException {
       if (camera && mounted) {
@@ -3420,30 +3428,47 @@ class _ChatPageState extends State<ChatPage> {
       }
       return;
     }
-    if (picked == null || !mounted) return;
-    final path = picked.path;
-    final send = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text('Send to ${conv.name}?'),
-        content: ClipRRect(
-          borderRadius: BorderRadius.circular(12),
-          child: Image.file(File(path), height: 260, fit: BoxFit.contain),
+    if (picked == null) return;
+    final String path;
+    try {
+      path = await cleanPicture(picked.path, side: pictureSide);
+    } on FormatException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.message)));
+      }
+      return;
+    } finally {
+      unawaited(discardPicked(picked.path));
+    }
+    try {
+      if (!mounted) return;
+      // What is shown is the very file that would be sent
+      final send = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text('Send to ${conv.name}?'),
+          content: ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: Image.file(File(path), height: 260, fit: BoxFit.contain),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Send'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Send'),
-          ),
-        ],
-      ),
-    );
-    if (send != true || !mounted) return;
-    await _sendAttachment(path);
+      );
+      if (send != true || !mounted) return;
+      await _sendAttachment(path);
+    } finally {
+      discardClean(path);
+    }
   }
 
   /// Whether the connection is on its way: not when it is switched off or
@@ -3644,9 +3669,21 @@ class _ChatPageState extends State<ChatPage> {
           ? 'Sending picture…'
           : 'Sending file…';
     });
-    final error = await engine.sendPicture(
+    // Whatever goes as a picture, from wherever it came (chosen here,
+    // shared by another app, forwarded), goes as its pixels and nothing
+    // else. A file is sent as the file it is.
+    var sending = path;
+    String? error;
+    if (fileName == null && voiceMs == null) {
+      try {
+        sending = await barePicture(path);
+      } on FormatException catch (e) {
+        error = e.message;
+      }
+    }
+    error ??= await engine.sendPicture(
       conv,
-      path,
+      sending,
       fileName: fileName,
       voiceMs: voiceMs,
       reply: _takeReply(),
@@ -3654,6 +3691,7 @@ class _ChatPageState extends State<ChatPage> {
         if (mounted) setState(() => _pictureNote = note);
       },
     );
+    if (sending != path) discardClean(sending);
     if (!mounted) return;
     setState(() => _sendingPicture = false);
     if (error != null) {
@@ -6846,23 +6884,29 @@ class _ProfilePageState extends State<ProfilePage> {
   Future<void> _pick() async {
     final XFile? picked;
     try {
-      // Small: it is shown small, and every contact fetches it
-      picked = await ImagePicker().pickImage(
-        source: ImageSource.gallery,
-        maxWidth: 512,
-        maxHeight: 512,
-        imageQuality: 80,
-      );
+      // As the gallery has it; what contacts receive is made from it below
+      picked = await ImagePicker().pickImage(source: ImageSource.gallery);
     } on PlatformException {
       return;
     }
-    if (picked == null || !mounted) return;
-    setState(() => _busy = true);
-    // Choosing took the app off the screen, which may have disconnected it
-    for (var i = 0; i < 100 && engine.link != Link.online; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+    if (picked == null) return;
+    if (mounted) setState(() => _busy = true);
+    String? error;
+    try {
+      // Small: it is shown small, and every contact fetches it. And only
+      // its pixels: not where or with what the photo was taken
+      final clean = await cleanPicture(picked.path, side: avatarSide);
+      // Choosing took the app off the screen, which may have disconnected it
+      for (var i = 0; i < 100 && engine.link != Link.online; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+      }
+      error = await engine.setMyPicture(clean);
+      discardClean(clean);
+    } on FormatException catch (e) {
+      error = e.message;
+    } finally {
+      unawaited(discardPicked(picked.path));
     }
-    final error = await engine.setMyPicture(picked.path);
     if (!mounted) return;
     setState(() => _busy = false);
     _say(error ?? 'Picture changed. Your contacts receive it shortly.');

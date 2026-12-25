@@ -64,6 +64,10 @@ class MainActivity : FlutterActivity() {
         private const val SHARE_BYTES = 8L * 1024 * 1024
         private const val PICTURE_SIDE = 1600
 
+        // A photo may be larger than a file may be: it is scaled down
+        // before it is sent
+        private const val SHARE_PICTURE_BYTES = 64L * 1024 * 1024
+
         /** A round picture for a contact's shortcut: theirs, or their initial. */
         private fun shortcutIcon(path: String?, name: String): androidx.core.graphics.drawable.IconCompat {
             val side = 192
@@ -432,6 +436,23 @@ class MainActivity : FlutterActivity() {
                                 }
                             }.start()
                             result.success(null)
+                        }
+                        // A copy of a picture to send in its place: scaled
+                        // down, the right way up, and holding nothing of the
+                        // file it came from but what it shows. See Pictures.
+                        "cleanPicture" -> {
+                            val path = call.argument<String>("path")
+                            val side = call.argument<Int>("side") ?: PICTURE_SIDE
+                            val quality = call.argument<Int>("quality") ?: 80
+                            if (path == null) {
+                                result.success(null)
+                            } else {
+                                val dir = java.io.File(app.cacheDir, "clean")
+                                Thread {
+                                    val made = Pictures.clean(path, dir, side, quality)
+                                    Handler(Looper.getMainLooper()).post { result.success(made) }
+                                }.start()
+                            }
                         }
                         "saveImage" -> {
                             val path = call.argument<String>("path")
@@ -813,30 +834,8 @@ class MainActivity : FlutterActivity() {
             dir.mkdirs()
             val mime = resolver.getType(uri) ?: declared ?: ""
             val still = mime.startsWith("image/") && mime != "image/gif" && mime != "image/svg+xml"
-            if (still && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                try {
-                    val bitmap = android.graphics.ImageDecoder.decodeBitmap(
-                        android.graphics.ImageDecoder.createSource(resolver, uri)
-                    ) { decoder, info, _ ->
-                        decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
-                        val longest = maxOf(info.size.width, info.size.height)
-                        if (longest > PICTURE_SIDE) {
-                            decoder.setTargetSize(
-                                maxOf(1, info.size.width * PICTURE_SIDE / longest),
-                                maxOf(1, info.size.height * PICTURE_SIDE / longest),
-                            )
-                        }
-                    }
-                    val picture = java.io.File(dir, "picture.jpg")
-                    picture.outputStream().use {
-                        bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it)
-                    }
-                    return mapOf("path" to picture.path, "name" to name, "picture" to true)
-                } catch (e: Exception) {
-                    // Not a picture after all: sent as the file it is
-                }
-            }
             val copy = java.io.File(dir, "file")
+            val most = if (still) SHARE_PICTURE_BYTES else SHARE_BYTES
             var total = 0L
             var tooLarge = false
             resolver.openInputStream(uri)!!.use { input ->
@@ -846,13 +845,25 @@ class MainActivity : FlutterActivity() {
                         val n = input.read(buffer)
                         if (n < 0) break
                         total += n
-                        if (total > SHARE_BYTES) {
+                        if (total > most) {
                             tooLarge = true
                             break
                         }
                         out.write(buffer, 0, n)
                     }
                 }
+            }
+            if (still && !tooLarge) {
+                // Sent as a picture: not the file itself, which may say
+                // where and with what it was taken, but its pixels in a
+                // new one
+                val picture = Pictures.clean(copy.path, dir, PICTURE_SIDE, 80)
+                if (picture != null) {
+                    copy.delete()
+                    return mapOf("path" to picture, "name" to name, "picture" to true)
+                }
+                // Not a picture after all: sent as the file it is
+                if (total > SHARE_BYTES) tooLarge = true
             }
             if (tooLarge) {
                 copy.delete()
