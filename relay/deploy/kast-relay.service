@@ -9,7 +9,8 @@
 # log (journalctl -u kast-relay | grep onion). See docs/RELAY.md.
 #
 # AF_NETLINK and AF_UNIX are for the Veilid node, which uses them to learn
-# about the machine's network interfaces.
+# about the machine's network interfaces. The relay needs no capability,
+# and is left none: it listens on a port above 1024.
 [Unit]
 Description=Kast relay
 After=network-online.target
@@ -27,6 +28,19 @@ ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0077
 MemoryMax=1G
 
 [Install]
