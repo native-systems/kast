@@ -1,0 +1,19 @@
+# What "docker build" may send to Docker: nothing but what the relay's build
+# reads (see relay/deploy/Dockerfile). Everything else stays out, so that
+# profiles, keys and build output can never end up in an image, whatever they
+# are called. The last line that matches a path decides.
+*
+!Cargo.toml
+!Cargo.lock
+!src
+!relay
+
+# Not needed by the build, and not wanted even inside the folders above
+relay/deploy
+**/target
+**/.kast
+**/kast-relay-data
+**/*.env
+**/*.jks
+**/*.keystore
+**/key.properties

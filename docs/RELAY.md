@@ -71,7 +71,10 @@ sudo cp relay/deploy/kast-relay.service /etc/systemd/system/
 sudo systemctl enable --now kast-relay
 ```
 
-A [`Dockerfile`](../relay/deploy/Dockerfile) is provided as an alternative.
+A [`Dockerfile`](../relay/deploy/Dockerfile) is provided as an alternative;
+its first lines say how to build and run it. The image is built from the top
+of the repository with the crate versions `Cargo.lock` names, and the
+container is given the setup key from the same file, with `--env-file`.
 
 The relay's node joins the Veilid network when the relay starts, which
 takes up to a minute; only then does the relay answer. The node keeps its
