@@ -56,20 +56,21 @@ void main() {
   });
 
   test('a hidden service is shown by the two ends of its name', () {
-    const name = '7aodabco5dbe2vytibaw7uv6xyg3vihpjbeq7lyd5cuxzcdxj6dfdvid';
+    // Made up: the name of the key that is 32 bytes of 0x11
+    const name = 'ceirceirceirceirceirceirceirceirceirceirceirceircei7l4yd';
     expect(name.length, 56);
-    expect(shortOnion('$name.onion'), '7aodab…dfdvid.onion');
+    expect(shortOnion('$name.onion'), 'ceirce…i7l4yd.onion');
     expect(
       shortOnion('You offered Emu your relay at $name.onion · 22:25'),
-      'You offered Emu your relay at 7aodab…dfdvid.onion · 22:25',
+      'You offered Emu your relay at ceirce…i7l4yd.onion · 22:25',
     );
     expect(
       shortOnion('http://$name.onion:8787'),
-      'http://7aodab…dfdvid.onion:8787',
+      'http://ceirce…i7l4yd.onion:8787',
     );
     // Anything else is left as it is, an older or shorter name included
     expect(shortOnion('relay.example.org'), 'relay.example.org');
     expect(shortOnion('expyuzz4wqqyqhjn.onion'), 'expyuzz4wqqyqhjn.onion');
-    expect(shortOnion(shortOnion('$name.onion')), '7aodab…dfdvid.onion');
+    expect(shortOnion(shortOnion('$name.onion')), 'ceirce…i7l4yd.onion');
   });
 }

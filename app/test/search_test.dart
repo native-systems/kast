@@ -8,8 +8,9 @@ import 'package:kast_app/chat_engine.dart';
 import 'package:kast_app/extra_layer.dart';
 import 'package:kast_app/search.dart';
 
-const _k = 'KOLgabi9_VOROD-TZ1C1YCEc1mYPMCinPYf-ghFt7GM';
-const _s = '1oaPUWhgifBbNLFtCuh1mdSO0UPOlgjFf6IJKeP2eII';
+// Made up, never real keys: 32 bytes of 0x11 and of 0x22
+const _k = 'ERERERERERERERERERERERERERERERERERERERERERE';
+const _s = 'IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI';
 
 Conversation _conv(String name, List<ChatMessage> messages) => Conversation(
   name: name,

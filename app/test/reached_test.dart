@@ -3,8 +3,9 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kast_app/chat_engine.dart';
 
-const _k = 'KOLgabi9_VOROD-TZ1C1YCEc1mYPMCinPYf-ghFt7GM';
-const _s = '1oaPUWhgifBbNLFtCuh1mdSO0UPOlgjFf6IJKeP2eII';
+// Made up, never real keys: 32 bytes of 0x11 and of 0x22
+const _k = 'ERERERERERERERERERERERERERERERERERERERERERE';
+const _s = 'IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI';
 
 ChatMessage _mine(int seq, [String info = 'stored in DHT in 900 ms']) =>
     ChatMessage(mine: true, seq: seq, ts: 0, text: 'x', info: info);

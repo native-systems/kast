@@ -5,9 +5,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kast_app/chat_engine.dart';
 import 'package:kast_app/group_move.dart';
 
-const _k = 'KOLgabi9_VOROD-TZ1C1YCEc1mYPMCinPYf-ghFt7GM';
-const _s = '1oaPUWhgifBbNLFtCuh1mdSO0UPOlgjFf6IJKeP2eII';
-const _t = 'Zn8BpTARMfAiuUfwVIYCjLo5YSaPGemStos1pf774WY';
+// Made up, never real keys: 32 bytes of 0x11, of 0x22 and of 0x33
+const _k = 'ERERERERERERERERERERERERERERERERERERERERERE';
+const _s = 'IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI';
+const _t = 'MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM';
 
 Conversation _conv(int side, {GroupState? group, String record = _k}) =>
     Conversation(

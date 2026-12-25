@@ -10,9 +10,10 @@ import 'package:kast_app/relay_page.dart';
 import 'package:kast_app/share_app_page.dart';
 import 'package:kast_app/welcome.dart';
 
-const _a = 'VLD0:KOLgabi9_VOROD-TZ1C1YCEc1mYPMCinPYf-ghFt7GM';
-const _b = '1oaPUWhgifBbNLFtCuh1mdSO0UPOlgjFf6IJKeP2eII';
-const _c = 'Zn8BpTARMfAiuUfwVIYCjLo5YSaPGemStos1pf774WY';
+// Made up, never real keys: 32 bytes of 0x11, of 0x22 and of 0x33
+const _a = 'VLD0:ERERERERERERERERERERERERERERERERERERERERERE';
+const _b = 'IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI';
+const _c = 'MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM';
 
 Conversation _contact(String name, String id) =>
     Conversation(
