@@ -24,17 +24,21 @@ keyPassword=…
 ```
 
 With that file present, `flutter build apk --release` signs with your key.
-Without it, the build is signed with the debug key and must not be
-distributed. A phone that has a debug-signed build cannot take the signed one
-over it: `KAST_DEBUG_SIGNED=1` in the environment keeps the debug key for a
-build that goes on such a test phone. Check which one a build carries:
+Without it, a release build stops and says that the key is missing: a release
+is never signed with the debug key unasked. Debug builds, `flutter run`
+among them, need no key.
 
-```
-$ANDROID_HOME/build-tools/<version>/apksigner verify --print-certs \
-  app/build/app/outputs/flutter-apk/app-release.apk
-```
+A phone that has a debug-signed build cannot take the signed one over it.
+For a build that goes on such a test phone, `KAST_DEBUG_SIGNED=1` in the
+environment signs the release with the debug key, with or without
+`key.properties`, and the build prints a warning framed in asterisks. Only
+the value `1` does this: any other, `0` and the empty value included, counts
+as not set. A debug-signed build is for your own test phone and nobody else:
+the debug key lies unprotected on the build machine, and whoever has it can
+sign an update to that build.
 
-A debug-signed build shows `CN=Android Debug`.
+Which key a build carries is checked at every release, in
+[step 7](#each-release).
 
 ## Once: decisions only the maintainers can make
 
@@ -80,7 +84,18 @@ A debug-signed build shows `CN=Android Debug`.
    ```
    `STAMP` puts the commit and build time in Settings → About. Build from the
    release commit with a clean tree so the commit shown has no `-dirty` suffix.
-7. **Tag** the commit `v1.2.0` and publish the files with their SHA-256 sums.
+7. **Check the signature** of what was built, before it goes anywhere:
+   ```
+   $ANDROID_HOME/build-tools/<version>/apksigner verify --print-certs \
+     app/build/app/outputs/flutter-apk/app-release.apk
+   keytool -printcert -jarfile app/build/app/outputs/bundle/release/app-release.aab
+   ```
+   For the APK, `Signer #1 certificate DN` must name the release key and
+   `Signer #1 certificate SHA-256 digest` must be the number of the release
+   certificate, the same at every release. For the bundle, the line `SHA256:`
+   is that number in capitals with colons. `CN=Android Debug` is a
+   debug-signed build: it is not published, whatever else is right with it.
+8. **Tag** the commit `v1.2.0` and publish the files with their SHA-256 sums.
 
 ## The relay program inside the app
 
