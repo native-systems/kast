@@ -1248,31 +1248,249 @@ fn fingerprint(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_uppercase()
 }
 
-/// Run gpg with `input` on its standard input; its output and status lines.
-fn gpg(args: &[&str], input: &[u8]) -> AnyResult<(Vec<u8>, String)> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    let mut child = Command::new("gpg")
-        .args(["--batch", "--quiet", "--status-fd", "2"])
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("cannot run gpg: {e}"))?;
-    let mut stdin = child.stdin.take().ok_or("gpg has no input")?;
-    let input = input.to_vec();
-    // Written from a thread, so a large output cannot block the write
-    let writer = std::thread::spawn(move || stdin.write_all(&input));
-    let out = child.wait_with_output()?;
-    let _ = writer.join();
-    let status = String::from_utf8_lossy(&out.stderr).into_owned();
-    if !out.status.success() {
-        let why =
-            status.lines().rfind(|l| !l.starts_with("[GNUPG:]")).unwrap_or("gpg failed").to_owned();
-        return Err(why.into());
+/// The most a message under the OpenPGP layer may open to. What the layer
+/// holds is a message's text and the description of its picture, which
+/// have to fit in one value of a record with the rest; a compressed
+/// OpenPGP message of a kilobyte can expand to hundreds of megabytes.
+const PGP_PLAIN_MOST: usize = 64 * 1024;
+/// The most an OpenPGP message may measure, armored.
+const PGP_ARMOR_MOST: usize = 256 * 1024;
+/// The most that is kept of gpg's status lines, and of its log.
+const GPG_SAID_MOST: usize = 64 * 1024;
+
+/// What a run of gpg gave: each from a pipe of its own, so that nothing in
+/// its log, which can quote what a message contains, is taken for a status
+/// line.
+struct GpgRun {
+    /// Whether gpg ended without an error
+    ok: bool,
+    out: Vec<u8>,
+    /// The lines of `--status-fd`, without their `[GNUPG:] ` in front
+    status: Vec<String>,
+    /// What gpg wrote for people to read
+    log: String,
+}
+
+impl GpgRun {
+    /// The last thing gpg said, for an error message.
+    fn why(&self) -> String {
+        self.log.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("gpg failed").trim().to_owned()
     }
-    Ok((out.stdout, status))
+}
+
+#[cfg(unix)]
+extern "C" {
+    /// Of the C library that std links: makes `newfd` a copy of `oldfd`
+    /// that stays open when the process becomes another program.
+    fn dup2(oldfd: std::ffi::c_int, newfd: std::ffi::c_int) -> std::ffi::c_int;
+}
+
+/// Read a pipe to its end and keep at most `most` bytes of it.
+fn read_capped(mut from: impl std::io::Read, most: usize) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let mut buf = [0u8; 8192];
+    while let Ok(n @ 1..) = from.read(&mut buf) {
+        let room = most - kept.len();
+        kept.extend_from_slice(&buf[..n.min(room)]);
+    }
+    kept
+}
+
+/// Run gpg with `input` on its standard input. Its output is read as far
+/// as `most` bytes; if there is more, gpg is stopped and that is an error.
+/// It never contacts a key server or any other host: a message decides
+/// neither what is looked up nor where. `home` is the keyring to use
+/// instead of the user's own.
+#[cfg(unix)]
+fn gpg(
+    home: Option<&std::path::Path>,
+    args: &[&str],
+    input: &[u8],
+    most: usize,
+) -> AnyResult<GpgRun> {
+    use std::io::{Read, Write};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    // The status lines get a pipe of their own, which gpg finds under a
+    // number that none of its other pipes has
+    let (status_end, status_start) = std::io::pipe()?;
+    let ours = status_start.as_raw_fd();
+    let theirs = if ours == 3 { 4 } else { 3 };
+    let mut command = Command::new("gpg");
+    command
+        .args(["--batch", "--quiet", "--no-tty"])
+        .args(["--no-auto-key-retrieve", "--no-auto-key-locate", "--disable-dirmngr"])
+        .args(["--status-fd", &theirs.to_string()]);
+    if let Some(home) = home {
+        command.arg("--homedir").arg(home);
+    }
+    command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // SAFETY: the closure runs in the new process before it becomes gpg,
+    // and calls only dup2, which is safe there (async-signal-safe); the
+    // pipe's end is open for as long as `status_start` lives, past spawn.
+    unsafe {
+        command.pre_exec(move || {
+            if dup2(ours, theirs) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn().map_err(|e| format!("cannot run gpg: {e}"))?;
+    // Ours must close, or the pipe would never end
+    drop(status_start);
+    drop(command);
+    let mut stdin = child.stdin.take().ok_or("gpg has no input")?;
+    let mut stdout = child.stdout.take().ok_or("gpg has no output")?;
+    let stderr = child.stderr.take().ok_or("gpg has no log")?;
+    let input = input.to_vec();
+    // Each pipe has a thread, so that none of them can fill up and stop gpg
+    let writer = std::thread::spawn(move || stdin.write_all(&input));
+    let status = std::thread::spawn(move || read_capped(status_end, GPG_SAID_MOST));
+    let log = std::thread::spawn(move || read_capped(stderr, GPG_SAID_MOST));
+    let mut out = Vec::new();
+    let read = (&mut stdout).take(most as u64 + 1).read_to_end(&mut out);
+    let too_much = out.len() > most;
+    if too_much || read.is_err() {
+        let _ = child.kill();
+    }
+    drop(stdout);
+    let ended = child.wait()?;
+    let _ = writer.join();
+    let status = status.join().unwrap_or_default();
+    let log = log.join().unwrap_or_default();
+    if too_much {
+        return Err("it is larger than a message can be".into());
+    }
+    read?;
+    Ok(GpgRun {
+        ok: ended.success(),
+        out,
+        status: String::from_utf8_lossy(&status)
+            .lines()
+            .filter_map(|line| line.strip_prefix("[GNUPG:] "))
+            .map(str::to_owned)
+            .collect(),
+        log: String::from_utf8_lossy(&log).into_owned(),
+    })
+}
+
+#[cfg(not(unix))]
+fn gpg(
+    _home: Option<&std::path::Path>,
+    _args: &[&str],
+    _input: &[u8],
+    _most: usize,
+) -> AnyResult<GpgRun> {
+    Err("the OpenPGP layer needs gpg on a Unix system".into())
+}
+
+/// Whether this is a key's full fingerprint, as `fingerprint` leaves it.
+fn is_fingerprint(text: &str) -> bool {
+    text.len() >= 40 && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Sign `plain` with our key and encrypt it to the key `to`, armored.
+fn pgp_seal(
+    home: Option<&std::path::Path>,
+    to: &str,
+    signer: Option<&str>,
+    plain: &[u8],
+) -> AnyResult<String> {
+    let to = fingerprint(to);
+    if !is_fingerprint(&to) {
+        return Err("the contact's OpenPGP key is not set by its fingerprint".into());
+    }
+    let mut args = vec!["--armor", "--trust-model", "always", "--sign", "--encrypt", "-r", &to];
+    if let Some(signer) = signer {
+        args.extend(["-u", signer]);
+    }
+    let run = gpg(home, &args, plain, PGP_ARMOR_MOST)?;
+    if !run.ok {
+        return Err(run.why().into());
+    }
+    Ok(String::from_utf8(run.out)?)
+}
+
+/// Decrypt an OpenPGP message and return what it held, if and only if it
+/// was encrypted to a key of ours and signed by the key `want`, a full
+/// fingerprint.
+fn pgp_open(home: Option<&std::path::Path>, armored: &str, want: &str) -> AnyResult<Vec<u8>> {
+    if armored.len() > PGP_ARMOR_MOST {
+        return Err("it is larger than a message can be".into());
+    }
+    let most = PGP_PLAIN_MOST.to_string();
+    let run = gpg(home, &["--max-output", &most, "--decrypt"], armored.as_bytes(), PGP_PLAIN_MOST)?;
+    if !run.ok {
+        // gpg's own limit stops it after exactly that much, and what it
+        // says of it is in the user's language
+        if run.out.len() >= PGP_PLAIN_MOST {
+            return Err("it is larger than a message can be".into());
+        }
+        return Err(run.why().into());
+    }
+    pgp_verdict(&run.status, want)?;
+    Ok(run.out)
+}
+
+/// What gpg's status lines say about a message it decrypted. gpg ends
+/// without an error for a message that was only signed, and for one signed
+/// by a key that has expired or was revoked, and it says `VALIDSIG` for
+/// those too: each line that matters is looked at.
+fn pgp_verdict(status: &[String], want: &str) -> Result<(), String> {
+    let want = fingerprint(want);
+    if !is_fingerprint(&want) {
+        return Err("the contact's OpenPGP key is not set by its fingerprint".into());
+    }
+    let word = |line: &'_ String| line.split(' ').next().unwrap_or("").to_owned();
+    let words: Vec<String> = status.iter().map(word).collect();
+    let count = |name: &str| words.iter().filter(|w| *w == name).count();
+    let place = |name: &str| words.iter().position(|w| w == name);
+    for (refused, why) in [
+        ("BADSIG", "its signature is not good"),
+        ("ERRSIG", "its signature could not be checked"),
+        ("EXPSIG", "its signature has expired"),
+        ("EXPKEYSIG", "it is signed with a key that has expired"),
+        ("REVKEYSIG", "it is signed with a key that was revoked"),
+        ("DECRYPTION_FAILED", "it could not be decrypted"),
+        ("NODATA", "it is not an OpenPGP message"),
+    ] {
+        if count(refused) > 0 {
+            return Err(why.into());
+        }
+    }
+    // Encrypted, to a key whose secret half is in our keyring: a session
+    // key came out of public-key decryption, and decryption ended well
+    let (Some(begin), Some(end)) = (place("BEGIN_DECRYPTION"), place("END_DECRYPTION")) else {
+        return Err("it is not encrypted".into());
+    };
+    let once = ["BEGIN_DECRYPTION", "END_DECRYPTION", "DECRYPTION_OKAY"];
+    if once.iter().any(|name| count(name) != 1)
+        || !place("DECRYPTION_KEY").is_some_and(|k| k < begin)
+    {
+        return Err("it is not encrypted to a key of ours".into());
+    }
+    // Signed, once, and what was signed is what was encrypted: one text,
+    // and it and its signature lie inside the decryption
+    let inside = |name: &str| place(name).is_some_and(|at| begin < at && at < end);
+    if count("NEWSIG") == 0 || count("GOODSIG") == 0 {
+        return Err("it is not signed".into());
+    }
+    let single = ["NEWSIG", "GOODSIG", "VALIDSIG", "PLAINTEXT"];
+    if single.iter().any(|name| count(name) != 1 || !inside(name)) {
+        return Err("it is not one signed and encrypted message".into());
+    }
+    // VALIDSIG names the key that signed first and its primary key last
+    let valid = status.iter().find(|line| word(line) == "VALIDSIG").map(|line| {
+        let fields: Vec<&str> = line.split(' ').skip(1).collect();
+        fields.first().is_some_and(|f| f.eq_ignore_ascii_case(&want))
+            || fields.last().is_some_and(|f| f.eq_ignore_ascii_case(&want))
+    });
+    if valid != Some(true) {
+        return Err("it is not signed with the contact's OpenPGP key".into());
+    }
+    Ok(())
 }
 
 /// The key of a shared-secret layer: Argon2id over the secret, salted with
@@ -1315,17 +1533,8 @@ fn seal_extra(
     let kind = conf.kind.as_str();
     if kind == "pgp" {
         let to = conf.peer_key.as_deref().ok_or("the contact's OpenPGP key is not set")?;
-        let mut args = vec!["--armor", "--trust-model", "always", "--sign", "--encrypt", "-r", to];
-        if let Some(signer) = conf.signer.as_deref() {
-            args.extend(["-u", signer]);
-        }
-        let (out, _) = gpg(&args, &inner)?;
-        return Ok(Extra {
-            t: "pgp".into(),
-            n: String::new(),
-            e: String::new(),
-            d: String::from_utf8(out)?,
-        });
+        let d = pgp_seal(None, to, conf.signer.as_deref(), &inner)?;
+        return Ok(Extra { t: "pgp".into(), n: String::new(), e: String::new(), d });
     }
     let crypto = api.crypto()?;
     let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
@@ -1366,17 +1575,8 @@ fn open_extra(
         format!("it uses extra encryption ({kind}) that is not set up for this contact")
     })?;
     let (plain, note) = if x.t == "pgp" {
-        let (out, status) = gpg(&["--decrypt"], x.d.as_bytes())?;
-        let want = fingerprint(conf.peer_key.as_deref().unwrap_or(""));
-        // VALIDSIG names the signing key and, last, its primary key
-        let signed = !want.is_empty()
-            && status.lines().any(|l| {
-                l.starts_with("[GNUPG:] VALIDSIG ") && l.split(' ').skip(2).any(|f| f == want)
-            });
-        if !signed {
-            return Err("it is not signed with the contact's OpenPGP key".into());
-        }
-        (out, "OpenPGP, signature good".to_owned())
+        let out = pgp_open(None, &x.d, conf.peer_key.as_deref().unwrap_or(""))?;
+        (out, "OpenPGP, encrypted to you and signed by the contact".to_owned())
     } else {
         let crypto = api.crypto()?;
         let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
@@ -4802,5 +5002,302 @@ mod record_tests {
 
         node.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod pgp_tests {
+    use super::*;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    const ALICE: &str = "301852EFAB1DB6EC4A2A289E5CFA228F927199D2";
+    const BOB: &str = "3F93D85025B2D3982B911D7E03A8C3CEAE690846";
+
+    fn lines(status: &[&str]) -> Vec<String> {
+        status.iter().map(|line| (*line).to_owned()).collect()
+    }
+
+    /// What gpg 2.4.7 says for a message Bob signed and encrypted to Alice.
+    fn good() -> Vec<&'static str> {
+        vec![
+            "ENC_TO D3CE6437708AF109 18 0",
+            "KEY_CONSIDERED 301852EFAB1DB6EC4A2A289E5CFA228F927199D2 0",
+            "DECRYPTION_KEY F959E5693083DBEDB098C78ED3CE6437708AF109 301852EFAB1DB6EC4A2A289E5CFA228F927199D2 u",
+            "BEGIN_DECRYPTION",
+            "DECRYPTION_INFO 2 9 0",
+            "PLAINTEXT 62 1798237416 ",
+            "PLAINTEXT_LENGTH 33",
+            "NEWSIG",
+            "KEY_CONSIDERED 3F93D85025B2D3982B911D7E03A8C3CEAE690846 0",
+            "SIG_ID zJEGnGjzW53lBn1dOKs2a9oa1DM 2026-12-25 1798237416",
+            "GOODSIG 03A8C3CEAE690846 Bob <bob@kast.test>",
+            "VALIDSIG 3F93D85025B2D3982B911D7E03A8C3CEAE690846 2026-12-25 1798237416 0 4 0 22 10 00 3F93D85025B2D3982B911D7E03A8C3CEAE690846",
+            "TRUST_UNDEFINED 0 pgp",
+            "DECRYPTION_OKAY",
+            "GOODMDC",
+            "END_DECRYPTION",
+        ]
+    }
+
+    /// The good transcript with one line replaced by others.
+    fn but(line: &str, with: &[&'static str]) -> Vec<String> {
+        let mut out = Vec::new();
+        for kept in good() {
+            if kept.starts_with(line) {
+                out.extend(with.iter().map(|w| (*w).to_owned()));
+            } else {
+                out.push(kept.to_owned());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_signed_and_encrypted_message_is_taken() {
+        assert_eq!(pgp_verdict(&lines(&good()), BOB), Ok(()));
+        assert_eq!(
+            pgp_verdict(&lines(&good()), "3f93 d850 25b2 d398 2b91  1d7e 03a8 c3ce ae69 0846"),
+            Ok(())
+        );
+        // Signed with a subkey: the contact is known by the primary key
+        let sub = but(
+            "VALIDSIG",
+            &["VALIDSIG AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA 2026-12-25 1798237416 0 4 0 22 10 00 3F93D85025B2D3982B911D7E03A8C3CEAE690846"],
+        );
+        assert_eq!(pgp_verdict(&sub, BOB), Ok(()));
+    }
+
+    #[test]
+    fn the_signer_must_be_the_contact() {
+        assert!(pgp_verdict(&lines(&good()), ALICE).is_err());
+        assert!(pgp_verdict(&lines(&good()), "").is_err());
+        assert!(pgp_verdict(&lines(&good()), "03A8C3CEAE690846").is_err());
+        // A fingerprint somewhere else in the line is not the signer
+        let elsewhere = but(
+            "VALIDSIG",
+            &["VALIDSIG AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA 2026-12-25 3F93D85025B2D3982B911D7E03A8C3CEAE690846 0 4 0 22 10 00 BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"],
+        );
+        assert!(pgp_verdict(&elsewhere, BOB).is_err());
+    }
+
+    #[test]
+    fn a_signature_gpg_marks_down_is_refused_though_it_says_validsig() {
+        // As gpg prints them, with exit status 0 for the first two
+        let expired = but("GOODSIG", &["KEYEXPIRED 1798237433", "EXPKEYSIG 03A8C3CEAE690846 Bob"]);
+        let revoked = but("GOODSIG", &["REVKEYSIG 03A8C3CEAE690846 Bob"]);
+        let old = but("GOODSIG", &["EXPSIG 03A8C3CEAE690846 Bob"]);
+        let bad = but("GOODSIG", &["BADSIG 03A8C3CEAE690846 Bob"]);
+        let unknown = but("GOODSIG", &["ERRSIG 03A8C3CEAE690846 22 10 00 1798237436 9 -"]);
+        for status in [expired, revoked, old, bad, unknown] {
+            assert!(status.iter().any(|l| l.starts_with("VALIDSIG")));
+            assert!(pgp_verdict(&status, BOB).is_err(), "{status:?}");
+        }
+        // A good signature next to one that is not
+        let mut two = lines(&good());
+        two.insert(13, "BADSIG 03A8C3CEAE690846 Bob".into());
+        assert!(pgp_verdict(&two, BOB).is_err());
+    }
+
+    #[test]
+    fn a_message_that_was_not_encrypted_to_us_is_refused() {
+        // Only signed: gpg --decrypt prints it and ends without an error
+        let signed_only: Vec<String> = lines(&good())
+            .into_iter()
+            .filter(|l| l.starts_with("PLAINTEXT") || l.contains("SIG"))
+            .collect();
+        assert_eq!(pgp_verdict(&signed_only, BOB), Err("it is not encrypted".into()));
+        // Encrypted with a passphrase, not to a key
+        let symmetric = but("DECRYPTION_KEY", &["NEED_PASSPHRASE_SYM 9 3 10"]);
+        assert!(pgp_verdict(&symmetric, BOB).is_err());
+        // Encrypted but not signed
+        let unsigned: Vec<String> =
+            lines(&good()).into_iter().filter(|l| !l.contains("SIG")).collect();
+        assert_eq!(pgp_verdict(&unsigned, BOB), Err("it is not signed".into()));
+        // An encrypted message from anyone, then a signed one that was
+        // never encrypted: the signature lies outside the decryption
+        let mut appended: Vec<String> =
+            lines(&good()).into_iter().filter(|l| !l.contains("SIG")).collect();
+        appended.extend(lines(&[
+            "NEWSIG",
+            "GOODSIG 03A8C3CEAE690846 Bob <bob@kast.test>",
+            "VALIDSIG 3F93D85025B2D3982B911D7E03A8C3CEAE690846 2026-12-25 1798237416 0 4 0 22 10 00 3F93D85025B2D3982B911D7E03A8C3CEAE690846",
+        ]));
+        assert!(pgp_verdict(&appended, BOB).is_err());
+        let failed = but("DECRYPTION_OKAY", &["DECRYPTION_FAILED"]);
+        assert!(pgp_verdict(&failed, BOB).is_err());
+        assert!(pgp_verdict(&[], BOB).is_err());
+    }
+
+    /// A keyring of its own with one key pair, for a person in a test.
+    struct Ring {
+        home: PathBuf,
+        fpr: String,
+    }
+
+    fn tool(home: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut child = Command::new("gpg")
+            .args(["--batch", "--quiet", "--no-tty", "--homedir"])
+            .arg(home)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let input = input.to_vec();
+        let writer = std::thread::spawn(move || stdin.write_all(&input));
+        let out = child.wait_with_output().unwrap();
+        let _ = writer.join();
+        out.stdout
+    }
+
+    impl Ring {
+        fn new(base: &Path, name: &str, expires: &str) -> Ring {
+            let home = base.join(name);
+            private_dir(&home).unwrap();
+            let who = format!("{name} <{name}@kast.test>");
+            let make = ["--pinentry-mode", "loopback", "--passphrase", ""];
+            tool(
+                &home,
+                &[&make[..], &["--quick-generate-key", &who, "default", "default", expires]]
+                    .concat(),
+                b"",
+            );
+            let listed =
+                String::from_utf8(tool(&home, &["--list-keys", "--with-colons"], b"")).unwrap();
+            let fpr = listed
+                .lines()
+                .find(|l| l.starts_with("fpr:"))
+                .and_then(|l| l.split(':').nth(9))
+                .expect("gpg made no key")
+                .to_owned();
+            Ring { home, fpr }
+        }
+
+        /// Give our public key to someone else's keyring.
+        fn known_to(&self, other: &Ring) {
+            let public = tool(&self.home, &["--export", &self.fpr], b"");
+            tool(&other.home, &["--import"], &public);
+        }
+    }
+
+    impl Drop for Ring {
+        fn drop(&mut self) {
+            let _ = Command::new("gpgconf")
+                .arg("--homedir")
+                .arg(&self.home)
+                .args(["--kill", "all"])
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+
+    #[test]
+    fn gpg_opens_only_what_was_encrypted_to_us_and_signed_by_the_contact() {
+        if Command::new("gpg").arg("--version").stdout(Stdio::null()).status().is_err() {
+            eprintln!("gpg is not installed: not tested");
+            return;
+        }
+        let mut raw = [0u8; 4];
+        getrandom::getrandom(&mut raw).unwrap();
+        // Short: gpg's agent listens on a socket under this path
+        let base =
+            std::env::temp_dir().join(format!("kast-pgp-{}", data_encoding::HEXLOWER.encode(&raw)));
+        private_dir(&base).unwrap();
+        let plain = br#"{"c":"conv","seq":1,"text":"hi"}"#;
+        {
+            let alice = Ring::new(&base, "alice", "never");
+            let bob = Ring::new(&base, "bob", "never");
+            alice.known_to(&bob);
+            bob.known_to(&alice);
+            let (a, b) = (Some(alice.home.as_path()), Some(bob.home.as_path()));
+
+            // The layer as it is meant: Bob seals, Alice opens
+            let sealed = pgp_seal(b, &alice.fpr, None, plain).unwrap();
+            assert!(sealed.starts_with("-----BEGIN PGP MESSAGE-----"));
+            assert_eq!(pgp_open(a, &sealed, &bob.fpr).unwrap(), plain);
+            // Signed by Bob, when the contact's key is another one
+            assert!(pgp_open(a, &sealed, &alice.fpr).is_err());
+            // Encrypted to someone else: Bob himself
+            let to_bob = pgp_seal(b, &bob.fpr, None, plain).unwrap();
+            assert!(pgp_open(a, &to_bob, &bob.fpr).is_err());
+            // A recipient who is not in the keyring is not looked up anywhere
+            assert!(pgp_seal(b, "0123456789ABCDEF0123456789ABCDEF01234567", None, plain).is_err());
+            assert!(pgp_seal(b, "bob@kast.test", None, plain).is_err());
+
+            // Signed by Bob but never encrypted
+            let signed = String::from_utf8(tool(&bob.home, &["--armor", "--sign"], plain)).unwrap();
+            let refused = pgp_open(a, &signed, &bob.fpr).unwrap_err().to_string();
+            assert_eq!(refused, "it is not encrypted");
+            // Encrypted to Alice but not signed
+            let args = ["--armor", "--trust-model", "always", "--encrypt", "-r", &alice.fpr];
+            let unsigned = String::from_utf8(tool(&bob.home, &args, plain)).unwrap();
+            let refused = pgp_open(a, &unsigned, &bob.fpr).unwrap_err().to_string();
+            assert_eq!(refused, "it is not signed");
+            // An encrypted message from anyone, with Bob's signed text after it
+            let empty =
+                tool(&bob.home, &["--trust-model", "always", "--encrypt", "-r", &alice.fpr], b"");
+            let glued = [empty, tool(&bob.home, &["--sign"], plain)].concat();
+            let armored = String::from_utf8(tool(&bob.home, &["--enarmor"], &glued)).unwrap();
+            assert!(pgp_open(a, &armored, &bob.fpr).is_err());
+
+            // Signed by a key Alice does not have: nothing is fetched
+            let eve = Ring::new(&base, "eve", "never");
+            alice.known_to(&eve);
+            let by_eve = pgp_seal(Some(eve.home.as_path()), &alice.fpr, None, plain).unwrap();
+            assert!(pgp_open(a, &by_eve, &eve.fpr).is_err());
+
+            // Signed by a key that was revoked since
+            let dave = Ring::new(&base, "dave", "never");
+            alice.known_to(&dave);
+            dave.known_to(&alice);
+            let by_dave = pgp_seal(Some(dave.home.as_path()), &alice.fpr, None, plain).unwrap();
+            assert_eq!(pgp_open(a, &by_dave, &dave.fpr).unwrap(), plain);
+            let revocation = dave.home.join("openpgp-revocs.d").join(format!("{}.rev", dave.fpr));
+            let revocation =
+                std::fs::read_to_string(revocation).unwrap().replace(":-----BEGIN", "-----BEGIN");
+            tool(&alice.home, &["--import"], revocation.as_bytes());
+            let refused = pgp_open(a, &by_dave, &dave.fpr).unwrap_err().to_string();
+            assert_eq!(refused, "it is signed with a key that was revoked");
+
+            // Signed by a key that has expired since
+            let carol = Ring::new(&base, "carol", "seconds=3");
+            alice.known_to(&carol);
+            carol.known_to(&alice);
+            let by_carol = pgp_seal(Some(carol.home.as_path()), &alice.fpr, None, plain).unwrap();
+            std::thread::sleep(Duration::from_secs(4));
+            let refused = pgp_open(a, &by_carol, &carol.fpr).unwrap_err().to_string();
+            assert_eq!(refused, "it is signed with a key that has expired");
+
+            // A small message that opens to far more than a message holds:
+            // gpg is stopped, not waited for
+            let zeros = vec![0u8; 64 * 1024 * 1024];
+            let args = [
+                "--armor",
+                "--trust-model",
+                "always",
+                "--compress-algo",
+                "bzip2",
+                "-z",
+                "9",
+                "--sign",
+                "--encrypt",
+                "-r",
+                &alice.fpr,
+            ];
+            let bomb = String::from_utf8(tool(&bob.home, &args, &zeros)).unwrap();
+            assert!(bomb.len() < 16 * 1024, "{}", bomb.len());
+            let started = Instant::now();
+            let refused = pgp_open(a, &bomb, &bob.fpr).unwrap_err().to_string();
+            assert_eq!(refused, "it is larger than a message can be");
+            assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+            // And the cap is ours too, should gpg's own not hold
+            let run = gpg(a, &["--decrypt"], bomb.as_bytes(), 1000);
+            assert!(run.is_err());
+        }
+        let _ = std::fs::remove_dir_all(base);
     }
 }
