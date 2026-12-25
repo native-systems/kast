@@ -523,6 +523,12 @@ struct RelayCtl {
 /// Start of the address of a blob held in the conversation's relay channel
 const IN_RELAY: &str = "relay:";
 
+/// How long a relay may take to accept a connection, to send or take the
+/// next bytes, and to answer a request altogether.
+const RELAY_CONNECT: Duration = Duration::from_secs(15);
+const RELAY_IDLE: Duration = Duration::from_secs(30);
+const RELAY_WHOLE: Duration = Duration::from_secs(120);
+
 /// One request to a relay: the status and the body of its answer.
 async fn relay_call(
     method: &'static str,
@@ -531,51 +537,64 @@ async fn relay_call(
     setup_key: Option<String>,
     body: Option<Vec<u8>>,
 ) -> AnyResult<(u16, Vec<u8>)> {
-    let done = tokio::task::spawn_blocking(move || -> Result<(u16, Vec<u8>), String> {
-        use std::io::Read;
-        // A relay that is a Tor hidden service is reached through a Tor
-        // client on this machine, named in KAST_TOR (such as 127.0.0.1:9050)
-        let host = url.split('/').nth(2).unwrap_or("");
-        let host = host.rsplit_once(':').map_or(host, |(name, _port)| name);
-        let agent = if host.to_ascii_lowercase().ends_with(".onion") {
-            let tor = std::env::var("KAST_TOR").map_err(|_| {
-                "relay: an .onion address needs Tor; set KAST_TOR to its SOCKS port, \
-                 such as 127.0.0.1:9050"
-                    .to_string()
-            })?;
-            let proxy =
-                ureq::Proxy::new(format!("socks5://{tor}")).map_err(|e| format!("relay: {e}"))?;
-            ureq::AgentBuilder::new().proxy(proxy).build()
-        } else {
-            ureq::agent()
-        };
-        let mut req = agent
-            .request(method, &url)
-            .timeout(Duration::from_secs(120))
-            .set("Authorization", &format!("Bearer {secret}"));
-        if let Some(key) = &setup_key {
-            req = req.set("X-Kast-Setup", key);
-        }
-        let reply = match body {
-            Some(body) => req.set("Content-Type", "application/octet-stream").send_bytes(&body),
-            None => req.call(),
-        };
-        let reply = match reply {
-            Ok(r) => r,
-            Err(ureq::Error::Status(_, r)) => r,
-            Err(e) => return Err(format!("relay: {e}")),
-        };
-        let status = reply.status();
-        let mut out = Vec::new();
-        reply
-            .into_reader()
-            .take(MAX_MEDIA + 1024)
-            .read_to_end(&mut out)
-            .map_err(|e| e.to_string())?;
-        Ok((status, out))
+    let done = tokio::task::spawn_blocking(move || {
+        relay_request(method, &url, &secret, setup_key.as_deref(), body.as_deref(), RELAY_WHOLE)
     })
     .await??;
     Ok(done)
+}
+
+/// The request itself, on a thread that may wait: at most `whole` for all
+/// of it. The relay is the only kind of server this client connects to, and
+/// a redirect is an answer like any other, never followed.
+fn relay_request(
+    method: &str,
+    url: &str,
+    secret: &str,
+    setup_key: Option<&str>,
+    body: Option<&[u8]>,
+    whole: Duration,
+) -> Result<(u16, Vec<u8>), String> {
+    use std::io::Read;
+    // A relay that is a Tor hidden service is reached through a Tor
+    // client on this machine, named in KAST_TOR (such as 127.0.0.1:9050)
+    let host = url.split('/').nth(2).unwrap_or("");
+    let host = host.rsplit_once(':').map_or(host, |(name, _port)| name);
+    let agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout_read(RELAY_IDLE)
+        .timeout_write(RELAY_IDLE)
+        .timeout(whole);
+    let agent = if host.to_ascii_lowercase().ends_with(".onion") {
+        let tor = std::env::var("KAST_TOR").map_err(|_| {
+            "relay: an .onion address needs Tor; set KAST_TOR to its SOCKS port, \
+             such as 127.0.0.1:9050"
+                .to_string()
+        })?;
+        let proxy =
+            ureq::Proxy::new(format!("socks5://{tor}")).map_err(|e| format!("relay: {e}"))?;
+        // A circuit to a hidden service takes a while to build
+        agent.timeout_connect(RELAY_CONNECT * 4).proxy(proxy).build()
+    } else {
+        agent.timeout_connect(RELAY_CONNECT).build()
+    };
+    let mut req = agent.request(method, url).set("Authorization", &format!("Bearer {secret}"));
+    if let Some(key) = setup_key {
+        req = req.set("X-Kast-Setup", key);
+    }
+    let reply = match body {
+        Some(body) => req.set("Content-Type", "application/octet-stream").send_bytes(body),
+        None => req.call(),
+    };
+    let reply = match reply {
+        Ok(r) => r,
+        Err(ureq::Error::Status(_, r)) => r,
+        Err(e) => return Err(format!("relay: {e}")),
+    };
+    let status = reply.status();
+    let mut out = Vec::new();
+    reply.into_reader().take(MAX_MEDIA + 1024).read_to_end(&mut out).map_err(|e| e.to_string())?;
+    Ok((status, out))
 }
 
 /// Leave an encrypted blob in the relay channel; returns its address.
@@ -1586,21 +1605,9 @@ async fn fetch_picture(node: &Node, m: &Media, relay: Option<&RelayConf>) -> Any
             return Err(format!("the relay answered {status}").into());
         }
         out
-    } else if m.u.starts_with("http://") || m.u.starts_with("https://") {
-        let url = m.u.clone();
-        tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
-            use std::io::Read;
-            let mut body = Vec::new();
-            let reply = ureq::get(&url).call().map_err(|e| format!("server: {e}"))?;
-            reply
-                .into_reader()
-                .take(MAX_MEDIA + 1024)
-                .read_to_end(&mut body)
-                .map_err(|e| e.to_string())?;
-            Ok(body)
-        })
-        .await??
     } else {
+        // Nothing else is ever fetched, an address on some server least of
+        // all: the sender of a message does not choose where we connect
         return Err("unknown kind of address".into());
     };
     let b64 = &data_encoding::BASE64;
@@ -1657,6 +1664,23 @@ fn safe_name(given: &str) -> String {
     }
 }
 
+/// The host of an `http://` or `https://` address, for showing only: cut
+/// out of the text and reduced to what a host name is made of. Before
+/// relays, a picture's address could be one on a server of the sender's
+/// choosing. This client connects to no such address.
+fn server_host(address: &str) -> Option<String> {
+    let lower = address.to_ascii_lowercase();
+    let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://"))?;
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or("");
+    let host = authority.rsplit('@').next().unwrap_or("");
+    let host: String = host
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || ".-:[]".contains(c) { c } else { '?' })
+        .take(80)
+        .collect();
+    Some(if host.is_empty() { "?".to_owned() } else { host })
+}
+
 /// Whether there is nothing to print: a deletion request, which is
 /// announced, or a message sent in place of one that could not be protected.
 fn silent(msg: &Message, from: &str) -> bool {
@@ -1697,14 +1721,18 @@ fn shown(node: &Node, msg: &Message, relay: Option<&RelayConf>) -> String {
     let Some(m) = &msg.m else {
         return format!("{answers}{}", msg.text);
     };
-    // Called from code that is not async: wait here for the fetch
-    let fetched = tokio::task::block_in_place(|| {
-        tokio::runtime::Handle::current().block_on(fetch_picture(node, m, relay))
-    });
     let what = if m.t == "file" { "file" } else { "picture" };
-    let picture = match fetched {
-        Ok(path) => format!("[{what} saved to {}]", path.display()),
-        Err(e) => format!("[{what} could not be fetched: {e}]"),
+    let picture = if let Some(host) = server_host(&m.u) {
+        format!("[{what} held by the server {host}: not fetched, this client connects to no server a message names]")
+    } else {
+        // Called from code that is not async: wait here for the fetch
+        let fetched = tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(fetch_picture(node, m, relay))
+        });
+        match fetched {
+            Ok(path) => format!("[{what} saved to {}]", path.display()),
+            Err(e) => format!("[{what} could not be fetched: {e}]"),
+        }
     };
     if msg.text.is_empty() {
         format!("{answers}{picture}")
@@ -3895,6 +3923,70 @@ mod tests {
         assert_eq!(safe_name("a\u{0}b;c.txt"), "ab_c.txt");
         assert_eq!(safe_name(".."), "file");
         assert_eq!(safe_name(""), "file");
+    }
+
+    #[test]
+    fn a_server_address_is_named_but_never_fetched() {
+        assert_eq!(server_host("https://example.org/a/b.jpg").as_deref(), Some("example.org"));
+        assert_eq!(server_host("HTTP://10.0.0.1:8080/x").as_deref(), Some("10.0.0.1:8080"));
+        assert_eq!(server_host("http://user:pw@host.example/").as_deref(), Some("host.example"));
+        assert_eq!(server_host("https://[::1]:9/x").as_deref(), Some("[::1]:9"));
+        // Nothing that could draw on the terminal survives
+        assert_eq!(server_host("http://evil\u{1b}[2J\nhost/x").as_deref(), Some("evil?[2j?host"));
+        assert_eq!(server_host("https://").as_deref(), Some("?"));
+        assert_eq!(server_host(&format!("http://{}", "a".repeat(500))).unwrap().len(), 80);
+        // Addresses this client does fetch are not servers
+        assert_eq!(server_host("veilid:VLD0:abc"), None);
+        assert_eq!(server_host("relay:0123"), None);
+        assert_eq!(server_host("ftp://example.org/"), None);
+    }
+
+    /// A server on this machine that takes one connection, reads the
+    /// request and answers with `reply`, or with nothing at all.
+    fn one_answer(reply: Option<String>) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let served = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 4096];
+            let n = stream.read(&mut request).unwrap_or(0);
+            match reply {
+                Some(reply) => stream.write_all(reply.as_bytes()).unwrap(),
+                // Hold the connection open and say nothing
+                None => std::thread::sleep(Duration::from_secs(4)),
+            }
+            String::from_utf8_lossy(&request[..n]).into_owned()
+        });
+        (address, served)
+    }
+
+    #[test]
+    fn a_relay_request_follows_no_redirect() {
+        // Where the redirect points: nothing may arrive there
+        let elsewhere = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        elsewhere.set_nonblocking(true).unwrap();
+        let target = format!("http://{}/metadata", elsewhere.local_addr().unwrap());
+        let (relay, served) = one_answer(Some(format!(
+            "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )));
+        let whole = Duration::from_secs(10);
+        let (status, body) =
+            relay_request("GET", &format!("{relay}/c/x/b/y"), "secret", None, None, whole).unwrap();
+        assert_eq!((status, body.len()), (302, 0));
+        let request = served.join().unwrap();
+        assert!(request.starts_with("GET /c/x/b/y "), "{request}");
+        assert!(elsewhere.accept().is_err(), "the redirect was followed");
+    }
+
+    #[test]
+    fn a_relay_that_says_nothing_does_not_hold_the_client() {
+        let (relay, _served) = one_answer(None);
+        let started = Instant::now();
+        let whole = Duration::from_secs(1);
+        let answer = relay_request("GET", &format!("{relay}/c/x"), "secret", None, None, whole);
+        assert!(answer.is_err());
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
     }
 
     #[test]
