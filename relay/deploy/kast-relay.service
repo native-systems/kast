@@ -1,6 +1,8 @@
 # /etc/systemd/system/kast-relay.service
-# Put the setup key in /etc/kast-relay.env as KAST_RELAY_SETUP_KEY=<your key>
-# and make that file readable by root only.
+# Put the setup key in /etc/kast-relay.env as KAST_RELAY_SETUP_KEY=<your key>.
+# Only root may read that file. Made like this, nobody else ever could:
+#   sudo install -m 600 /dev/null /etc/kast-relay.env
+#   sudoedit /etc/kast-relay.env
 #
 # As a Tor hidden service: add --onion to ExecStart, and take --listen out
 # if the hidden service is to be the only way in; the address is in the

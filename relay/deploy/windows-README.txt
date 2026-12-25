@@ -9,14 +9,22 @@ To run it
 
 1. Unpack this folder on a computer that stays on, for example to
    C:\kast-relay.
-2. Choose a setup key: a long phrase only you know. The app asks for it once.
-3. Open PowerShell in that folder and run:
+2. Make a setup key: a long random secret, which the app asks for once.
+   Open PowerShell in that folder. These three lines make a key and show it:
 
-     .\kast-relay.exe --setup-key "your setup key"
+     $b = New-Object byte[] 24
+     [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+     [Convert]::ToBase64String($b)
 
-   If Windows Firewall asks, allow it. The first start takes up to a minute
-   while it joins the network. It keeps its data in the folder
-   kast-relay-data, beside the program.
+   Keep it where only you can read it, in a password manager for example.
+3. Run the relay, with the key in its environment:
+
+     $env:KAST_RELAY_SETUP_KEY = Read-Host "Setup key"
+     .\kast-relay.exe
+
+   Paste the key when asked. If Windows Firewall asks, allow it. The first
+   start takes up to a minute while it joins the network. It keeps its data
+   in the folder kast-relay-data, beside the program.
 4. In Kast: Settings > Personal relay. Enter http:// then this computer's
    address then :8787, for example http://192.168.1.20:8787, and the setup
    key.
@@ -25,7 +33,8 @@ To reach it from anywhere, without touching your router
 
 Start it with --onion instead:
 
-     .\kast-relay.exe --onion --setup-key "your setup key"
+     $env:KAST_RELAY_SETUP_KEY = Read-Host "Setup key"
+     .\kast-relay.exe --onion
 
 It then joins the Tor network by itself and, after a minute or two, prints
 an address that ends in .onion. Enter that address in Kast as the relay's
@@ -48,5 +57,9 @@ Good to know
   network path could take over your account on the relay. For use outside
   your own network, use the .onion address, which Tor encrypts, or put an
   HTTPS reverse proxy in front of it.
+- Whoever has the setup key can use your relay. It can also be given on the
+  command line, as --setup-key "your setup key", but it then stays in
+  PowerShell's history and shows in the list of processes. The way above
+  keeps it out of both.
 - Leave the PowerShell window open: closing it stops the relay.
 - ".\kast-relay.exe --help" lists every option.

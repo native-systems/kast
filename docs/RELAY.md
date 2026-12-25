@@ -54,15 +54,22 @@ cargo build --release -p kast-relay
 sudo install target/release/kast-relay /usr/local/bin/
 ```
 
-Choose a setup key. Only people who know it can open an account or a
+Make a setup key. Only people who know it can open an account or a
 channel on your relay; without one, anybody who finds the relay can use its
-storage, and nobody can open an account.
+storage, and nobody can open an account. This makes a random one, in a file
+that only root can read from the moment it exists, and shows it (the key is
+what follows the `=`):
 
 ```
-head -c 24 /dev/urandom | base64 | sudo tee /etc/kast-relay.env >/dev/null
-sudo sed -i 's/^/KAST_RELAY_SETUP_KEY=/' /etc/kast-relay.env
-sudo chmod 600 /etc/kast-relay.env
+sudo install -m 600 /dev/null /etc/kast-relay.env
+echo "KAST_RELAY_SETUP_KEY=$(head -c 24 /dev/urandom | base64)" | sudo tee /etc/kast-relay.env >/dev/null
+sudo cat /etc/kast-relay.env
 ```
+
+The relay reads the key from its environment, which the service below fills
+from that file. `--setup-key <key>` gives it on the command line instead,
+where it stays in the shell's history and shows in the list of processes, to
+every user of the machine: use it for a trial at most.
 
 Run it as a service with [`relay/deploy/kast-relay.service`](../relay/deploy/kast-relay.service):
 
@@ -132,11 +139,17 @@ The Linux client does not use a personal relay; it always joins Veilid
 itself. It can still propose any relay to one contact, and answer an offer:
 
 ```
-kast relay bob https://relay.example.org --setup-key <key>    # propose
+read -rs KAST_RELAY_SETUP_KEY; export KAST_RELAY_SETUP_KEY    # paste the relay's setup key
+kast relay bob https://relay.example.org                       # propose
 kast relay alice accept                                        # on the other side
 kast relay bob                                                 # show the state
 kast relay bob off                                             # stop, and delete the channel
 ```
+
+The first line, for bash and zsh, takes the setup key without showing it and
+puts it in the environment, where `kast relay` looks for it. `--setup-key
+<key>` on the command line does the same and leaves the key in the shell's
+history.
 
 Each pair of contacts gets a channel of its own. Stopping a relay from
 either side deletes the channel and everything in it.

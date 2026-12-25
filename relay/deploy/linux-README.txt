@@ -12,10 +12,15 @@ To run it
      tar xzf kast-relay-linux-*.tar.gz
      cd kast-relay
 
-2. Choose a setup key: a long phrase only you know. The app asks for it once.
-3. Run:
+2. Make a setup key: a long random secret, which the app asks for once.
+   This makes one, in a file that only you can read, and shows it:
 
-     ./kast-relay --setup-key "your setup key"
+     (umask 077; head -c 24 /dev/urandom | base64 > setup-key)
+     cat setup-key
+
+3. Run the relay, with the key in its environment:
+
+     KAST_RELAY_SETUP_KEY=$(cat setup-key) ./kast-relay
 
    The first start takes up to a minute while it joins the network. It keeps
    its data in the folder kast-relay-data, where it was started.
@@ -27,7 +32,7 @@ To reach it from anywhere, without touching your router
 
 Start it with --onion instead:
 
-     ./kast-relay --onion --setup-key "your setup key"
+     KAST_RELAY_SETUP_KEY=$(cat setup-key) ./kast-relay --onion
 
 It then joins the Tor network by itself and, after a minute or two, prints
 an address that ends in .onion. Enter that address in Kast as the relay's
@@ -51,6 +56,10 @@ Good to know
   network path could take over your account on the relay. For use outside
   your own network, use the .onion address, which Tor encrypts, or put an
   HTTPS reverse proxy in front of it.
+- Whoever has the setup key can use your relay. It can also be given on the
+  command line, as --setup-key "your setup key", but it then stays in the
+  shell's history and shows in the list of processes, to everybody who uses
+  this computer. The way above keeps it out of both.
 - Closing the terminal stops the relay. To have it start with the computer,
   kast-relay.service in this folder is a systemd unit; its first lines say
   where the program and the setup key go.
