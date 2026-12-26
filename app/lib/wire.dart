@@ -1091,19 +1091,41 @@ PictureVerdict pictureVerdict((int, int)? size, {bool avatar = false}) {
       : PictureVerdict.show;
 }
 
-/// A file's name as its sender gave it, without any path, no longer than
-/// [maxFileNameLength]
+/// A file's name as its sender gave it, made safe to show and to save
+/// under: without any path; without control characters, or characters
+/// that are not shown or that turn the direction of the text around
+/// (U+202A–202E, U+2066–2069, U+200B–200F, U+FEFF and their kind), so
+/// that `invoice\u202Efdp.apk` reads as what it is; spaces single; and
+/// no longer than [maxFileNameLength], the extension kept, since that is
+/// what says what opens it.
 String cleanFileName(String raw) {
   final some = raw.length > 4096 ? raw.substring(raw.length - 4096) : raw;
-  final name = _cap(
-    some
-        .split(RegExp(r'[/\\]'))
-        .last
-        .replaceAll(RegExp(r'[\x00-\x1f]'), '')
-        .trim(),
-    maxFileNameLength,
-  );
-  return name.isEmpty || name == '.' || name == '..' ? 'file' : name;
+  final name = some
+      .split(RegExp(r'[/\\]'))
+      .last
+      .replaceAll(_spaces, ' ')
+      .replaceAll(_unseen, '')
+      .replaceAll(_joiners, '')
+      .trim();
+  final short = _capKeepingEnd(name, maxFileNameLength);
+  return short.isEmpty || short == '.' || short == '..' ? 'file' : short;
+}
+
+/// [name] in at most [max] characters: the middle gives way, the
+/// extension stays
+String _capKeepingEnd(String name, int max) {
+  final runes = name.runes.toList();
+  if (runes.length <= max) return name;
+  final dot = runes.lastIndexOf(0x2e);
+  // An extension is short; a dot far from the end is just a dot
+  final ext = dot > 0 && runes.length - dot <= 16
+      ? runes.sublist(dot)
+      : const <int>[];
+  return String.fromCharCodes([
+    ...runes.take(max - ext.length - 1),
+    0x2026,
+    ...ext,
+  ]);
 }
 
 /// A message, once decrypted: of a conversation or of a group
