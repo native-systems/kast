@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' show PlatformDispatcher;
@@ -1463,8 +1464,14 @@ class _ContactsPageState extends State<ContactsPage> {
         'Joining the conversation…',
         () => engine.acceptInvite(name, code),
       );
-      final c = engine.conversations.last;
-      if (context.mounted) _openChat(context, engine, c);
+      // The conversation this invite made, by the id the invite carries.
+      // Not whichever is last in the list: joining takes a while, and a
+      // group invitation or another join may have added one meanwhile.
+      final id = inviteId(code);
+      final c = engine.conversations
+          .where((o) => !o.isGroup && id != null && o.id == id)
+          .firstOrNull;
+      if (c != null && context.mounted) _openChat(context, engine, c);
     } on Object catch (e) {
       if (context.mounted) _showError(context, e);
     }
@@ -2090,6 +2097,19 @@ class _EmptyState extends StatelessWidget {
 // ----------------------------------------------------------------- invites
 
 /// Shows an invite as a QR code and turns into the chat once it is accepted.
+/// The id of the conversation that an invite code leads to, as the code
+/// itself says it; null if the code cannot be read
+String? inviteId(String code) {
+  try {
+    final j = jsonDecode(
+      utf8.decode(base64Url.decode(base64Url.normalize(code.trim()))),
+    );
+    return j is Map && j['id'] is String ? j['id'] as String : null;
+  } on Object {
+    return null;
+  }
+}
+
 /// Copy something that is a secret for now: an invite, until it is used.
 /// Android is told that it is one, and from version 13 does not show it in
 /// the preview that follows a copy; a minute later the app takes it off the

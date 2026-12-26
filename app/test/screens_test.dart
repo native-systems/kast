@@ -1143,6 +1143,23 @@ void main() {
     await _close(tester);
   });
 
+  test('an invite says which conversation it makes', () {
+    String code(Object what) =>
+        base64Url.encode(utf8.encode(jsonEncode(what))).replaceAll('=', '');
+    // As the engine reads it: the id the invite carries
+    expect(
+      inviteId(code({'id': 'conv-new', 'k': 'x', 'w': 'y', 'n': 128})),
+      'conv-new',
+    );
+    expect(inviteId('  ${code({'id': 'conv-new'})}\n'), 'conv-new');
+    // Not a code, or one without an id: nothing is opened on a guess
+    expect(inviteId('not an invite'), isNull);
+    expect(inviteId(code({'k': 'x'})), isNull);
+    expect(inviteId(code({'id': 7})), isNull);
+    expect(inviteId(code(['id'])), isNull);
+    expect(inviteId(''), isNull);
+  });
+
   test('message details say what protects a message, group key or not', () {
     Conversation group(GroupState state) => Conversation(
       name: 'Trip',
