@@ -5390,7 +5390,8 @@ class _Picture extends StatelessWidget {
               ? 'Picture on the Veilid network. Tap to fetch it.'
               : message.overRelay
               ? 'Picture held by a private relay. Tap to fetch it.'
-              : 'Picture held by ${message.mediaHost}. Tap to fetch it.',
+              : 'Picture held by the server ${message.mediaHost}, which its '
+                    'sender chose. It cannot be fetched.',
         ),
       );
     }
@@ -5741,7 +5742,7 @@ class _FileTile extends StatelessWidget {
         ? 'Could not fetch. Tap to try again.'
         : message.overVeilid || message.overRelay
         ? 'Tap to fetch'
-        : 'Held by ${message.mediaHost}. Tap to fetch.';
+        : 'Held by the server ${message.mediaHost}. Cannot be fetched.';
     return ClipRRect(
       borderRadius: shape,
       child: Material(

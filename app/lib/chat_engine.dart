@@ -428,6 +428,12 @@ class ChatMessage {
   /// For an attachment from before relays: the server holding it
   String get mediaHost => Uri.tryParse(_address)?.host ?? '';
 
+  /// Whether the attachment is held by a web server the sender chose, as
+  /// was done before relays. Nothing sends this any more and it is never
+  /// fetched: that would be the phone connecting, by its own address, to a
+  /// place a contact names.
+  bool get legacyHeld => media != null && !overVeilid && !overRelay;
+
   /// How the message travelled; shown when delivery details are turned on
   String info;
 
@@ -7360,7 +7366,7 @@ class ChatEngine extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    if (m.onDisk != null) {
+    if (m.onDisk != null || m.legacyHeld) {
       return;
     }
     m.fetching = true;
@@ -7368,9 +7374,8 @@ class ChatEngine extends ChangeNotifier {
     notifyListeners();
     try {
       final address = m._address;
-      final uri = Uri.parse(address);
       final Uint8List body;
-      var from = uri.host;
+      final String from;
       final sw = Stopwatch()..start();
       if (m.overVeilid) {
         from = 'the DHT';
@@ -7393,9 +7398,6 @@ class ChatEngine extends ChangeNotifier {
           _relayUri(c, '/b/$id'),
           headers: _relayAuth(c),
         );
-      } else if (uri.scheme == 'https' || uri.scheme == 'http') {
-        // From before relays: a server the sender chose
-        body = await _http('GET', uri);
       } else {
         throw const FormatException('unknown kind of address');
       }
