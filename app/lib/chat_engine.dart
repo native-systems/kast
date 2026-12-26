@@ -567,16 +567,19 @@ class GroupMember implements SeenState {
        tag = headTag(head),
        past = [...past.skip(max(0, past.length - _mostPast))];
 
-  factory GroupMember.fromJson(Map<String, dynamic> j) => GroupMember(
-    head: j['head'] as String,
-    name: _savedName(j['name']) ?? '',
-    seenFloor: (j['seen_floor'] as int?) ?? 0,
-    acked: (j['acked'] as int?) ?? 0,
-    left: (j['left'] as bool?) ?? false,
-    via: j['via'] as String?,
-    was: j['was'] as String?,
-    past: ((j['past'] as List?) ?? const []).whereType<String>().toList(),
-  )..seenExtra.addAll(((j['seen_extra'] as List?) ?? []).cast<int>());
+  factory GroupMember.fromJson(Map<String, dynamic> j) =>
+      GroupMember(
+          head: j['head'] as String,
+          name: _savedName(j['name']) ?? '',
+          seenFloor: (j['seen_floor'] as int?) ?? 0,
+          acked: (j['acked'] as int?) ?? 0,
+          left: (j['left'] as bool?) ?? false,
+          via: j['via'] as String?,
+          was: j['was'] as String?,
+          past: ((j['past'] as List?) ?? const []).whereType<String>().toList(),
+        )
+        ..seenExtra.addAll(((j['seen_extra'] as List?) ?? []).whereType<int>())
+        ..trimSeen();
 
   /// How many earlier records of a member are remembered: one for each
   /// time the group moved
@@ -891,7 +894,8 @@ class Conversation implements SeenState {
       );
     });
     c.ackedFloor = (j['acked_floor'] as int?) ?? 0;
-    c.seenExtra.addAll(((j['seen_extra'] as List?) ?? []).cast<int>());
+    c.seenExtra.addAll(((j['seen_extra'] as List?) ?? []).whereType<int>());
+    c.trimSeen();
     c.unread = (j['unread'] as int?) ?? 0;
     c.archived = (j['archived'] as bool?) ?? false;
     c.created = j['created'] as int?;
@@ -4428,8 +4432,18 @@ class ChatEngine extends ChangeNotifier {
     }
     if (msg.profile case final profile?) {
       await _saveProfile();
-      // Not awaited: fetching a picture must not hold up the messages
-      unawaited(_takeProfile(c, profile));
+      // Not awaited: fetching a picture must not hold up the messages.
+      // One at a time for a contact, and of several that wait only the
+      // newest: a run of profiles costs one fetch, not one each.
+      final turn = _profileTurn[c] = (_profileTurn[c] ?? 0) + 1;
+      _profileTaking[c] = (_profileTaking[c] ?? Future.value()).then((_) async {
+        if (_profileTurn[c] != turn) return;
+        try {
+          await _takeProfile(c, profile);
+        } on Object catch (e) {
+          _log('${c.name}: their profile was not taken: $e');
+        }
+      });
       return;
     }
     final ts = msg.ts;
@@ -6416,6 +6430,14 @@ class ChatEngine extends ChangeNotifier {
   }
 
   /// A contact told us their name and picture.
+  final Map<Conversation, int> _profileTurn = {};
+  final Map<Conversation, Future<void>> _profileTaking = {};
+
+  /// For tests: when the profiles received from [c] have been dealt with
+  @visibleForTesting
+  Future<void> profileTaken(Conversation c) =>
+      _profileTaking[c] ?? Future.value();
+
   Future<void> _takeProfile(Conversation c, ProfileCard p) async {
     c.peerName = p.name.isEmpty ? null : p.name;
     final media = p.media;
@@ -7154,6 +7176,11 @@ class ChatEngine extends ChangeNotifier {
     bool avatar = false,
   }) async {
     final media = m.media;
+    // What was stated is checked before anything is fetched; this is what
+    // came
+    if (plain.length > (avatar ? maxAvatarBytes : maxMediaBytes)) {
+      throw FormatException('larger than allowed: ${plain.length} bytes');
+    }
     if (media != null && !m.isFile) {
       // Not checked until it has been, whatever the message said before
       m.checked = false;

@@ -30,6 +30,13 @@ class WireError extends FormatException {
 /// a message, and everything that is added to one stays far from overflow.
 const maxSeq = 1 << 40;
 
+/// How many messages received ahead of a gap are remembered one by one.
+/// Out of order is a few messages, in passing; a writer who sends numbers
+/// with holes between them for ever would otherwise grow this list, which
+/// is saved with the profile, without end. Past this many, the oldest
+/// holes are given up: only that writer's own messages can be lost by it.
+const maxSeenExtra = 4096;
+
 /// Subkeys per side of a conversation, and of a group member's record: at
 /// least a header and one message, at most what Veilid gives one record
 /// (1024 subkeys, shared by the two sides of a conversation)
@@ -286,6 +293,16 @@ extension Seen on SeenState {
     if (seq <= seenFloor || seq > maxSeq) return;
     seenExtra.add(seq);
     _absorb();
+    trimSeen();
+  }
+
+  /// Keep what is remembered beyond the floor within [maxSeenExtra], by
+  /// raising the floor over the oldest gaps
+  void trimSeen() {
+    if (seenExtra.length <= maxSeenExtra) return;
+    final sorted = seenExtra.toList()..sort();
+    // The floor moves to the first of those that stay within the limit
+    raiseSeen(sorted[sorted.length - maxSeenExtra - 1]);
   }
 
   /// Everything up to [floor] counts as received
