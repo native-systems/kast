@@ -44,6 +44,10 @@ const maxPagesListed = 16;
 /// Members a group's list may name
 const maxMembers = 256;
 
+/// Invitations to groups that one contact can have waiting for an answer:
+/// a further one takes the place of the oldest
+const maxInvitesPerContact = 8;
+
 /// The longest value read as JSON: twice what Veilid stores in one subkey
 const maxWireBytes = 65536;
 

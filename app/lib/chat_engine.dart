@@ -217,6 +217,7 @@ class ChatMessage {
     this.reply,
     this.myReaction,
     this.checked = true,
+    this.invite,
   }) : onDisk = file;
 
   factory ChatMessage.fromJson(Map<String, dynamic> j) =>
@@ -242,6 +243,7 @@ class ChatMessage {
           myReaction: j['rm'] as String?,
           // Absent in what a version that did not look has saved
           checked: j['pc'] == true,
+          invite: j['gi'] as String?,
         )
         ..reactions.addAll(
           ((j['rt'] as Map?) ?? const {}).cast<String, String>(),
@@ -272,7 +274,16 @@ class ChatMessage {
   final bool mine;
   final int seq;
   final int ts;
-  final String text;
+
+  /// What was said. For an invitation to a group ([invite]), the group's
+  /// name and nothing else.
+  String text;
+
+  /// Set on an invitation to a group, ours or the contact's: the group's
+  /// id. This, and never what a message says, is what makes it be shown
+  /// as an invitation. Empty on one from a version that joined at once,
+  /// where there is nothing left to answer.
+  String? invite;
 
   /// Something that happened in the conversation, such as a member leaving
   /// a group; nobody said it
@@ -309,7 +320,8 @@ class ChatMessage {
 
   /// Whether it can be answered and reacted to: something a person said,
   /// that was sent and could be read
-  bool get answerable => !event && !broken && keyLabel == null && seq > 0;
+  bool get answerable =>
+      !event && !broken && keyLabel == null && invite == null && seq > 0;
 
   /// A picture: where its encrypted form is held, and the key to it
   final Map<String, dynamic>? media;
@@ -341,6 +353,8 @@ class ChatMessage {
   /// What stands for the message in a list or a notification
   String get summary => broken
       ? 'Message that could not be read'
+      : invite != null
+      ? 'Invitation to the group “$text”'
       : keyLabel ??
             (text.isNotEmpty || media == null
                 ? text
@@ -394,7 +408,9 @@ class ChatMessage {
 
   /// What to show in place of the text when the message is a public key for
   /// the extra layer
-  String? get keyLabel => text.startsWith(kemPrefix) && kemParse(text) != null
+  String? get keyLabel => invite != null
+      ? null
+      : text.startsWith(kemPrefix) && kemParse(text) != null
       ? 'Post-quantum public key'
       : looksLikePgpPublic(text)
       ? 'OpenPGP public key'
@@ -450,6 +466,73 @@ class ChatMessage {
     'rm': ?myReaction,
     if (reactions.isNotEmpty) 'rt': reactions,
     if (reactedBy.isNotEmpty) 'rb': reactedBy,
+    'gi': ?invite,
+  };
+}
+
+/// An invitation to a group that waits for the user's answer
+class GroupInvite {
+  GroupInvite({
+    required this.gid,
+    required this.title,
+    required this.admin,
+    required this.slots,
+    required this.seq,
+    required this.ts,
+    this.key,
+  });
+
+  /// Null if what was saved is not an invitation
+  static GroupInvite? fromJson(Object? j) {
+    if (j is! Map<String, dynamic>) return null;
+    try {
+      // Read the way it was when it arrived: nothing more is taken on trust
+      // from the profile than from the contact
+      final ctl = GroupCtl.parse({...j, 't': 'invite'});
+      final seq = j['seq'];
+      final ts = j['ts'];
+      if (ctl is! GroupInvitation || seq is! int || ts is! int) return null;
+      return GroupInvite(
+        gid: ctl.gid,
+        title: ctl.title,
+        admin: ctl.admin,
+        slots: ctl.slots,
+        key: ctl.key,
+        seq: seq,
+        ts: ts,
+      );
+    } on WireError {
+      return null;
+    }
+  }
+
+  /// The group's id
+  final String gid;
+
+  /// The group's name: one clean line
+  final String title;
+
+  /// The creator's head record
+  final String admin;
+
+  /// Subkeys of each member's head record
+  final int slots;
+
+  /// The group's key, base64
+  final String? key;
+
+  /// The number of the contact's message that carried it, and its time
+  final int seq;
+  final int ts;
+
+  Map<String, dynamic> toJson() => {
+    'gid': gid,
+    'name': title,
+    'admin': admin,
+    'slots': slots,
+    'key': ?key,
+    'seq': seq,
+    'ts': ts,
   };
 }
 
@@ -830,8 +913,59 @@ class Conversation implements SeenState {
         (m) => ChatMessage.fromJson(m as Map<String, dynamic>),
       ),
     );
+    for (final saved in (j['invites'] as List?) ?? const []) {
+      final invite = GroupInvite.fromJson(saved);
+      if (invite != null && c.invites.length < maxInvitesPerContact) {
+        c.invites[invite.gid] = invite;
+      }
+    }
     c.noteWriters();
     return c;
+  }
+
+  /// Invitations to groups from this contact that wait for an answer, by
+  /// the group's id: nothing exists of a group here until one is accepted
+  final Map<String, GroupInvite> invites = {};
+
+  /// Note an invitation as waiting. One for the same group takes the place
+  /// of the earlier; beyond [maxInvitesPerContact] the oldest gives way.
+  void addInvite(GroupInvite invite) {
+    invites.remove(invite.gid);
+    while (invites.length >= maxInvitesPerContact) {
+      invites.remove(invites.keys.first);
+    }
+    invites[invite.gid] = invite;
+  }
+
+  /// Whether [m] is an invitation from the contact that still waits for
+  /// an answer: the one to show Join and Decline with
+  bool invitationOpen(ChatMessage m) {
+    final gid = m.invite;
+    return !m.mine &&
+        gid != null &&
+        gid.isNotEmpty &&
+        invites[gid]?.seq == m.seq;
+  }
+
+  static final _added = RegExp(r'^Added you to the group “(.*)”$');
+  static final _invited = RegExp(r'^Invited to the group “(.*)”$');
+
+  /// In a conversation kept by a version that told an invitation by the
+  /// words of a message: mark those messages as invitations, so that they
+  /// go on being shown as such now that words no longer make one. Only a
+  /// message that is exactly what that version wrote is marked, and only
+  /// the group's name is kept of it, as one clean line.
+  void noteInvitations() {
+    if (group != null) return;
+    for (final m in messages) {
+      if (m.event || m.invite != null || m.media != null) continue;
+      final match = (m.mine ? _invited : _added).firstMatch(m.text);
+      if (match == null) continue;
+      final title = cleanName(match.group(1)!);
+      m
+        ..text = title.isEmpty ? 'Group' : title
+        ..invite = '';
+    }
   }
 
   /// In a group kept by a version that went by names: note for each
@@ -1267,6 +1401,8 @@ class Conversation implements SeenState {
         if (relayUnasked) 'unasked': true,
       },
     if (relayRefused) 'relay_refused': true,
+    if (invites.isNotEmpty)
+      'invites': invites.values.map((i) => i.toJson()).toList(),
     if (peerName != null) 'peer_name': peerName,
     if (avatar != null) 'avatar': avatar,
     if (avatar != null && avatarChecked) 'avatar_ok': true,
@@ -1824,7 +1960,18 @@ class ChatEngine extends ChangeNotifier {
           (c) => Conversation.fromJson(c as Map<String, dynamic>),
         ),
       );
+    if (((j['fmt'] as int?) ?? 1) < _profileFormat) {
+      // Saved by a version that told invitations by their words
+      for (final c in conversations) {
+        c.noteInvitations();
+      }
+    }
   }
+
+  /// What a saved profile says of itself, so that what an earlier version
+  /// kept differently is converted once: 2 since invitations to groups
+  /// are marked as such
+  static const _profileFormat = 2;
 
   Future<void> _saveQueue = Future.value();
 
@@ -1888,6 +2035,7 @@ class ChatEngine extends ChangeNotifier {
       },
 
     'contacts': conversations.map((c) => c.toJson()).toList(),
+    'fmt': _profileFormat,
   };
 
   Future<void> _storeProfile(List<int> bytes, Uint8List? sealed) async {
@@ -4223,24 +4371,42 @@ class ChatEngine extends ChangeNotifier {
     final ts = msg.ts;
     final lag = _nowMs() - ts;
     final ctl = msg.ctl;
-    if (ctl != null) {
-      // Queued, not awaited: this already runs inside the queue
-      unawaited(_serial('group message', () => _handleCtl(c, ctl)));
-      if (ctl is! GroupInvitation) {
+    String? invite;
+    if (ctl is GroupInvitation) {
+      // Nothing is made of a group until the user says so: the invitation
+      // is noted, and shown with the question
+      if (_isOurs(ctl.admin)) {
+        _log('${c.name}: #$seq invites to a group at one of our own records');
         await _saveProfile();
         return;
       }
+      c.addInvite(
+        GroupInvite(
+          gid: ctl.gid,
+          title: ctl.title,
+          admin: ctl.admin,
+          slots: ctl.slots,
+          key: ctl.key,
+          seq: seq,
+          ts: ts,
+        ),
+      );
+      invite = ctl.gid;
+    } else if (ctl != null) {
+      // Queued, not awaited: this already runs inside the queue
+      unawaited(_serial('group message', () => _handleCtl(c, ctl)));
+      await _saveProfile();
+      return;
     }
-    var text = ctl is GroupInvitation
-        ? 'Added you to the group “${ctl.title}”'
-        : msg.text;
+    var text = ctl is GroupInvitation ? ctl.title : msg.text;
     var media = ctl == null ? msg.media : null;
     String? extra;
     // An answer or a reaction is said inside the extra layer when the
     // message has one
-    var reply = msg.reply;
-    var reaction = msg.reaction;
-    var reacts = msg.reacts;
+    // An invitation is that and nothing else, whatever came with it
+    var reply = invite == null ? msg.reply : null;
+    var reaction = invite == null ? msg.reaction : null;
+    var reacts = invite == null && msg.reacts;
     if (ctl == null) {
       final x = msg.extra;
       if (x != null) {
@@ -4282,7 +4448,7 @@ class ChatEngine extends ChangeNotifier {
         extra = 'missing';
       }
     }
-    if (text.startsWith(callPrefix)) {
+    if (invite == null && text.startsWith(callPrefix)) {
       // With the extra layer on, a call that came outside it is not taken
       final v = extra == null || extra == c.extraKind ? callParse(text) : null;
       if (v != null) {
@@ -4308,6 +4474,7 @@ class ChatEngine extends ChangeNotifier {
         media: media,
         extra: extra,
         reply: c.readRef(reply),
+        invite: invite,
       ),
     );
     _autoFetch(c.messages.last);
@@ -4383,42 +4550,9 @@ class ChatEngine extends ChangeNotifier {
     try {
       switch (ctl) {
         case GroupInvitation():
-          if (conversations.any((o) => o.id == gid)) {
-            return;
-          }
-          final desc = await _rc.createDHTRecord(
-            cryptoKindVLD0,
-            DHTSchema.dflt(oCnt: ctl.slots),
-          );
-          final admin = ctl.admin;
-          final group = GroupState(title: ctl.title, admin: admin)
-            ..key = ctl.key;
-          group.members[admin] = GroupMember(
-            head: admin,
-            name: group.label(c.name),
-            via: c.id,
-          );
-          final g = Conversation(
-            name: _freeName(ctl.title),
-            id: gid,
-            record: desc.key.toString(),
-            writer: desc.ownerKeyPair!.toString(),
-            side: 0,
-            identity: '',
-            slots: ctl.slots,
-            group: group,
-          )..open = true;
-          g.created = _nowMs();
-          conversations.add(g);
-          await _saveProfile();
-          notifyListeners();
-          await _writeHeader(g);
-          await _flush(g, 'group');
-          _log('${g.name}: joined the group, invited by ${c.name}');
-          unawaited(
-            _post(c, '', ctl: {'t': 'join', 'gid': gid, 'head': g.record}),
-          );
-          await _sync(g);
+          // Noted where it arrived, to be answered by the user: see
+          // [joinGroup]
+          break;
         case GroupJoin():
           final g = conversations
               .where(
@@ -4514,6 +4648,97 @@ class ChatEngine extends ChangeNotifier {
     }
   }
 
+  /// Whether [m], in the conversation with contact [c], is an invitation
+  /// to a group that can still be answered: it waits, and no group with
+  /// its id is on this phone.
+  bool invitationOpen(Conversation c, ChatMessage m) =>
+      c.invitationOpen(m) && !conversations.any((o) => o.id == m.invite);
+
+  /// Join the group that contact [c] invited to: only now is anything
+  /// made for it. Returns what stands in the way, or null.
+  Future<String?> joinGroup(Conversation c, String gid) async {
+    final invite = c.invites[gid];
+    if (invite == null) return 'This invitation is no longer open';
+    final had = conversations.where((o) => o.id == gid).firstOrNull;
+    if (had != null) {
+      if (had.isGroup && !had.group!.closed) {
+        c.invites.remove(gid);
+        await _saveProfile();
+        notifyListeners();
+        return 'You are already in this group';
+      }
+      return 'This group is still on this phone from before. Delete it '
+          'there, then join again.';
+    }
+    if (phase != EnginePhase.ready ||
+        link != Link.online ||
+        offline ||
+        meteredHold) {
+      return 'Connect first to join the group';
+    }
+    if (!c.open || !c.peerJoined) {
+      return '${c.name} cannot be reached right now';
+    }
+    String? problem;
+    await _serial('join group', () async {
+      // Asked twice, or answered meanwhile
+      if (!identical(c.invites[gid], invite) ||
+          conversations.any((o) => o.id == gid)) {
+        return;
+      }
+      try {
+        final desc = await _rc.createDHTRecord(
+          cryptoKindVLD0,
+          DHTSchema.dflt(oCnt: invite.slots),
+        );
+        final group = GroupState(title: invite.title, admin: invite.admin)
+          ..key = invite.key;
+        group.members[invite.admin] = GroupMember(
+          head: invite.admin,
+          name: group.label(c.name),
+          via: c.id,
+        );
+        final g = Conversation(
+          name: _freeName(invite.title),
+          id: gid,
+          record: desc.key.toString(),
+          writer: desc.ownerKeyPair!.toString(),
+          side: 0,
+          identity: '',
+          slots: invite.slots,
+          group: group,
+        )..open = true;
+        g.created = _nowMs();
+        conversations.add(g);
+        c.invites.remove(gid);
+        await _saveProfile();
+        notifyListeners();
+        await _writeHeader(g);
+        await _flush(g, 'group');
+        _log('${g.name}: joined the group, invited by ${c.name}');
+        unawaited(
+          _post(c, '', ctl: {'t': 'join', 'gid': gid, 'head': g.record}),
+        );
+        await _sync(g);
+      } on Object catch (e) {
+        _log('${c.name}: could not join the group: $e');
+        if (!conversations.any((o) => o.id == gid)) {
+          problem = 'The group could not be joined. Try again.';
+        }
+      }
+    });
+    return problem;
+  }
+
+  /// Say no to an invitation to a group. Nothing was made for it, and the
+  /// contact is not told: to them it stays an invitation not yet answered.
+  Future<void> declineGroup(Conversation c, String gid) async {
+    if (c.invites.remove(gid) == null) return;
+    _log('${c.name}: an invitation to a group was declined');
+    await _saveProfile();
+    notifyListeners();
+  }
+
   /// Whether [c] is the conversation with the creator of group [g]: the one
   /// its invitation came through.
   bool _createdBy(Conversation g, Conversation c) {
@@ -4569,8 +4794,14 @@ class ChatEngine extends ChangeNotifier {
     return g;
   }
 
-  /// Creator only: invite a contact to a group.
-  Future<void> inviteToGroup(Conversation g, Conversation c) async {
+  /// Creator only: invite a contact to a group. With [again], send the
+  /// invitation of someone already invited once more, as the group is now,
+  /// without a second notice in the conversation.
+  Future<void> inviteToGroup(
+    Conversation g,
+    Conversation c, {
+    bool again = false,
+  }) async {
     final group = g.group!;
     if (phase != EnginePhase.ready) {
       throw const FormatException('Connect before inviting someone');
@@ -4592,7 +4823,9 @@ class ChatEngine extends ChangeNotifier {
         'slots': g.slots,
         'key': ?group.key,
       },
-      shown: 'Invited to the group “${group.title}”',
+      shown: group.title,
+      invite: g.id,
+      hidden: again,
     );
   }
 
@@ -4996,6 +5229,19 @@ class ChatEngine extends ChangeNotifier {
             'key': ?g.key,
           },
         ),
+      );
+    }
+    // Whoever was invited and has not answered holds an invitation to the
+    // records the group just left: one to where it is now takes its place
+    for (final id in g.invited.keys.toList()) {
+      final conv = conversations
+          .where((o) => o.id == id && !o.isGroup)
+          .firstOrNull;
+      if (conv == null) continue;
+      unawaited(
+        inviteToGroup(c, conv, again: true).catchError((Object e) {
+          _log('${c.name}: ${conv.name} could not be invited again: $e');
+        }),
       );
     }
   }
@@ -7330,6 +7576,7 @@ class ChatEngine extends ChangeNotifier {
     bool hidden = false,
     ChatMessage? reply,
     Map<String, dynamic>? react,
+    String? invite,
   }) async {
     if (!c.open ||
         !c.peerJoined ||
@@ -7358,6 +7605,7 @@ class ChatEngine extends ChangeNotifier {
         media: media,
         file: file,
         reply: re == null ? null : MessageRef.of(reply!),
+        invite: invite,
       );
       c.messages.add(entry);
     }

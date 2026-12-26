@@ -3874,6 +3874,17 @@ class _ChatPageState extends State<ChatPage> {
               onTap: (context) => _messageMenu(context, engine, conv, m),
             ),
           );
+          // An invitation to a group that waits for an answer
+          if (engine.invitationOpen(conv, m)) {
+            items.add(
+              _InviteAnswer(
+                key: ValueKey('invite-${m.invite}-${m.seq}'),
+                engine: engine,
+                conv: conv,
+                gid: m.invite!,
+              ),
+            );
+          }
           continue;
         }
         final onReply = closed || !conv.peerJoined ? null : _reply;
@@ -4204,17 +4215,72 @@ String? _noticeOf(Conversation conv, ChatMessage m) {
         : '${m.from ?? conv.name} sent you '
               '${kind.startsWith('O') ? 'an' : 'a'} $kind';
   }
-  const invited = 'Invited to the group ';
-  const added = 'Added you to the group ';
-  if (m.mine && m.text.startsWith(invited)) {
-    return 'You invited ${conv.name} to the group '
-        '${m.text.substring(invited.length)}';
-  }
-  if (!m.mine && m.text.startsWith(added)) {
-    return '${conv.name} added you to the group '
-        '${m.text.substring(added.length)}';
+  // An invitation is told by the mark the engine puts on one, never by
+  // what a message says: its text is then the group's name, one clean line
+  final gid = m.invite;
+  if (gid != null) {
+    return m.mine
+        ? 'You invited ${conv.name} to the group “${m.text}”'
+        // One from a version that joined at once has nothing left to answer
+        : gid.isEmpty
+        ? '${conv.name} added you to the group “${m.text}”'
+        : '${conv.name} invited you to the group “${m.text}”';
   }
   return null;
+}
+
+/// The answer to an invitation to a group, under its notice: nothing of
+/// the group exists on this phone until Join is tapped
+class _InviteAnswer extends StatefulWidget {
+  const _InviteAnswer({
+    super.key,
+    required this.engine,
+    required this.conv,
+    required this.gid,
+  });
+
+  final ChatEngine engine;
+  final Conversation conv;
+  final String gid;
+
+  @override
+  State<_InviteAnswer> createState() => _InviteAnswerState();
+}
+
+class _InviteAnswerState extends State<_InviteAnswer> {
+  bool _joining = false;
+
+  Future<void> _join() async {
+    setState(() => _joining = true);
+    final problem = await widget.engine.joinGroup(widget.conv, widget.gid);
+    if (!mounted) return;
+    setState(() => _joining = false);
+    if (problem != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(problem)));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        TextButton(
+          onPressed: _joining
+              ? null
+              : () => widget.engine.declineGroup(widget.conv, widget.gid),
+          child: const Text('Decline'),
+        ),
+        const SizedBox(width: 8),
+        FilledButton.tonal(
+          onPressed: _joining ? null : _join,
+          child: Text(_joining ? 'Joining…' : 'Join'),
+        ),
+      ],
+    ),
+  );
 }
 
 /// An event in the conversation, centred between the messages
