@@ -30,10 +30,12 @@ anything that matters.
   noticed.
 - **Someone who learns a conversation's record key** but not the
   participants' secret keys. They can fetch the stored values but not decrypt
-  the messages, and cannot write to the record. An old invite code is more
-  than a record key: it also holds the invitee's writer key. Its holder
-  cannot read or forge messages, but can write to the invitee's side of the
-  record, see [Identities and the invitation](#identities-and-the-invitation).
+  the messages, and cannot write to the record.
+- **Someone who obtains an invite code after it was used**, for a
+  conversation started with this version. The key in the code writes one
+  place, where the invitee announced itself, and what is written there is
+  no longer read. Conversations started with 1.0.0-beta.1 are weaker, see
+  [Identities and the invitation](#identities-and-the-invitation).
 - **Someone who swaps keys during the invitation**, if the two people compare
   the safety code.
 - **A lost phone that is locked**, to the extent that Android's file
@@ -74,24 +76,44 @@ There are no accounts. For every conversation, each side makes a fresh
 Ed25519 key pair, so two conversations of the same person cannot be linked by
 their keys.
 
-The inviter creates a DHT record with two writers, one per side, and gives
-the invitee an invite code: the conversation's id, the record's key with its
-encryption key, and the secret key of the invitee's writer. The invite code
-is a secret until it is used. Anyone who obtains it first can join in the
-invitee's place, and anyone who obtains it later can read the stored values,
-though not the messages inside them. A later holder can also write the
-invitee's side of the record. They cannot forge a message, but the header
-there is checked and not signed, so one that passes the checks can, for
-example, hide new messages or stall the conversation. Signing headers needs a
-later change of the protocol.
+Each side writes to a DHT record of its own. The inviter creates theirs and
+gives the invitee an invite code: the conversation's id, the inviter's
+record key with its encryption key, the inviter's identity public key, a
+random secret, and a key pair that can write exactly one subkey of the
+inviter's record. The invitee creates a record of its own and announces
+itself in that one subkey: its identity public key and, encrypted for the
+inviter, the key of its record. The announcement is signed with the
+invitee's identity key and carries a keyed hash made with the invite's
+secret.
 
-Each side publishes its public key in a header in the record. This is the
-weak moment of the design: whoever can write to the record during the
-invitation could publish their own key. The **safety code** exists to detect
-that. A [personal relay](#personal-relay) is given what it needs to write
-there, so for a conversation started through one it can put its own key in
-place of the contact's at first contact, unless the safety codes are
-compared.
+The invite code is a secret until it is used. Anyone who obtains it first can
+join in the invitee's place; the **safety code** exists to detect that, and
+the real invitee is told the invite was used by someone else, because the
+inviter's header names the identity it accepted. Anyone who obtains the code
+later can read the inviter's stored values, though not the messages inside
+them, and can write over the announcement, which the inviter no longer
+reads. They cannot write to either side's messages or header, and do not
+learn where the invitee's record is.
+
+Every header is signed with its writer's identity key and carries a count
+that only grows, so one that was forged, or an old one published again, is
+ignored.
+
+A [personal relay](#personal-relay) opens records for a phone and so learns
+the key pair in the invite code. It does not learn the invite's secret or
+any identity secret key: it cannot make an announcement the inviter would
+accept, and the invitee takes the inviter's identity from the code itself,
+not from what the relay returns. The relay can still withhold or delay
+what it carries.
+
+**Conversations started with 1.0.0-beta.1** keep the older layout: one
+record with two writers, the invitee's writer key being in the invite code.
+Their headers are signed once both sides run this version, so a holder of
+the old invite code can no longer quietly hide messages or fake what was
+read. They can still write over the invitee's header, which stalls that
+side until it is written again, and a relay such a conversation was started
+through could have put its own key in at first contact. A new invite
+removes both.
 
 ### Safety code
 
@@ -374,7 +396,7 @@ address at which your contacts reach you directly.
 | Conversation headers | can read: message counters, read confirmations, routes, public identity keys, the keys of extra pages |
 | Who you talk to, when, how much | sees all of it, for every conversation, and your phone's address |
 | Forging a one-to-one message from you | cannot: it lacks your identity key |
-| Putting its own key in place of a contact's | can, at first contact, for a conversation started through it, unless the safety codes are compared |
+| Putting its own key in place of a contact's | cannot, for a conversation started with this version; could, at first contact, for one started through it with 1.0.0-beta.1, unless the safety codes were compared |
 | Posting in a group as you, or removing members | cannot: it lacks the group key, and the app accepts nothing unsealed |
 | Withholding, delaying, dropping | can, in both directions, without either side being able to tell at once |
 | Damaging your records | can: it could overwrite a header or a message with rubbish; your contact's app would reject it, and the conversation would stall |
@@ -705,10 +727,12 @@ roughly in order of weight.
    [docs/RELEASING.md](docs/RELEASING.md).
 5. **Keys are verified by hand.** Nothing tells you if a contact's key
    changes, because it never does; but nothing protects an invitation whose
-   safety code was not compared, from a holder of the invite code or from a
-   personal relay the conversation was started through. Headers are not
-   signed, so a holder of an old invite code, or a relay that holds your
-   writer keys, can write one that hides messages or stalls a conversation.
+   safety code was not compared from someone who obtained the invite code
+   and used it first. A relay that holds your writer keys can write a header
+   over yours; it is not believed, being unsigned, but until yours is
+   written again your side stalls. Conversations started with 1.0.0-beta.1
+   keep the weaker invitation described under
+   [Identities and the invitation](#identities-and-the-invitation).
 6. **Traffic analysis** is possible for whoever knows a record key or watches
    enough of the network.
 7. **One device per person.** There is no way to link devices. A

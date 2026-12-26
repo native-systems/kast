@@ -200,8 +200,11 @@ client in `src/` (Rust) and the relay in `relay/` (Rust).
 - **One device per person.** No multi-device. The app saves and restores an
   encrypted backup, which is how a profile moves to a new phone; the Linux
   client has none.
-- **Invite codes are bearer secrets.** Whoever holds one can take the
-  invitee's place. Compare safety codes to rule that out.
+- **Invite codes are bearer secrets until used.** Whoever uses one first
+  takes the invitee's place; the real invitee is then told the invite was
+  used. Compare safety codes to rule it out. A used code opens nothing.
+- **1.0.0-beta.1 cannot accept an invite made by this version**, and says
+  the code is not valid. Invites the other way work.
 - **About 1,000 unread messages per contact are kept in the network.** Someone
   who stays away for more loses the oldest. How long the network keeps the
   records of a sender who stays offline has not been measured.

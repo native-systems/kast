@@ -12,17 +12,23 @@ There is no Kast server.
 
 ## Conversations
 
-Each conversation is one Veilid DHT record with two writers, created by the
-person who sends the invite:
+Each side of a conversation writes to a Veilid DHT record of its own:
 
-| Side | Who | Subkeys |
-|---|---|---|
-| 0 | inviter (record owner) | 0–127 |
-| 1 | invitee (schema member) | 128–255 |
+| Side | Who | Record | Subkeys |
+|---|---|---|---|
+| 0 | inviter | created with the invite | 0–127, and 128 for the invitee's announcement |
+| 1 | invitee | created on accepting | 0–127 |
 
-Within a side, the first subkey is a header (next sequence number, the writer's
-current private route, and the writer's identity public key). The other 127
-subkeys are a ring holding the most recent messages.
+In each record the first subkey is a header (next sequence number, the
+writer's current private route, the writer's identity public key, and the
+identity it takes for the other side's). The other 127 subkeys are a ring
+holding the most recent messages. The header is signed with the identity key
+over a fixed text that names the conversation and the side, with a count
+that only grows.
+
+Conversations started with 1.0.0-beta.1 are one record with two writers:
+side 0 in subkeys 0–127 and side 1 in 128–255, the invitee writing with a
+key that was in the invite code. They keep that layout.
 
 Veilid limits each value to 1 MiB divided by the record's subkey count, so the
 count trades history for message length: 128 per side allows about 2,800 bytes
@@ -82,9 +88,21 @@ yet is still read from their old record. The details and what this does and
 does not protect are in
 [SECURITY.md](../SECURITY.md#removing-a-member-and-leaving).
 
-**Invites.** The invite code contains the record key (which includes the
-record's encryption key) and the invitee's writer keypair. Whoever holds the
-code can join, so it must be sent over a channel you trust.
+**Invites.** The invite code is base64url JSON: `v` (2), `id`, `k` (the
+inviter's record key, which includes the record's encryption key), `hw` (a
+key pair that writes subkey `n` of that record and nothing else), `n`
+(subkeys per side), `s` (a 32-byte secret) and `i` (the inviter's identity
+public key). The invitee creates its record, writes its header there, and
+then writes an announcement to subkey `n` of the inviter's record: its
+identity public key, its record key encrypted with a key agreed between the
+two identity keys, a BLAKE3 hash of `s` followed by the text
+`kast-hello1|id|identity|record`, and its identity key's signature over
+that text. The inviter takes the first announcement that checks out, and
+from then on names that identity in its own header (`p`). An invitee who
+finds another identity named there knows the code was used by someone else.
+Whoever holds the code first can join, so it must be sent over a channel you
+trust. A code of the first kind (`w` instead of `hw`, no `v`) is still
+accepted.
 
 **Identities.** Each side generates its own identity keypair on its own device
 and publishes the public half in its header. The peer's identity is pinned the
@@ -92,10 +110,9 @@ first time it is seen. Every message is signed with the sender's identity and
 encrypted with a key agreed between the two identities. A party who only
 intercepted the invite code therefore cannot read messages, and neither side can
 forge the other's. Both clients show a safety code; if the two people see the
-same code, nobody used an intercepted invite to sit between them. The headers
-are not signed: a holder of an old invite code can write the invitee's header,
-and so stall the conversation or hide new messages, though not read or forge
-them.
+same code, nobody used an intercepted invite to sit between them. A holder
+of a used invite code can write only the announcement subkey, which is no
+longer read.
 
 **Delivery.** Two paths run side by side, and the receiver removes duplicates by
 sequence number:
