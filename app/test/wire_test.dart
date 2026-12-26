@@ -1116,6 +1116,55 @@ List<int> _signedHeader(Map<String, dynamic> more) => utf8.encode(
 );
 
 void signedHeaderTests() {
+  group('what is asked for inside the extra layer', () {
+    ExtraInner inner(Map<String, Object?> more) => ExtraInner.parse(
+      jsonEncode({'c': 'abc', 'seq': 7, 'text': '', ...more}),
+    );
+
+    test('is nothing in a message that is words', () {
+      final i = inner({'text': 'hello'});
+      expect(i.control, isEmpty);
+      expect(i.controlMessage(ts: 5, now: 10), isNull);
+    });
+
+    test('is read like the same asked for outside it', () {
+      final i = inner({'d': 3});
+      expect(i.control, {'d': 3});
+      final m = i.controlMessage(ts: 5, now: 10)!;
+      expect(m.seq, 7);
+      expect(m.ts, 5);
+      expect(m.delete, 3);
+      expect(m.extra, isNull);
+      // The same message, written outside the layer
+      final outside = WireMessage.parse({
+        'seq': 7,
+        'ts': 5,
+        'text': '',
+        'd': 3,
+      }, now: 10);
+      expect(outside.delete, m.delete);
+    });
+
+    test('is not a group invitation, nor a layer inside the layer', () {
+      final i = inner({
+        'g': {'t': 'invite'},
+        'x': {'t': 'psk', 'n': 'AAAA', 'd': 'AAAA'},
+      });
+      expect(i.control, isEmpty);
+    });
+
+    test('that makes no sense is refused or marked, as outside', () {
+      final i = inner({'d': 'three'});
+      Object? outcome;
+      try {
+        outcome = i.controlMessage(ts: 5, now: 10)!.unusable;
+      } on WireError catch (e) {
+        outcome = e;
+      }
+      expect(outcome, isNotNull);
+    });
+  });
+
   test('the text a group header vouches for is the same everywhere', () {
     // The Linux client has these same cases
     expect(

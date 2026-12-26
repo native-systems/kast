@@ -1994,6 +1994,15 @@ struct Inner {
     re: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rx: Option<serde_json::Value>,
+    /// What a message can ask for besides being shown, inside the layer
+    /// for a contact whose version reads it there: a deletion, a profile,
+    /// a word about the relay
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    d: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    p: Option<ProfileCard>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    r: Option<RelayCtl>,
 }
 
 /// How a conversation's extra layer is set up on this side.
@@ -2373,15 +2382,25 @@ fn seal_extra(
     text: &str,
     m: Option<Media>,
 ) -> AnyResult<Extra> {
-    let b64 = &data_encoding::BASE64;
-    let inner = serde_json::to_vec(&Inner {
+    let inner = Inner {
         c: contact.id.clone(),
         seq,
         text: text.to_owned(),
         m,
         re: None,
         rx: None,
-    })?;
+        d: None,
+        p: None,
+        r: None,
+    };
+    seal_inner(node, contact, conf, &inner)
+}
+
+/// Seal what a message says, or asks for, under the extra layer.
+fn seal_inner(node: &Node, contact: &Contact, conf: &ExtraConf, inner: &Inner) -> AnyResult<Extra> {
+    let seq = inner.seq;
+    let b64 = &data_encoding::BASE64;
+    let inner = serde_json::to_vec(inner)?;
     let kind = conf.kind.as_str();
     if kind == "pgp" {
         let to = conf.peer_key.as_deref().ok_or("the contact's OpenPGP key is not set")?;
@@ -2483,7 +2502,14 @@ fn through_layer(node: &Node, contact: &Contact, msg: &Message) -> Layered {
     match (&msg.x, &contact.extra) {
         (Some(x), _) => match open_extra(node, contact, msg.seq, x) {
             Ok((inner, note)) => Layered {
-                msg: within(inner.text, inner.m, inner.re, inner.rx),
+                // What is asked for inside the layer is taken as if it had
+                // been asked for outside it
+                msg: Message {
+                    d: inner.d.or(msg.d),
+                    p: inner.p.clone().or_else(|| msg.p.clone()),
+                    r: inner.r.clone().or_else(|| msg.r.clone()),
+                    ..within(inner.text, inner.m, inner.re, inner.rx)
+                },
                 mark: format!("[extra: {note}] "),
                 outside: false,
             },
@@ -4596,6 +4622,11 @@ impl Chat {
             None => {
                 // Open the extra layer, or say plainly that it is missing
                 let Layered { msg, mark, outside } = through_layer(&self.node, &self.contact, msg);
+                if let Some(ctl) = &msg.r {
+                    // A word about the relay that came inside the layer
+                    self.take_relay(ctl);
+                    return self.save();
+                }
                 if let Some(what) = not_taken_outside(&msg).filter(|_| outside) {
                     self.node.once(format!(
                         "ignored {what} from {}: it was not protected by the extra encryption",
@@ -4873,6 +4904,34 @@ impl Chat {
                 re: None,
                 rx: None,
             },
+        };
+        // A deletion, a profile and a word about the relay go inside the
+        // extra layer for a contact whose version reads them there, which
+        // is one that signs its headers
+        let asks = msg.d.is_some() || msg.p.is_some() || msg.r.is_some();
+        let msg = match &self.contact.extra {
+            Some(conf) if asks && msg.g.is_none() && self.contact.peer_header_count > 0 => {
+                let inner = Inner {
+                    c: self.contact.id.clone(),
+                    seq,
+                    text: String::new(),
+                    m: None,
+                    re: None,
+                    rx: None,
+                    d: msg.d,
+                    p: msg.p.clone(),
+                    r: msg.r.clone(),
+                };
+                match seal_inner(&self.node, &self.contact, conf, &inner) {
+                    Ok(x) => Message { x: Some(x), d: None, p: None, r: None, ..msg },
+                    Err(e) => {
+                        // As before there was a way to: what it asks for is not lost
+                        status(format!("#{seq} goes outside the extra encryption: {e}"));
+                        msg
+                    }
+                }
+            }
+            _ => msg,
         };
         let env = seal(&self.node.api, &self.contact, &serde_json::to_vec(&msg)?)?;
         let bytes = serde_json::to_vec(&env)?;
@@ -7605,6 +7664,27 @@ mod layer_tests {
         msg.x = Some(seal_extra(&node, &with, &conf, 30, "kept", None).unwrap());
         node.psk.lock().unwrap().clear();
         assert_eq!(through_layer(&node, &with, &msg).msg.text, "kept");
+        // What is asked for inside the layer is read as if asked for outside
+        let asked = Inner {
+            c: with.id.clone(),
+            seq: 31,
+            text: String::new(),
+            m: None,
+            re: None,
+            rx: None,
+            d: Some(7),
+            p: None,
+            r: None,
+        };
+        let mut msg = message(31, "");
+        msg.x = Some(seal_inner(&node, &with, &conf, &asked).unwrap());
+        let read = through_layer(&node, &with, &msg);
+        assert_eq!(read.msg.d, Some(7));
+        assert!(!read.outside);
+        // Made for another message, it asks for nothing
+        let mut moved = message(32, "");
+        moved.x = msg.x.clone();
+        assert_eq!(through_layer(&node, &with, &moved).msg.d, None);
         // Another secret, or another conversation, has another key
         assert_ne!(psk_key(&node, "conv", "another secret entirely").unwrap(), key);
         assert_ne!(psk_key(&node, "other", &secret).unwrap(), key);

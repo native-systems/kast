@@ -1359,6 +1359,7 @@ class ExtraInner {
     this.media,
     this.reply,
     this.reaction,
+    this.control,
   );
 
   factory ExtraInner.parse(String plain) {
@@ -1379,8 +1380,33 @@ class ExtraInner {
       j['m'] == null ? null : cleanMedia(j['m']),
       j['re'],
       j['rx'],
+      {
+        for (final k in controlKeys)
+          if (j[k] != null) k: j[k],
+      },
     );
   }
+
+  /// What a message can ask for besides being shown, and travels inside the
+  /// layer when the contact's version reads it there: a deletion, a
+  /// profile, a word about the relay. A group invitation is not among
+  /// them: it has to be acted on by a side whose layer is not set up.
+  static const controlKeys = ['d', 'p', 'r'];
+
+  /// What was asked for inside the layer, as it was written
+  final Map<String, dynamic> control;
+
+  /// The message that asks for what [control] holds, read like one that
+  /// asked for it outside the layer; null if nothing is asked for
+  WireMessage? controlMessage({required int ts, required int now}) =>
+      control.isEmpty
+      ? null
+      : WireMessage.parse({
+          'seq': seq,
+          'ts': ts,
+          'text': '',
+          ...control,
+        }, now: now);
 
   final String conversation;
   final int seq;

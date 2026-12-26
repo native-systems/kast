@@ -3097,6 +3097,7 @@ class ChatEngine extends ChangeNotifier {
     Map<String, dynamic>? media, {
     Map<String, dynamic>? reply,
     Map<String, dynamic>? react,
+    Map<String, dynamic>? control,
   }) async {
     final kind = c.extraKind!;
     if (!extraReady(c)) {
@@ -3109,6 +3110,7 @@ class ChatEngine extends ChangeNotifier {
       'm': ?media,
       're': ?reply,
       'rx': ?react,
+      ...?control,
     });
     if (kind == 'pgp') {
       final (peer, own, pass) = (c.extraPeerKey!, pgpKey!, pgpPassphrase!);
@@ -4682,12 +4684,33 @@ class ChatEngine extends ChangeNotifier {
 
   // ------------------------------------------------------------ messaging
 
-  Future<void> _deliver(Conversation c, WireMessage msg, String path) async {
+  Future<void> _deliver(Conversation c, WireMessage read, String path) async {
+    var msg = read;
     final seq = msg.seq;
     if (c.seen(seq)) {
       return;
     }
     c.markSeen(seq);
+    // A deletion, a profile or a word about the relay can be inside the
+    // extra layer: it is then taken as if it had been asked for outside
+    ExtraInner? opened;
+    if (msg.extra case final x?
+        when msg.delete == null &&
+            msg.relay == null &&
+            msg.profile == null &&
+            msg.ctl == null) {
+      try {
+        opened = await _openExtra(c, seq, x);
+        final inside = opened.controlMessage(ts: msg.ts, now: _nowMs());
+        if (inside != null) msg = inside;
+      } on WireError catch (e) {
+        _log('${c.name}: #$seq asks for something that makes no sense: $e');
+        await _saveProfile();
+        return;
+      } on Object catch (_) {
+        // Said below, where the message is shown as one that was not opened
+      }
+    }
     _scheduleAck(c);
     if (msg.unusable case final why?) {
       _log('${c.name}: #$seq asks for something that makes no sense: $why');
@@ -4763,7 +4786,7 @@ class ChatEngine extends ChangeNotifier {
       final x = msg.extra;
       if (x != null) {
         try {
-          final inner = await _openExtra(c, seq, x);
+          final inner = opened ?? await _openExtra(c, seq, x);
           text = inner.text;
           media = inner.media;
           reply = inner.reply;
@@ -8247,8 +8270,34 @@ class ChatEngine extends ChangeNotifier {
       'rx': ?react,
     };
     // Group invitations stay outside the extra layer: they carry no text,
-    // and the other side must be able to act on them
-    if (ctl == null &&
+    // and the other side must be able to act on them. A deletion, a
+    // profile and a word about the relay go inside it for a contact whose
+    // version reads them there, which is one that signs its headers.
+    final control = <String, dynamic>{'d': ?del, 'p': ?profile, 'r': ?relay};
+    if (control.isNotEmpty &&
+        ctl == null &&
+        c.extraKind != null &&
+        !c.isGroup &&
+        !outsideExtra &&
+        c.peerHeaderCount > 0 &&
+        extraReady(c)) {
+      try {
+        final inside = {
+          'seq': seq,
+          'ts': ts,
+          'text': '',
+          'x': await _sealExtra(c, seq, '', null, control: control),
+        };
+        if (4 * ((utf8.encode(jsonEncode(inside)).length + 18) ~/ 3) + 150 >
+            c.maxValue) {
+          throw StateError('too long once encrypted');
+        }
+        body = inside;
+      } on Object catch (e) {
+        // As before there was a way to: what it asks for is not lost
+        _log('${c.name}: #$seq goes outside the extra encryption: $e');
+      }
+    } else if (ctl == null &&
         del == null &&
         profile == null &&
         relay == null &&

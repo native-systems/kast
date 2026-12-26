@@ -400,6 +400,7 @@ address at which your contacts reach you directly.
 | Posting in a group as you, or removing members | cannot: it lacks the group key, and the app accepts nothing unsealed |
 | Withholding, delaying, dropping | can, in both directions, without either side being able to tell at once |
 | Damaging your records | can: it could overwrite a header or a message with rubbish; your contact's app would reject it, and the conversation would stall |
+| Changing the counts in your headers | cannot go unnoticed: a conversation's header is signed with your identity key, and a group header's counts are vouched for by its sealed part, which needs the group's key. A group that has no key, made before groups had them, is not covered |
 
 A relay run by someone else is therefore someone who can map your contacts,
 and see how large and how active your groups are. Kast's relay is built to be run by its user. The
@@ -497,8 +498,9 @@ A name and a picture set in the app are sent to each contact as a message in
 the one-to-one conversation, signed and encrypted like any other. The picture
 is stored once, encrypted under a key of its own, and every contact receives
 the same key, so contacts who compare notes can tell they know the same
-person. The profile travels outside the extra encryption layer, protected by
-the base encryption only. A received name is shown but never replaces the
+person. With the extra encryption layer on, the profile travels inside it
+when the contact runs this version, and under the base encryption only when
+they run 1.0.0-beta.1 or their layer is not set up. A received name is shown but never replaces the
 name the user chose for the contact unless they ask.
 
 ## Deleting messages
@@ -527,6 +529,15 @@ protocol: if the layer were broken, messages would be as safe as without it.
 
 Inside the layer, the payload names its conversation and its sequence number,
 and the receiver checks both, so a payload cannot be moved to another message.
+
+A request to delete a message, a profile and a word about a personal relay
+(its address and the secret for it) also go inside the layer, when the
+contact runs a version that reads them there: one whose headers are signed.
+For a contact on 1.0.0-beta.1 they go under the base encryption only, as
+before, and so does one that could not be sealed. Two things always travel
+outside the layer: the public keys for it, and an invitation to a group,
+which carries the group's key and has to be acted on by a side whose layer
+is not set up. Groups do not use the layer.
 
 | Kind | How the key is obtained | What it adds |
 | --- | --- | --- |
