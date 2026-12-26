@@ -1,8 +1,10 @@
 //! kast: a private messenger with no accounts and no servers, on the Veilid network.
 //!
 //! Each conversation is one DHT record with two writers, created by the inviter:
-//!   side 0 (inviter, the record owner)   subkeys  0..32
-//!   side 1 (invitee, a schema member)    subkeys 32..64
+//!   side 0 (inviter, the record owner)   subkeys   0..128
+//!   side 1 (invitee, a schema member)    subkeys 128..256
+//! A conversation made by the first versions has 32 subkeys a side, not 128:
+//! the invite code says how many, and each side keeps the number.
 //! Within a side, the first subkey is a header (next sequence number and the
 //! writer's current private route) and the rest is a ring of recent messages.
 //!
@@ -1957,6 +1959,62 @@ fn open_extra(
     Ok((inner, note))
 }
 
+/// A message as it is once its extra layer has been looked at.
+struct Layered {
+    /// What to act on and show: what the layer held, if there is one
+    msg: Message,
+    /// What to print before it
+    mark: String,
+    /// It came outside a layer that is set up with the contact
+    outside: bool,
+}
+
+/// Open a message's extra layer, if it has one. With a layer, only what is
+/// inside it counts: the text, picture, answer and reaction beside it are
+/// dropped, also when it does not open.
+fn through_layer(api: &VeilidAPI, contact: &Contact, msg: &Message) -> Layered {
+    let within = |text: String, m, re, rx| Message { text, m, re, rx, ..msg.clone() };
+    match (&msg.x, &contact.extra) {
+        (Some(x), _) => match open_extra(api, contact, msg.seq, x) {
+            Ok((inner, note)) => Layered {
+                msg: within(inner.text, inner.m, inner.re, inner.rx),
+                mark: format!("[extra: {note}] "),
+                outside: false,
+            },
+            Err(e) => Layered {
+                msg: within(String::new(), None, None, None),
+                mark: format!("[this message cannot be read: {e}] "),
+                outside: false,
+            },
+        },
+        (None, Some(_)) => Layered {
+            msg: msg.clone(),
+            mark: "[NOT protected by the extra encryption] ".to_owned(),
+            outside: true,
+        },
+        (None, None) => Layered { msg: msg.clone(), mark: String::new(), outside: false },
+    }
+}
+
+/// What a message is that is not taken when it comes outside the extra
+/// layer set up with the contact, as the documents say: a call message and
+/// a reaction. Both act without their text being shown, so that the mark
+/// which says "not protected" would have nothing to stand before.
+fn not_taken_outside(msg: &Message) -> Option<&'static str> {
+    if msg.text.starts_with(CALL_PREFIX) {
+        Some("a call message")
+    } else if msg.rx.is_some() {
+        Some("a reaction")
+    } else {
+        None
+    }
+}
+
+/// Whether this is a call's identifier: 128 random bits in hex.
+fn is_call_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// A picture or file held outside the message, encrypted with a key of its own.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct Media {
@@ -3771,32 +3829,19 @@ impl Chat {
             Some(ctl) => self.pending_ctl.push(ctl.clone()),
             None => {
                 // Open the extra layer, or say plainly that it is missing
-                let (msg, mark) = match (&msg.x, &self.contact.extra) {
-                    (Some(x), _) => match open_extra(&self.node.api, &self.contact, msg.seq, x) {
-                        Ok((inner, note)) => (
-                            Message {
-                                text: inner.text,
-                                m: inner.m,
-                                re: inner.re,
-                                rx: inner.rx,
-                                ..msg.clone()
-                            },
-                            format!("[extra: {note}] "),
-                        ),
-                        Err(e) => (
-                            Message { text: String::new(), m: None, ..msg.clone() },
-                            format!("[this message cannot be read: {e}] "),
-                        ),
-                    },
-                    (None, Some(_)) => {
-                        (msg.clone(), "[NOT protected by the extra encryption] ".to_owned())
-                    }
-                    (None, None) => (msg.clone(), String::new()),
-                };
+                let Layered { msg, mark, outside } =
+                    through_layer(&self.node.api, &self.contact, msg);
+                if let Some(what) = not_taken_outside(&msg).filter(|_| outside) {
+                    self.node.once(format!(
+                        "ignored {what} from {}: it was not protected by the extra encryption",
+                        self.name
+                    ));
+                    return self.save();
+                }
                 if let Some(call) = msg.text.strip_prefix(CALL_PREFIX) {
                     // Calls are made with messages; they are not text to show
                     let call: serde_json::Value = serde_json::from_str(call).unwrap_or_default();
-                    match (call["t"].as_str(), call["id"].as_str()) {
+                    match (call["t"].as_str(), call["id"].as_str().filter(|id| is_call_id(id))) {
                         (Some("ring"), Some(id)) if lag < CALL_RINGS_MS => {
                             status(format!(
                                 "{} is calling; this client cannot take calls, declining",
@@ -3804,7 +3849,9 @@ impl Chat {
                             ));
                             self.pending_calls.push(id.to_owned());
                         }
-                        (Some("ring"), _) => status(format!("missed a call from {}", self.name)),
+                        (Some("ring"), Some(_)) => {
+                            status(format!("missed a call from {}", self.name))
+                        }
                         _ => {}
                     }
                 } else if !silent(&msg, "the contact") {
@@ -6336,6 +6383,131 @@ mod invite_tests {
         assert!(node.opened.lock().unwrap().is_empty());
 
         node.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod layer_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn message(seq: u64, text: &str) -> Message {
+        serde_json::from_value(json!({"seq": seq, "ts": now_ms(), "text": text})).unwrap()
+    }
+
+    /// A conversation as kept by one side, with a shared-secret layer or none.
+    fn contact(layer: bool) -> Contact {
+        let mut contact: Contact = serde_json::from_value(json!({
+            "id": "conv", "record": "", "writer": "", "side": 0, "identity": "", "next_seq": 1,
+        }))
+        .unwrap();
+        if layer {
+            contact.extra = Some(ExtraConf {
+                kind: "psk".into(),
+                secret: Some("a secret of some length".into()),
+                ..Default::default()
+            });
+        }
+        contact
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn with_a_layer_set_a_call_or_a_reaction_outside_it_is_not_taken() {
+        let (node, dir) = record_tests::offline("layer").await;
+        let ring =
+            format!("{CALL_PREFIX}{}", json!({"t": "ring", "id": "0123456789abcdef".repeat(2)}));
+        let reaction = json!({"s": 3, "a": 1, "e": "👍"});
+        let with = contact(true);
+        let conf = with.extra.clone().unwrap();
+
+        // No layer here: a call and a reaction are taken as they come
+        let plain = through_layer(&node.api, &contact(false), &message(1, &ring));
+        assert!(!plain.outside && plain.mark.is_empty());
+        assert_eq!(not_taken_outside(&plain.msg), Some("a call message"));
+
+        // A layer, and the message beside it
+        let outside = through_layer(&node.api, &with, &message(1, &ring));
+        assert!(outside.outside && outside.mark.contains("NOT protected"));
+        assert_eq!(not_taken_outside(&outside.msg), Some("a call message"));
+        let mut reacted = message(2, "");
+        reacted.rx = Some(reaction.clone());
+        let outside = through_layer(&node.api, &with, &reacted);
+        assert!(outside.outside);
+        assert_eq!(not_taken_outside(&outside.msg), Some("a reaction"));
+        // Text beside the layer is still shown, with the mark before it
+        let outside = through_layer(&node.api, &with, &message(3, "hello"));
+        assert!(outside.outside && outside.mark.contains("NOT protected"));
+        assert_eq!(not_taken_outside(&outside.msg), None);
+
+        // Inside the layer both count, and nothing beside it does
+        let mut sealed = message(4, "beside the layer");
+        sealed.x = Some(seal_extra(&node.api, &with, &conf, 4, &ring, None).unwrap());
+        sealed.rx = Some(reaction.clone());
+        let inside = through_layer(&node.api, &with, &sealed);
+        assert!(!inside.outside && inside.mark.contains("shared secret"));
+        assert_eq!(inside.msg.text, ring);
+        assert!(inside.msg.rx.is_none());
+
+        // A layer that does not open: nothing of the message is taken, the
+        // reaction beside it least of all
+        let mut broken = sealed.clone();
+        broken.seq = 5;
+        let unread = through_layer(&node.api, &with, &broken);
+        assert!(unread.mark.contains("cannot be read"), "{}", unread.mark);
+        assert!(unread.msg.text.is_empty() && unread.msg.rx.is_none() && unread.msg.re.is_none());
+        // What a contact writes where a nonce or a key belongs is an error,
+        // nothing worse
+        for (n, d) in [("", ""), ("AAAA", "AAAA"), ("not base64", "x"), (&"A".repeat(4000), "AAAA")]
+        {
+            let mut odd = sealed.clone();
+            odd.x = Some(Extra { t: "psk".into(), n: n.into(), e: String::new(), d: d.into() });
+            let unread = through_layer(&node.api, &with, &odd);
+            assert!(unread.mark.contains("cannot be read"), "{}", unread.mark);
+        }
+
+        // Through a conversation: the ring outside the layer is not
+        // answered, the one inside it is
+        let key = node
+            .rc
+            .create_dht_record(CRYPTO_KIND_VLD0, DHTSchema::dflt(4).unwrap(), None)
+            .await
+            .unwrap()
+            .key();
+        let mut chat = Chat {
+            node,
+            name: "ann".into(),
+            contact: with.clone(),
+            key,
+            own_route: None,
+            peer_route: None,
+            ack_sent: 0,
+            pending_ctl: Vec::new(),
+            pending_calls: Vec::new(),
+            pending_profile: None,
+            pending_relay: None,
+            sync_error: None,
+        };
+        chat.deliver(&message(1, &ring), "route").unwrap();
+        chat.deliver(&reacted, "route").unwrap();
+        assert!(chat.pending_calls.is_empty());
+        // Both are counted as received all the same
+        assert!(chat.contact.seen.contains(1) && chat.contact.seen.contains(2));
+        chat.deliver(&sealed, "route").unwrap();
+        assert_eq!(chat.pending_calls, ["0123456789abcdef".repeat(2)]);
+        // A ring that names no call is not one
+        let mut odd = message(6, "");
+        let named = format!("{CALL_PREFIX}{}", json!({"t": "ring", "id": "x\u{1b}[2J"}));
+        odd.x = Some(seal_extra(&chat.node.api, &with, &conf, 6, &named, None).unwrap());
+        chat.deliver(&odd, "route").unwrap();
+        assert_eq!(chat.pending_calls.len(), 1);
+        // Without a layer a ring is answered, as the documents say
+        chat.contact.extra = None;
+        chat.pending_calls.clear();
+        chat.deliver(&message(7, &ring), "route").unwrap();
+        assert_eq!(chat.pending_calls.len(), 1);
+
+        chat.node.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);
     }
 }
