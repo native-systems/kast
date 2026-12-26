@@ -1,7 +1,7 @@
 # Trying the Kast beta
 
 Thank you for trying Kast. This page is for you if someone gave you the app to
-test. The beta is distributed by Native Systems. It says how to install it, what to try, what to expect, and what to
+test. It says how to install it, what to try, what to expect, and what to
 report.
 
 Kast is a private messenger. It has no accounts and no servers: messages go

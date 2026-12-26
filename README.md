@@ -28,10 +28,10 @@ them are made up; the photographs are credited in
 
 Kast is developed and maintained by Native Systems.
 
-> **Beta.** Version 1.0.0-beta.2 is the build handed to testers,
-> distributed by Native Systems. 1.0.0-beta.1 cannot accept an invite made
-> by it: see the [changelog](CHANGELOG.md). If someone gave you the app,
-> start with [docs/BETA.md](docs/BETA.md).
+> **Beta.** Version 1.0.0-beta.2 is the build handed to testers.
+> 1.0.0-beta.1 cannot accept an invite made by it: see the
+> [changelog](CHANGELOG.md). If someone gave you the app, start with
+> [docs/BETA.md](docs/BETA.md).
 
 ## A messenger for everyone
 

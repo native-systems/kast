@@ -27,7 +27,7 @@ the invitation".
 
 ## 1.0.0-beta.1
 
-The first build given to testers, distributed by Native Systems. See
+The first build given to testers. See
 docs/BETA.md.
 
 - The app's name for Android is now `io.nativesystems.kast`. A build under
