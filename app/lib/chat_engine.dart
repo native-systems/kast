@@ -4513,6 +4513,15 @@ class ChatEngine extends ChangeNotifier {
     }
     const useless =
         'The invite does not lead to a conversation: ask for a new one';
+    // Said first: a header that names somebody has more in it that would
+    // not fit a conversation nobody has joined
+    try {
+      if (decodeObject(stored.data)['p'] != null) {
+        await refuse('This invite was already used: ask for a new one');
+      }
+    } on WireError {
+      await refuse(useless);
+    }
     final PeerHeader header;
     try {
       header = PeerHeader.parse(
@@ -4525,10 +4534,6 @@ class ChatEngine extends ChangeNotifier {
       await refuse(useless);
     }
     if (header.id != invite.identity) await refuse(useless);
-    final mine = header.pinned;
-    if (mine != null) {
-      await refuse('This invite was already used: ask for a new one');
-    }
     final desc = await _rc.createDHTRecord(
       cryptoKindVLD0,
       DHTSchema.dflt(oCnt: invite.slots),

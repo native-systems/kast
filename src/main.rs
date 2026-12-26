@@ -970,7 +970,7 @@ struct Invite {
 }
 
 /// The longest an invite code can be: those both clients make are under
-/// 400 characters.
+/// 500 characters.
 const MAX_INVITE_CODE: usize = 2048;
 
 /// Check what an invite code says before a record is opened for it and
@@ -3962,14 +3962,16 @@ impl Node {
         let useless = |e: Box<dyn std::error::Error + Send + Sync>| {
             format!("the inviter's side of the conversation cannot be used: {e}")
         };
+        // Said first: a header that names somebody has more in it that
+        // would not fit a conversation nobody has joined
+        if header_pinned(stored.data()).map_err(useless)?.is_some() {
+            return Err("this invite was already used: ask for a new one".into());
+        }
         let expect = Expect { slots: invite.n, sent: 0, group: None };
         let header = peer_header(&self.api, stored.data(), &expect, None).map_err(useless)?;
         let inviter = invite.i.clone().ok_or("the invite names nobody")?;
         if header.id != inviter {
             return Err("the inviter's side of the conversation is not the inviter's".into());
-        }
-        if header_pinned(stored.data()).map_err(useless)?.is_some() {
-            return Err("this invite was already used: ask for a new one".into());
         }
         let peer_header_count =
             check_signature(&self.api, stored.data(), &invite.id, 0, &header.id, 0, true)
