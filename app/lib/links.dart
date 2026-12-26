@@ -85,7 +85,19 @@ final _you = RegExp(r'^you( ?[^\p{L}\p{N} ].*)?$', unicode: true, dotAll: true);
 /// any case or dress, with letters that only look like these, with unseen
 /// characters in between, or followed by something that is not part of a
 /// name ("You: on my way"). "Youssef" and "You Jin" are names.
-bool readsAsYou(String name) => _you.hasMatch(_plainLetters(name));
+///
+/// The same holds for that word in the language in use: where the app says
+/// "Vous", a member called "Vous" is no more allowed to pass for it.
+bool readsAsYou(String name) {
+  final plain = _plainLetters(name);
+  if (_you.hasMatch(plain)) return true;
+  final word = _plainLetters(tr.mbYou);
+  if (word.isEmpty || !plain.startsWith(word)) return false;
+  final rest = plain.substring(word.length);
+  return rest.isEmpty || _afterYou.hasMatch(rest);
+}
+
+final _afterYou = RegExp(r'^ ?[^\p{L}\p{N} ]', unicode: true);
 
 /// The name of a group's member as it is shown. A group's creator gives
 /// the members their names, so a name is not allowed to pass for the app's

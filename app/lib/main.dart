@@ -55,6 +55,8 @@ const _green = Color(0xFF2E9E5B);
 const _red = Color(0xFFBA1A1A);
 
 void main() {
+  // The phone's language until the saved setting has been read
+  useLanguage('system');
   final engine = ChatEngine();
   // Nothing that goes wrong may close the app without a trace: errors are
   // noted in the engine's log, which the user can open and copy
@@ -4290,7 +4292,11 @@ class _Bubble extends StatelessWidget {
     'failed' => tr.mbExtraCannotOpen,
     'notset' => tr.mbExtraNotSetUp(conv.name),
     'unreadable' => tr.mbMessageUnreadable,
-    _ => message.keyLabel ?? message.text,
+    _ => switch (message.keyLabel) {
+      null => message.text,
+      final key when key.startsWith('OpenPGP') => tr.keyLabelPgp,
+      _ => tr.keyLabelPostQuantum,
+    },
   };
 
   /// The bubble's words, under the message they answer if there is one

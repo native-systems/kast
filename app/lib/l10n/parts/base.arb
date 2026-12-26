@@ -4,5 +4,7 @@
   "themeDark": "Dark",
   "themeSystem": "Same as the phone",
   "settingsLanguage": "Language",
-  "languageSystem": "Same as the phone"
+  "languageSystem": "Same as the phone",
+  "keyLabelPgp": "OpenPGP public key",
+  "keyLabelPostQuantum": "Post-quantum public key"
 }
