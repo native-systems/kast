@@ -1,0 +1,418 @@
+{
+  "enUnreadableMessage": "Message that could not be read",
+  "enGroupInvitationSummary": "Invitation to the group “{title}”",
+  "@enGroupInvitationSummary": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "enVoiceMessage": "Voice message",
+  "enFileSummary": "File: {name}",
+  "@enFileSummary": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "enPicture": "Picture",
+  "enProfileStoredPlain": "Your conversations and keys are stored on this phone without encryption: the phone's key store could not be used. They are still private to this app, but not protected if the phone's storage is read directly.",
+  "enProfileNotSaved": "The latest changes could not be saved: the phone's key store is not answering. What was saved before is kept; anything newer is lost if the app stops now.",
+  "enStarting": "Starting…",
+  "enOffline": "Offline",
+  "enNotConnectingMetered": "Not connecting: metered network",
+  "enConversationsNotUnlocked": "The saved conversations could not be unlocked: {error}",
+  "@enConversationsNotUnlocked": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "enDisconnectedInBackground": "Disconnected in background",
+  "enDisconnectedInBackgroundAfter": "Disconnected in background ({milliseconds} ms)",
+  "@enDisconnectedInBackgroundAfter": {
+    "placeholders": {
+      "milliseconds": {
+        "type": "int"
+      }
+    }
+  },
+  "enConnectingToRelay": "Connecting to your relay…",
+  "enAttachingToNetwork": "Attaching to the Veilid network…",
+  "enOpeningConversations": "Opening conversations…",
+  "enReady": "Ready",
+  "enStartupFailed": "Startup failed: {error}",
+  "@enStartupFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "enReconnectingToRelay": "Reconnecting to your relay…",
+  "enRelayNotAnswering": "Your relay is not answering…",
+  "enRelayNotAnsweringTitle": "Your relay is not answering",
+  "enRelayNotAnsweringBody": "Nothing is sent or received until it does. Kast keeps trying; you can pause the relay in Settings to connect without it.",
+  "enReconnecting": "Reconnecting…",
+  "enConnecting": "Connecting…",
+  "enNewMessage": "New message",
+  "enSeedLength": "A seed is 64 bytes in base64",
+  "enSeedInvalid": "That is not a valid seed",
+  "enSecretTooShort": "The secret needs at least 12 characters",
+  "enNotMlKemKey": "That is not an ML-KEM-768 public key",
+  "enOwnPgpKeyFirst": "Create or import your own OpenPGP key first",
+  "enNotPgpKey": "That is not an OpenPGP public key",
+  "enUnknownKind": "Unknown kind",
+  "enPgpKeyNotCreated": "The key could not be created",
+  "enPgpKeyNotOpened": "That key could not be opened: check the key and its passphrase",
+  "enWithoutTorOwnRelay": "Without Tor, {host} would see the address of your relay. Answer in the contact details.",
+  "@enWithoutTorOwnRelay": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "enWithoutTorNetwork": "Without Tor, {host} would see your network address. Answer in the contact details.",
+  "@enWithoutTorNetwork": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "enBackupFileChanged": "A file changed while the backup was being made. Try again.",
+  "enBackupNotWritten": "The backup could not be written to Downloads",
+  "enBackupNewerVersion": "This backup was made by a newer version of Kast",
+  "enBackupDamaged": "The backup is damaged",
+  "enGroupChangedSinceBackup": "This group changed after the backup was made. Ask to be invited again.",
+  "enEnterContactName": "Enter a name for the contact",
+  "enNameTaken": "You already have a contact or group named {name}",
+  "@enNameTaken": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "enInviteLaterVersion": "That invite was made by a later version of Kast",
+  "enInviteInvalid": "That is not a valid invite code",
+  "enAlreadyInConversation": "You are already part of this conversation",
+  "enInviteRecordInUse": "That invite is for a record this phone already uses",
+  "enInviteNotYetOnNetwork": "The invite is not on the network yet; try again shortly",
+  "enInviteLeadsNowhere": "The invite does not lead to a conversation: ask for a new one",
+  "enInviteAlreadyUsed": "This invite was already used: ask for a new one",
+  "enInvitationClosed": "This invitation is no longer open",
+  "enAlreadyInGroup": "You are already in this group",
+  "enGroupStillHere": "This group is still on this phone from before. Delete it there, then join again.",
+  "enConnectToJoinGroup": "Connect first to join the group",
+  "enCannotBeReached": "{name} cannot be reached right now",
+  "@enCannotBeReached": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "enGroupNotJoined": "The group could not be joined. Try again.",
+  "enEnterGroupName": "Enter a name for the group",
+  "enConnectToCreateGroup": "Connect before creating a group",
+  "enConnectToInvite": "Connect before inviting someone",
+  "enYouWereRemoved": "You were removed from the group",
+  "enMemberWasRemoved": "{name} was removed from the group",
+  "@enMemberWasRemoved": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "enMemberLeft": "{name} left the group",
+  "@enMemberLeft": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "enGroupMovedKeys": "The group moved to new keys",
+  "enMemberNotToldKeys": "{name} could not be told about the new keys. Invite them again.",
+  "@enMemberNotToldKeys": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "enYouRemovedMember": "You removed {name} from the group",
+  "@enYouRemovedMember": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "enRelayNoHttps": "That relay does not answer over HTTPS. If it speaks plain HTTP, put http:// in front of the address.",
+  "enRelayNotSecure": "That relay could not be reached securely: its HTTPS connection failed. Check the address, and that the relay has a valid certificate.",
+  "enRelayUnreachable": "Could not reach that relay",
+  "enAddressInvalid": "That is not a valid address",
+  "enNotKastRelay": "That address is not a Kast relay",
+  "enRelayNoNode": "That relay does not run a Veilid node: update it",
+  "enRelayBadSetupKey": "The relay refused: check its setup key",
+  "enRelayNoRoom": "That relay has no room for another account",
+  "enRelayNoAccount": "The relay did not open an account",
+  "enWithoutYourRelay": "Without your relay, {host} would see your network address. Answer in the contact details.",
+  "@enWithoutYourRelay": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "enSetUpRelayFirst": "Set up a personal relay first",
+  "enRelayOneContact": "Relays are for one contact at a time",
+  "enConnectToProposeRelay": "Connect first to propose a relay",
+  "enRelayAlreadyThere": "There is already a relay with them",
+  "enRelayNoChannel": "The relay did not open a channel",
+  "enYouOfferedRelay": "You offered {name} your relay at {host}",
+  "@enYouOfferedRelay": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "enYouProposedRelay": "You proposed a private relay at {host}",
+  "@enYouProposedRelay": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "enYouAcceptedRelay": "You accepted the private relay at {host}",
+  "@enYouAcceptedRelay": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "enYouDeclinedRelay": "You declined the private relay",
+  "enYouStoppedRelay": "You stopped using the private relay",
+  "enRelayUsedOverTor": "Pictures, files and calls with {name} now go through their relay at {host}, which this phone reaches over Tor",
+  "@enRelayUsedOverTor": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "enTheyOfferRelay": "{name} offers their relay at {host} for pictures, files and calls. Answer in the contact details.",
+  "@enTheyOfferRelay": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "enTheyProposeRelay": "{name} proposes a private relay at {host}. Answer in the contact details.",
+  "@enTheyProposeRelay": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "enTheyAcceptedRelay": "{name} accepted the private relay",
+  "@enTheyAcceptedRelay": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "enRelayAcceptAgain": "{name} has to accept the relay again. Until then pictures, files and calls do not go through it.",
+  "@enRelayAcceptAgain": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "enTheyDeclinedRelay": "{name} declined the private relay",
+  "@enTheyDeclinedRelay": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "enTheyStoppedRelay": "{name} stopped using the private relay",
+  "@enTheyStoppedRelay": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "enConnectToStorePicture": "Connect first: the picture is stored on the network",
+  "enPictureNotRead": "Could not read the picture",
+  "enPictureTooLarge": "That picture is too large",
+  "enProfilePictureNotStored": "The picture could not be stored on the network",
+  "enCallsTwoPeople": "Calls are between two people",
+  "enCallsNeedRelay": "Calls go through a private relay: set one up with {name} first",
+  "@enCallsNeedRelay": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "enAlreadyInCall": "You are already in a call",
+  "enConnectFirst": "Connect first",
+  "enNotDuringCall": "Not during a call",
+  "enMicrophoneForVoice": "Allow the microphone for Kast to record a voice message",
+  "enMicrophoneUnusable": "The microphone could not be used",
+  "enMicrophoneForCalls": "Kast needs the microphone for calls",
+  "enNoAnswer": "No answer",
+  "enMissedCallAcceptRelay": "Missed call. Accept the relay in the contact details to take calls.",
+  "enMissedCall": "Missed call",
+  "enIncomingCall": "Incoming call",
+  "enCallDeclinedBy": "{name} declined the call",
+  "@enCallDeclinedBy": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "enInAnotherCall": "{name} is in another call",
+  "@enInAnotherCall": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "enNoCallNotAccepted": "No call: {name} has not accepted the relay yet",
+  "@enNoCallNotAccepted": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "enNoCallNoRelay": "No call: {name} does not use the relay",
+  "@enNoCallNoRelay": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "enMicrophoneToAnswer": "Kast needs the microphone to answer",
+  "enYouDeclinedCall": "You declined a call",
+  "enCallCancelled": "Call cancelled",
+  "enCallFailedRelay": "Call failed: the relay could not be reached",
+  "enCallEnded": "Call ended",
+  "enCallCutOff": "Call · {length} · cut off",
+  "@enCallCutOff": {
+    "placeholders": {
+      "length": {
+        "type": "String"
+      }
+    }
+  },
+  "enCallLasted": "Call · {length}",
+  "@enCallLasted": {
+    "placeholders": {
+      "length": {
+        "type": "String"
+      }
+    }
+  },
+  "enConnectToReact": "Connect first to react",
+  "enExtraNotSetUp": "Extra encryption is not fully set up",
+  "enCannotReact": "This message cannot be reacted to",
+  "enPictureNotKept": "A picture from {name} was not kept: at {width} × {height} pixels it is larger than Kast shows",
+  "@enPictureNotKept": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "width": {
+        "type": "int"
+      },
+      "height": {
+        "type": "int"
+      }
+    }
+  },
+  "enNotConnected": "Not connected",
+  "enSendingOverVeilid": "Sending over Veilid, which is slow…",
+  "enGroupTitle": "Group",
+  "enReacted": "{name} reacted {emoji} to “{message}”",
+  "@enReacted": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "emoji": {
+        "type": "String"
+      },
+      "message": {
+        "type": "String"
+      }
+    }
+  },
+  "enVoiceNotRead": "Could not read the voice message",
+  "enFileNotRead": "Could not read the file",
+  "enVoiceTooLarge": "That voice message is too large: 8 MB at most",
+  "enPictureOverLimit": "That picture is too large: 8 MB at most",
+  "enFileTooLarge": "That file is too large: 8 MB at most",
+  "enVoiceNotSentOffline": "Not connected: the voice message was not sent",
+  "enPictureNotSentOffline": "Not connected: the picture was not sent",
+  "enFileNotSentOffline": "Not connected: the file was not sent",
+  "enVoiceNotSent": "The voice message could not be sent",
+  "enPictureNotSent": "The picture could not be sent",
+  "enFileNotSent": "The file could not be sent",
+  "enNotABackup": "This file is not a Kast backup",
+  "enBackupIncomplete": "The backup is incomplete",
+  "enBackupTrailing": "The backup has something after its end",
+  "enBackupWrongPassphrase": "Wrong passphrase, or the backup is damaged",
+  "enRelayAnswered": "the relay answered {status}: {answer}",
+  "@enRelayAnswered": {
+    "placeholders": {
+      "status": {
+        "type": "int"
+      },
+      "answer": {
+        "type": "String"
+      }
+    }
+  },
+  "enRelayNotReached": "relay not reached: {error}",
+  "@enRelayNotReached": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  }
+}

@@ -14,6 +14,7 @@ import 'dart:typed_data';
 
 import 'package:veilid/veilid.dart';
 
+import 'l10n.dart';
 import 'relay.dart';
 import 'tor.dart';
 
@@ -201,7 +202,7 @@ class RelayNet implements VeilidRoutingContext {
       final text = await utf8.decodeStream(res).timeout(timeout);
       if (res.statusCode != 200) {
         throw VeilidAPIExceptionGeneric(
-          'the relay answered ${res.statusCode}: $text',
+          tr.enRelayAnswered(res.statusCode, text),
         );
       }
       answer = jsonDecode(text) as Map<String, dynamic>;
@@ -210,7 +211,7 @@ class RelayNet implements VeilidRoutingContext {
     } on TimeoutException {
       throw VeilidAPIExceptionTimeout();
     } on Object catch (e) {
-      throw VeilidAPIExceptionTryAgain('relay not reached: $e');
+      throw VeilidAPIExceptionTryAgain(tr.enRelayNotReached('$e'));
     }
     if (answer['err'] case final Object err) {
       throw VeilidAPIException.fromJson(err);

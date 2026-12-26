@@ -356,17 +356,17 @@ class ChatMessage {
 
   /// What stands for the message in a list or a notification
   String get summary => broken
-      ? 'Message that could not be read'
+      ? tr.enUnreadableMessage
       : invite != null
-      ? 'Invitation to the group “$text”'
+      ? tr.enGroupInvitationSummary(text)
       : keyLabel ??
             (text.isNotEmpty || media == null
                 ? text
                 : isVoice
-                ? 'Voice message'
+                ? tr.enVoiceMessage
                 : isFile
-                ? 'File: $fileName'
-                : 'Picture');
+                ? tr.enFileSummary(fileName)
+                : tr.enPicture);
 
   /// A picture's width divided by its height, once known: from the sender,
   /// or measured on this phone
@@ -1631,7 +1631,7 @@ class ChatEngine extends ChangeNotifier {
   }
 
   EnginePhase phase = EnginePhase.starting;
-  String status = 'Starting…';
+  String status = tr.enStarting;
   final List<Conversation> conversations = [];
   final List<String> log = [];
 
@@ -1838,15 +1838,8 @@ class ChatEngine extends ChangeNotifier {
   /// when it is encrypted with the phone's key as promised
   String? get profileWarning => switch (profileKept) {
     ProfileKept.encrypted => null,
-    ProfileKept.plain =>
-      'Your conversations and keys are stored on this phone without '
-          'encryption: the phone\'s key store could not be used. They are '
-          'still private to this app, but not protected if the phone\'s '
-          'storage is read directly.',
-    ProfileKept.unsaved =>
-      'The latest changes could not be saved: the phone\'s key store is '
-          'not answering. What was saved before is kept; anything newer is '
-          'lost if the app stops now.',
+    ProfileKept.plain => tr.enProfileStoredPlain,
+    ProfileKept.unsaved => tr.enProfileNotSaved,
   };
 
   void _kept(ProfileKept how) {
@@ -1895,7 +1888,7 @@ class ChatEngine extends ChangeNotifier {
       (!inForeground && !backgroundReceive && call == null);
 
   String get _detachedStatus =>
-      offline ? 'Offline' : 'Not connecting: metered network';
+      offline ? tr.enOffline : tr.enNotConnectingMetered;
 
   /// Whether the connection switch can be used right now
   bool get canSwitchConnection => phase == EnginePhase.ready || _suspended;
@@ -2042,7 +2035,7 @@ class ChatEngine extends ChangeNotifier {
         // Never start afresh over conversations that exist but cannot be
         // opened: the next save would destroy them
         _profileLocked = true;
-        throw StateError('The saved conversations could not be unlocked: $e');
+        throw StateError(tr.enConversationsNotUnlocked('$e'));
       }
     } else if (_profileFile.existsSync()) {
       // From before profiles were encrypted, or from a phone whose key
@@ -2333,15 +2326,13 @@ class ChatEngine extends ChangeNotifier {
           EnginePhase.starting,
           offline || meteredHold
               ? _detachedStatus
-              : 'Disconnected in background',
+              : tr.enDisconnectedInBackground,
         );
         return;
       }
       _setStatus(
         EnginePhase.starting,
-        viaRelay
-            ? 'Connecting to your relay…'
-            : 'Attaching to the Veilid network…',
+        viaRelay ? tr.enConnectingToRelay : tr.enAttachingToNetwork,
       );
       if (viaRelay) {
         // A relay that is down must not keep the app from starting: go on
@@ -2357,17 +2348,17 @@ class ChatEngine extends ChangeNotifier {
       );
       unawaited(_logNodeInfo());
 
-      _setStatus(EnginePhase.starting, 'Opening conversations…');
+      _setStatus(EnginePhase.starting, tr.enOpeningConversations);
       await _newRoute();
       for (final c in conversations) {
         await _open(c);
       }
       _startPolling();
-      _setStatus(EnginePhase.ready, 'Ready');
+      _setStatus(EnginePhase.ready, tr.enReady);
       // In case the network became metered or the app left the screen meanwhile
       unawaited(_serial('disconnect', _suspend));
     } on Object catch (e) {
-      _setStatus(EnginePhase.failed, 'Startup failed: $e');
+      _setStatus(EnginePhase.failed, tr.enStartupFailed('$e'));
     } finally {
       _startup.complete();
     }
@@ -2579,7 +2570,7 @@ class ChatEngine extends ChangeNotifier {
     if (_suspended || _relay == null) return;
     _log('connection to the relay lost');
     _suspended = true;
-    _setStatus(EnginePhase.starting, 'Reconnecting to your relay…');
+    _setStatus(EnginePhase.starting, tr.enReconnectingToRelay);
     _serial('reconnect', _relayResume);
   }
 
@@ -2607,7 +2598,7 @@ class ChatEngine extends ChangeNotifier {
               .catchError((Object _) {}),
         );
       }
-      _setStatus(EnginePhase.ready, 'Ready');
+      _setStatus(EnginePhase.ready, tr.enReady);
       _offerHomeRelay();
       // In case the app left the screen meanwhile
       unawaited(_serial('disconnect', _suspend));
@@ -2619,7 +2610,7 @@ class ChatEngine extends ChangeNotifier {
       // someone is looking, every five in the background
       final wait = min(5 * (1 << min(_relayFails, 6)), inForeground ? 60 : 300);
       _log('relay not reached ($e); trying again in $wait s');
-      _setStatus(EnginePhase.starting, 'Your relay is not answering…');
+      _setStatus(EnginePhase.starting, tr.enRelayNotAnswering);
       if (!inForeground && _relayFails >= 3 && !_relayDownTold) {
         // Otherwise nothing would say that messages have stopped arriving
         _relayDownTold = true;
@@ -2627,11 +2618,8 @@ class ChatEngine extends ChangeNotifier {
           _native
               .invokeMethod<void>('notify', {
                 'id': _relayDownNotice,
-                'title': 'Your relay is not answering',
-                'body':
-                    'Nothing is sent or received until it does. Kast keeps '
-                    'trying; you can pause the relay in Settings to connect '
-                    'without it.',
+                'title': tr.enRelayNotAnsweringTitle,
+                'body': tr.enRelayNotAnsweringBody,
               })
               .catchError((Object _) {}),
         );
@@ -2914,13 +2902,13 @@ class ChatEngine extends ChangeNotifier {
   }
 
   /// What a notification may say about a message
-  String _notice(String text) => hideNotificationText ? 'New message' : text;
+  String _notice(String text) => hideNotificationText ? tr.enNewMessage : text;
 
   /// The title of a notification about [c]. A contact's is the name the
   /// user gave them; a group's name is what its creator chose, so with
   /// the text hidden it is not shown either.
   String _noticeTitle(Conversation c) =>
-      hideNotificationText && c.isGroup ? 'Group' : c.name;
+      hideNotificationText && c.isGroup ? tr.enGroupTitle : c.name;
 
   /// For tests
   @visibleForTesting
@@ -2952,12 +2940,12 @@ class ChatEngine extends ChangeNotifier {
     try {
       final raw = base64.decode(seed.trim());
       if (raw.length != 64) {
-        return 'A seed is 64 bytes in base64';
+        return tr.enSeedLength;
       }
       kemPublic(raw);
       c.kemSeed = base64.encode(raw);
     } on Object {
-      return 'That is not a valid seed';
+      return tr.enSeedInvalid;
     }
     await _saveProfile();
     notifyListeners();
@@ -2977,7 +2965,7 @@ class ChatEngine extends ChangeNotifier {
         break;
       case 'psk':
         if (secret == null || secret.runes.length < 12) {
-          return 'The secret needs at least 12 characters';
+          return tr.enSecretTooShort;
         }
         c.extraSecret = secret;
       case 'mlkem':
@@ -2985,7 +2973,7 @@ class ChatEngine extends ChangeNotifier {
         if (peerKey != null && peerKey.trim().isNotEmpty) {
           final raw = kemParse(peerKey);
           if (raw == null) {
-            return 'That is not an ML-KEM-768 public key';
+            return tr.enNotMlKemKey;
           }
           c.extraPeerKey = base64.encode(raw);
         } else if (c.extraKind != 'mlkem') {
@@ -2993,7 +2981,7 @@ class ChatEngine extends ChangeNotifier {
         }
       case 'pgp':
         if (pgpKey == null) {
-          return 'Create or import your own OpenPGP key first';
+          return tr.enOwnPgpKeyFirst;
         }
         if (peerKey != null && peerKey.trim().isNotEmpty) {
           try {
@@ -3002,13 +2990,13 @@ class ChatEngine extends ChangeNotifier {
               peerKey,
             )).publicArmored;
           } on Object {
-            return 'That is not an OpenPGP public key';
+            return tr.enNotPgpKey;
           }
         } else if (c.extraKind != 'pgp') {
           c.extraPeerKey = null;
         }
       default:
-        return 'Unknown kind';
+        return tr.enUnknownKind;
     }
     if (kind != c.extraKind && kind != 'mlkem' && kind != 'pgp') {
       c.extraPeerKey = null;
@@ -3035,7 +3023,7 @@ class ChatEngine extends ChangeNotifier {
       return await _usePgpKey(armored, pass);
     } on Object catch (e) {
       _log('OpenPGP key not created: $e');
-      return 'The key could not be created';
+      return tr.enPgpKeyNotCreated;
     }
   }
 
@@ -3048,7 +3036,7 @@ class ChatEngine extends ChangeNotifier {
       pgpInfo = await compute(pgpPrivateInfo, (armored, passphrase));
     } on Object catch (e) {
       _log('OpenPGP key not usable: $e');
-      return 'That key could not be opened: check the key and its passphrase';
+      return tr.enPgpKeyNotOpened;
     }
     pgpKey = armored;
     pgpPassphrase = passphrase;
@@ -3299,10 +3287,8 @@ class ChatEngine extends ChangeNotifier {
         _event(
           c,
           hasHomeRelay
-              ? 'Without Tor, ${c.relayHost} would see the address of your '
-                    'relay. Answer in the contact details.'
-              : 'Without Tor, ${c.relayHost} would see your network '
-                    'address. Answer in the contact details.',
+              ? tr.enWithoutTorOwnRelay(c.relayHost)
+              : tr.enWithoutTorNetwork(c.relayHost),
           quiet: false,
         );
         // Their side still shows the relay in use: it is not, until we answer
@@ -3500,9 +3486,7 @@ class ChatEngine extends ChangeNotifier {
       for (final e in files.entries) {
         final file = File(e.key);
         if (file.lengthSync() != e.value) {
-          throw const BackupException(
-            'A file changed while the backup was being made. Try again.',
-          );
+          throw BackupException(tr.enBackupFileChanged);
         }
         await writer.addFile(file);
       }
@@ -3514,9 +3498,7 @@ class ChatEngine extends ChangeNotifier {
           })) ??
           false;
       if (!ok) {
-        throw const BackupException(
-          'The backup could not be written to Downloads',
-        );
+        throw BackupException(tr.enBackupNotWritten);
       }
       _log(
         'backup saved: ${conversations.length} conversations, '
@@ -3559,14 +3541,12 @@ class ChatEngine extends ChangeNotifier {
       );
       final manifest = await reader.manifest();
       if (manifest['app'] != 'kast' || manifest['v'] != 1) {
-        throw const BackupException(
-          'This backup was made by a newer version of Kast',
-        );
+        throw BackupException(tr.enBackupNewerVersion);
       }
       for (final f in (manifest['files'] as List?) ?? const []) {
         final name = (f as Map)['name'] as String;
         if (!RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$').hasMatch(name)) {
-          throw const BackupException('The backup is damaged');
+          throw BackupException(tr.enBackupDamaged);
         }
         await reader.fileTo(File('${staging.path}/$name'), f['size'] as int);
         restored.add(name);
@@ -3749,7 +3729,7 @@ class ChatEngine extends ChangeNotifier {
       EnginePhase.starting,
       offline || meteredHold
           ? _detachedStatus
-          : 'Disconnected in background (${sw.elapsedMilliseconds} ms)',
+          : tr.enDisconnectedInBackgroundAfter(sw.elapsedMilliseconds),
     );
   }
 
@@ -3761,7 +3741,7 @@ class ChatEngine extends ChangeNotifier {
     final sw = Stopwatch()..start();
     _setStatus(
       EnginePhase.starting,
-      viaRelay ? 'Connecting to your relay…' : 'Reconnecting…',
+      viaRelay ? tr.enConnectingToRelay : tr.enReconnecting,
     );
     if (_relay != null) {
       return _relayResume();
@@ -3794,7 +3774,7 @@ class ChatEngine extends ChangeNotifier {
       }
     }
     _startPolling();
-    _setStatus(EnginePhase.ready, 'Ready');
+    _setStatus(EnginePhase.ready, tr.enReady);
     _log('caught up in ${sw.elapsedMilliseconds} ms');
   }
 
@@ -4358,11 +4338,7 @@ class ChatEngine extends ChangeNotifier {
         if (private.moved != null || head.left) {
           // Its records were replaced since, with keys the backup lacks
           g.closed = true;
-          _event(
-            c,
-            'This group changed after the backup was made. Ask to be invited '
-            'again.',
-          );
+          _event(c, tr.enGroupChangedSinceBackup);
         } else if (g.admin == c.record) {
           // The list of members is ours to publish: an older one from the
           // backup would take people out
@@ -4392,10 +4368,10 @@ class ChatEngine extends ChangeNotifier {
 
   void _checkNewName(String name) {
     if (name.isEmpty) {
-      throw const FormatException('Enter a name for the contact');
+      throw FormatException(tr.enEnterContactName);
     }
     if (conversations.any((c) => c.name == name)) {
-      throw FormatException('You already have a contact or group named $name');
+      throw FormatException(tr.enNameTaken(name));
     }
   }
 
@@ -4467,8 +4443,8 @@ class ChatEngine extends ChangeNotifier {
     } on WireError catch (e) {
       throw FormatException(
         e.message.contains('later version')
-            ? 'That invite was made by a later version of Kast'
-            : 'That is not a valid invite code',
+            ? tr.enInviteLaterVersion
+            : tr.enInviteInvalid,
       );
     }
     if (invite.version == 2) return _acceptOwn(name, invite);
@@ -4485,16 +4461,14 @@ class ChatEngine extends ChangeNotifier {
       );
       KeyPair.fromString(c.writer);
     } on Object catch (_) {
-      throw const FormatException('That is not a valid invite code');
+      throw FormatException(tr.enInviteInvalid);
     }
     if (conversations.any((o) => o.id == c.id)) {
-      throw const FormatException('You are already part of this conversation');
+      throw FormatException(tr.enAlreadyInConversation);
     }
     if (_isOurs(c.record)) {
       // Opening it as the invited side would take our own key from it
-      throw const FormatException(
-        'That invite is for a record this phone already uses',
-      );
+      throw FormatException(tr.enInviteRecordInUse);
     }
     // The inviter's side can only be written with the record owner's key, so
     // the identity found there is the inviter's
@@ -4508,17 +4482,13 @@ class ChatEngine extends ChangeNotifier {
     );
     if (header == null) {
       await _rc.closeDHTRecord(c.key);
-      throw const FormatException(
-        'The invite is not on the network yet; try again shortly',
-      );
+      throw FormatException(tr.enInviteNotYetOnNetwork);
     }
     try {
       c.peerIdentity = peerIdentityOf(decodeObject(header.data));
     } on WireError {
       await _rc.closeDHTRecord(c.key);
-      throw const FormatException(
-        'The invite does not lead to a conversation: ask for a new one',
-      );
+      throw FormatException(tr.enInviteLeadsNowhere);
     }
     c.created = _nowMs();
     conversations.add(c);
@@ -4537,12 +4507,10 @@ class ChatEngine extends ChangeNotifier {
   /// for it.
   Future<void> _acceptOwn(String name, InviteCode invite) async {
     if (conversations.any((o) => o.id == invite.id)) {
-      throw const FormatException('You are already part of this conversation');
+      throw FormatException(tr.enAlreadyInConversation);
     }
     if (_isOurs(invite.record)) {
-      throw const FormatException(
-        'That invite is for a record this phone already uses',
-      );
+      throw FormatException(tr.enInviteRecordInUse);
     }
     final theirs = RecordKey.fromString(invite.record);
     final hello = KeyPair.fromString(invite.writer);
@@ -4562,15 +4530,14 @@ class ChatEngine extends ChangeNotifier {
       () => _rc.getDHTValue(theirs, 0, forceRefresh: true),
     );
     if (stored == null) {
-      await refuse('The invite is not on the network yet; try again shortly');
+      await refuse(tr.enInviteNotYetOnNetwork);
     }
-    const useless =
-        'The invite does not lead to a conversation: ask for a new one';
+    final useless = tr.enInviteLeadsNowhere;
     // Said first: a header that names somebody has more in it that would
     // not fit a conversation nobody has joined
     try {
       if (decodeObject(stored.data)['p'] != null) {
-        await refuse('This invite was already used: ask for a new one');
+        await refuse(tr.enInviteAlreadyUsed);
       }
     } on WireError {
       await refuse(useless);
@@ -5055,26 +5022,25 @@ class ChatEngine extends ChangeNotifier {
   /// made for it. Returns what stands in the way, or null.
   Future<String?> joinGroup(Conversation c, String gid) async {
     final invite = c.invites[gid];
-    if (invite == null) return 'This invitation is no longer open';
+    if (invite == null) return tr.enInvitationClosed;
     final had = conversations.where((o) => o.id == gid).firstOrNull;
     if (had != null) {
       if (had.isGroup && !had.group!.closed) {
         c.invites.remove(gid);
         await _saveProfile();
         notifyListeners();
-        return 'You are already in this group';
+        return tr.enAlreadyInGroup;
       }
-      return 'This group is still on this phone from before. Delete it '
-          'there, then join again.';
+      return tr.enGroupStillHere;
     }
     if (phase != EnginePhase.ready ||
         link != Link.online ||
         offline ||
         meteredHold) {
-      return 'Connect first to join the group';
+      return tr.enConnectToJoinGroup;
     }
     if (!c.open || !c.peerJoined) {
-      return '${c.name} cannot be reached right now';
+      return tr.enCannotBeReached(c.name);
     }
     String? problem;
     await _serial('join group', () async {
@@ -5120,7 +5086,7 @@ class ChatEngine extends ChangeNotifier {
       } on Object catch (e) {
         _log('${c.name}: could not join the group: $e');
         if (!conversations.any((o) => o.id == gid)) {
-          problem = 'The group could not be joined. Try again.';
+          problem = tr.enGroupNotJoined;
         }
       }
     });
@@ -5153,11 +5119,11 @@ class ChatEngine extends ChangeNotifier {
   ) async {
     final name = rawName.trim();
     if (name.isEmpty) {
-      throw const FormatException('Enter a name for the group');
+      throw FormatException(tr.enEnterGroupName);
     }
     _checkNewName(name);
     if (phase != EnginePhase.ready) {
-      throw const FormatException('Connect before creating a group');
+      throw FormatException(tr.enConnectToCreateGroup);
     }
     final desc = await _rc.createDHTRecord(
       cryptoKindVLD0,
@@ -5201,10 +5167,10 @@ class ChatEngine extends ChangeNotifier {
   }) async {
     final group = g.group!;
     if (phase != EnginePhase.ready) {
-      throw const FormatException('Connect before inviting someone');
+      throw FormatException(tr.enConnectToInvite);
     }
     if (!c.open || offline || meteredHold) {
-      throw FormatException('${c.name} cannot be reached right now');
+      throw FormatException(tr.enCannotBeReached(c.name));
     }
     group.invited[c.id] = c.name;
     await _saveProfile();
@@ -5354,7 +5320,7 @@ class ChatEngine extends ChangeNotifier {
         final removed = private.removed;
         if (removed.any((r) => sameRecord(r, c.record))) {
           g.closed = true;
-          _event(c, 'You were removed from the group', quiet: false);
+          _event(c, tr.enYouWereRemoved, quiet: false);
           _log('${c.name}: we were removed from the group');
           await _saveProfile();
           notifyListeners();
@@ -5363,7 +5329,7 @@ class ChatEngine extends ChangeNotifier {
         for (final h in removed) {
           final gone = g.members.remove(h) ?? g.old.remove(h);
           if (gone != null) {
-            _event(c, '${gone.name} was removed from the group');
+            _event(c, tr.enMemberWasRemoved(gone.name));
             _log('${c.name}: ${gone.name} was removed');
             await _dropRecord(h);
             await _saveProfile();
@@ -5445,7 +5411,7 @@ class ChatEngine extends ChangeNotifier {
           // They still hold the keys: the others move to new ones
           g.rotate = true;
         }
-        _event(c, '${m.name} left the group');
+        _event(c, tr.enMemberLeft(m.name));
         _log('${c.name}: ${m.name} left');
         await _saveProfile();
         notifyListeners();
@@ -5532,7 +5498,7 @@ class ChatEngine extends ChangeNotifier {
       ..acksSent = '';
     if (pending['key'] case final String next) g.rekey(next);
     c.moveTo(desc.key.toString(), desc.ownerKeyPair!.toString());
-    _event(c, 'The group moved to new keys');
+    _event(c, tr.enGroupMovedKeys);
     _log('${c.name}: followed the group to its new records');
     await _saveProfile();
     notifyListeners();
@@ -5599,17 +5565,13 @@ class ChatEngine extends ChangeNotifier {
           .firstOrNull;
       if (conv == null) {
         g.old.remove(m.head);
-        _event(
-          c,
-          '${m.name} could not be told about the new keys. '
-          'Invite them again.',
-        );
+        _event(c, tr.enMemberNotToldKeys(m.name));
         continue;
       }
       g.moving[conv.id] = headTag(m.head);
       told.add((conv, m));
     }
-    _event(c, 'The group moved to new keys');
+    _event(c, tr.enGroupMovedKeys);
     _log('${c.name}: moved to new records; ${told.length} members told');
     await _saveProfile();
     notifyListeners();
@@ -6166,29 +6128,26 @@ class ChatEngine extends ChangeNotifier {
       // in the clear, and a failed handshake is just what someone in the
       // middle would cause: never advised for a public address.
       ? isLocalHost(Uri.tryParse(url)?.host ?? '')
-            ? 'That relay does not answer over HTTPS. If it speaks plain '
-                  'HTTP, put http:// in front of the address.'
-            : 'That relay could not be reached securely: its HTTPS '
-                  'connection failed. Check the address, and that the '
-                  'relay has a valid certificate.'
+            ? tr.enRelayNoHttps
+            : tr.enRelayNotSecure
       : e is SocketException && e.message.contains('Tor')
       ? '${e.message}.'
-      : 'Could not reach that relay';
+      : tr.enRelayUnreachable;
 
   /// Start using a personal relay: open an account on it, then move this
   /// phone's network connection there. Returns what went wrong, or null.
   Future<String?> setHomeRelay(String address, String setupKey) async {
     final url = relayAddress(address);
-    if (url == null) return 'That is not a valid address';
+    if (url == null) return tr.enAddressInvalid;
     try {
       final info = jsonDecode(
         utf8.decode(await _http('GET', Uri.parse('$url/'))),
       );
       if (info is! Map || info['kast_relay'] != 1) {
-        return 'That address is not a Kast relay';
+        return tr.enNotKastRelay;
       }
       if (info['node'] != true) {
-        return 'That relay does not run a Veilid node: update it';
+        return tr.enRelayNoNode;
       }
     } on Object catch (e) {
       _log('relay $url: $e');
@@ -6207,10 +6166,10 @@ class ChatEngine extends ChangeNotifier {
     } on Object catch (e) {
       _log('relay $url: account not opened: $e');
       return '$e'.contains('403')
-          ? 'The relay refused: check its setup key'
+          ? tr.enRelayBadSetupKey
           : '$e'.contains('507')
-          ? 'That relay has no room for another account'
-          : 'The relay did not open an account';
+          ? tr.enRelayNoRoom
+          : tr.enRelayNoAccount;
     }
     final left = hasHomeRelay ? _leaveHomeRelay() : null;
     homeRelayUrl = url;
@@ -6257,12 +6216,7 @@ class ChatEngine extends ChangeNotifier {
         // Reached through our relay until now. Directly, that relay would
         // see this phone's address: that is for the user to decide.
         c.relayState = 'asked';
-        _event(
-          c,
-          'Without your relay, ${c.relayHost} would see your network '
-          'address. Answer in the contact details.',
-          quiet: false,
-        );
+        _event(c, tr.enWithoutYourRelay(c.relayHost), quiet: false);
         waiting.add(c);
       }
     }
@@ -6316,8 +6270,8 @@ class ChatEngine extends ChangeNotifier {
       offline || meteredHold
           ? _detachedStatus
           : _wantDetached
-          ? 'Disconnected in background'
-          : 'Connecting…',
+          ? tr.enDisconnectedInBackground
+          : tr.enConnecting,
     );
     await _resume();
   });
@@ -6360,7 +6314,7 @@ class ChatEngine extends ChangeNotifier {
   /// stopped. Returns what went wrong, or null.
   Future<String?> offerHomeRelay(Conversation c) async {
     final url = homeRelayUrl;
-    if (url == null) return 'Set up a personal relay first';
+    if (url == null) return tr.enSetUpRelayFirst;
     c.relayRefused = false;
     return proposeRelay(c, url, home: true);
   }
@@ -6373,17 +6327,17 @@ class ChatEngine extends ChangeNotifier {
     String setupKey = '',
     bool home = false,
   }) async {
-    if (c.isGroup) return 'Relays are for one contact at a time';
-    if (link != Link.online) return 'Connect first to propose a relay';
-    if (c.relayState != null) return 'There is already a relay with them';
+    if (c.isGroup) return tr.enRelayOneContact;
+    if (link != Link.online) return tr.enConnectToProposeRelay;
+    if (c.relayState != null) return tr.enRelayAlreadyThere;
     final url = relayAddress(address);
-    if (url == null) return 'That is not a valid address';
+    if (url == null) return tr.enAddressInvalid;
     try {
       final info = jsonDecode(
         utf8.decode(await _http('GET', Uri.parse('$url/'))),
       );
       if (info is! Map || info['kast_relay'] != 1) {
-        return 'That address is not a Kast relay';
+        return tr.enNotKastRelay;
       }
     } on Object catch (e) {
       _log('relay $url: $e');
@@ -6403,9 +6357,7 @@ class ChatEngine extends ChangeNotifier {
       );
     } on Object catch (e) {
       _log('relay $url: channel not opened: $e');
-      return '$e'.contains('403')
-          ? 'The relay refused: check its setup key'
-          : 'The relay did not open a channel';
+      return '$e'.contains('403') ? tr.enRelayBadSetupKey : tr.enRelayNoChannel;
     }
     if (c.relayState != null) {
       // Their offer arrived while ours was being prepared: theirs stands
@@ -6426,8 +6378,8 @@ class ChatEngine extends ChangeNotifier {
     _event(
       c,
       home
-          ? 'You offered ${c.name} your relay at ${c.relayHost}'
-          : 'You proposed a private relay at ${c.relayHost}',
+          ? tr.enYouOfferedRelay(c.name, c.relayHost)
+          : tr.enYouProposedRelay(c.relayHost),
     );
     await _saveProfile();
     notifyListeners();
@@ -6448,9 +6400,9 @@ class ChatEngine extends ChangeNotifier {
       c
         ..relayState = 'on'
         ..relayUnasked = false;
-      _event(c, 'You accepted the private relay at ${c.relayHost}');
+      _event(c, tr.enYouAcceptedRelay(c.relayHost));
     } else {
-      _event(c, 'You declined the private relay');
+      _event(c, tr.enYouDeclinedRelay);
       _clearRelay(c);
       c.relayRefused = true;
     }
@@ -6468,7 +6420,7 @@ class ChatEngine extends ChangeNotifier {
     if (c.relayState == null) return;
     final uri = _relayUri(c);
     final auth = _relayAuth(c);
-    _event(c, 'You stopped using the private relay');
+    _event(c, tr.enYouStoppedRelay);
     _clearRelay(c);
     c.relayRefused = true;
     await _saveProfile();
@@ -6527,11 +6479,7 @@ class ChatEngine extends ChangeNotifier {
             ..relayState = 'on'
             ..relayRefused = false
             ..relayUnasked = true;
-          _event(
-            c,
-            'Pictures, files and calls with ${c.name} now go through their '
-            'relay at ${c.relayHost}, which this phone reaches over Tor',
-          );
+          _event(c, tr.enRelayUsedOverTor(c.name, c.relayHost));
           if (_torWanted) _warmTor();
           unawaited(_post(c, '', relay: {'t': 'accept'}));
           c.messages.toList().forEach(_autoFetch);
@@ -6540,31 +6488,25 @@ class ChatEngine extends ChangeNotifier {
           _event(
             c,
             home
-                ? '${c.name} offers their relay at ${c.relayHost} for '
-                      'pictures, files and calls. Answer in the contact details.'
-                : '${c.name} proposes a private relay at ${c.relayHost}. '
-                      'Answer in the contact details.',
+                ? tr.enTheyOfferRelay(c.name, c.relayHost)
+                : tr.enTheyProposeRelay(c.name, c.relayHost),
             quiet: false,
           );
         }
       case 'accept' when c.relayState == 'offered':
         c.relayState = 'on';
-        _event(c, '${c.name} accepted the private relay');
+        _event(c, tr.enTheyAcceptedRelay(c.name));
       case 'hold' when c.relayState == 'on':
         c.relayState = 'offered';
-        _event(
-          c,
-          '${c.name} has to accept the relay again. Until then pictures, '
-          'files and calls do not go through it.',
-        );
+        _event(c, tr.enRelayAcceptAgain(c.name));
       case 'decline' when c.relayState == 'offered':
         _clearRelay(c);
         c.relayRefused = true;
-        _event(c, '${c.name} declined the private relay');
+        _event(c, tr.enTheyDeclinedRelay(c.name));
       case 'off' when c.relayState != null:
         _clearRelay(c);
         c.relayRefused = true;
-        _event(c, '${c.name} stopped using the private relay');
+        _event(c, tr.enTheyStoppedRelay(c.name));
       default:
         return;
     }
@@ -6746,7 +6688,7 @@ class ChatEngine extends ChangeNotifier {
         text: text,
         files: [
           SharedFile(
-            name: m.isFile ? m.fileName : 'Picture',
+            name: m.isFile ? m.fileName : tr.enPicture,
             path: copy.path,
             picture: !m.isFile,
           ),
@@ -6888,16 +6830,16 @@ class ChatEngine extends ChangeNotifier {
       myAvatarFile = null;
     } else {
       if (link != Link.online || offline || meteredHold) {
-        return 'Connect first: the picture is stored on the network';
+        return tr.enConnectToStorePicture;
       }
       final Uint8List plain;
       try {
         plain = await File(path).readAsBytes();
       } on Object {
-        return 'Could not read the picture';
+        return tr.enPictureNotRead;
       }
       if (plain.length > maxAvatarBytes) {
-        return 'That picture is too large';
+        return tr.enPictureTooLarge;
       }
       final key = await _cs.randomSharedSecret();
       final nonce = await _cs.randomNonce();
@@ -6908,7 +6850,7 @@ class ChatEngine extends ChangeNotifier {
         (records, count) = await _dhtPutMedia(body);
       } on Object catch (e) {
         _log('profile picture not stored: $e');
-        return 'The picture could not be stored on the network';
+        return tr.enProfilePictureNotStored;
       }
       await _mediaDir.create(recursive: true);
       final file = File('${_mediaDir.path}/me-${_nowMs()}');
@@ -6943,14 +6885,14 @@ class ChatEngine extends ChangeNotifier {
       try {
         final plain = await File(path).readAsBytes();
         if (plain.length > 4 * maxAvatarBytes) {
-          return 'That picture is too large';
+          return tr.enPictureTooLarge;
         }
         await _mediaDir.create(recursive: true);
         final file = File('${_mediaDir.path}/chosen-${_nowMs()}');
         await file.writeAsBytes(plain, flush: true);
         c.chosenAvatar = file.path;
       } on Object {
-        return 'Could not read the picture';
+        return tr.enPictureNotRead;
       }
     }
     _dropFiles([old]);
@@ -7036,19 +6978,19 @@ class ChatEngine extends ChangeNotifier {
 
   /// Why [c] cannot be called right now, or null if it can
   String? callBlocked(Conversation c) => c.isGroup
-      ? 'Calls are between two people'
+      ? tr.enCallsTwoPeople
       : !c.relayOn
-      ? 'Calls go through a private relay: set one up with ${c.name} first'
+      ? tr.enCallsNeedRelay(c.name)
       : call != null
-      ? 'You are already in a call'
+      ? tr.enAlreadyInCall
       : !c.open ||
             !c.peerJoined ||
             link != Link.online ||
             offline ||
             meteredHold
-      ? 'Connect first'
+      ? tr.enConnectFirst
       : !extraReady(c)
-      ? 'Extra encryption is not fully set up'
+      ? tr.enExtraNotSetUp
       : null;
 
   Future<void> _callSay(Conversation c, Map<String, dynamic> what) =>
@@ -7060,14 +7002,14 @@ class ChatEngine extends ChangeNotifier {
 
   /// Start recording a voice message. Returns what prevents it, or null.
   Future<String?> voiceStart() async {
-    if (call != null) return 'Not during a call';
+    if (call != null) return tr.enNotDuringCall;
     if (!await _microphone()) {
-      return 'Allow the microphone for Kast to record a voice message';
+      return tr.enMicrophoneForVoice;
     }
     try {
       return await _native.invokeMethod<String>('voiceStart');
     } on Object {
-      return 'The microphone could not be used';
+      return tr.enMicrophoneUnusable;
     }
   }
 
@@ -7182,8 +7124,8 @@ class ChatEngine extends ChangeNotifier {
   Future<String?> startCall(Conversation c) async {
     final blocked = callBlocked(c);
     if (blocked != null) return blocked;
-    if (!await _microphone()) return 'Kast needs the microphone for calls';
-    if (call != null) return 'You are already in a call';
+    if (!await _microphone()) return tr.enMicrophoneForCalls;
+    if (call != null) return tr.enAlreadyInCall;
     final key = await _cs.randomSharedSecret();
     final id = hexOf(await _cs.randomBytes(16));
     call = Call(conv: c, id: id, key: key, phase: CallPhase.outgoing);
@@ -7193,7 +7135,7 @@ class ChatEngine extends ChangeNotifier {
     _callTimer = Timer(callRings, () {
       if (call?.id == id && call?.phase == CallPhase.outgoing) {
         unawaited(_callSay(c, {'t': 'end', 'id': id}));
-        _callOver('No answer');
+        _callOver(tr.enNoAnswer);
       }
     });
     await _callSay(c, {
@@ -7225,9 +7167,8 @@ class ChatEngine extends ChangeNotifier {
           _callNote(
             c,
             c.relayState == 'asked'
-                ? 'Missed call. Accept the relay in the contact details to '
-                      'take calls.'
-                : 'Missed call',
+                ? tr.enMissedCallAcceptRelay
+                : tr.enMissedCall,
             unread: true,
           );
           return;
@@ -7236,7 +7177,7 @@ class ChatEngine extends ChangeNotifier {
           if (!missed && ours != null) {
             unawaited(_callSay(c, {'t': 'busy', 'id': id}));
           }
-          _callNote(c, 'Missed call', unread: true);
+          _callNote(c, tr.enMissedCall, unread: true);
           return;
         }
         if (k is! String) return;
@@ -7255,14 +7196,14 @@ class ChatEngine extends ChangeNotifier {
           _callSound('notify', {
             'id': c.notificationId,
             'title': c.name,
-            'body': 'Incoming call',
+            'body': tr.enIncomingCall,
           });
         }
         _callTimer = Timer(
           callRings - Duration(milliseconds: max(0, _nowMs() - ts)),
           () {
             if (call?.id == id && call?.phase == CallPhase.incoming) {
-              _callOver('Missed call', unread: true);
+              _callOver(tr.enMissedCall, unread: true);
             }
           },
         );
@@ -7272,18 +7213,18 @@ class ChatEngine extends ChangeNotifier {
         }
       case 'decline':
         if (ours?.id == id && ours?.phase == CallPhase.outgoing) {
-          _callOver('${c.name} declined the call');
+          _callOver(tr.enCallDeclinedBy(c.name));
         }
       case 'busy':
         if (ours?.id == id && ours?.phase == CallPhase.outgoing) {
-          _callOver('${c.name} is in another call');
+          _callOver(tr.enInAnotherCall(c.name));
         }
       case 'norelay':
         if (ours?.id == id && ours?.phase == CallPhase.outgoing) {
           _callOver(
             v['s'] == 'asked'
-                ? 'No call: ${c.name} has not accepted the relay yet'
-                : 'No call: ${c.name} does not use the relay',
+                ? tr.enNoCallNotAccepted(c.name)
+                : tr.enNoCallNoRelay(c.name),
           );
         }
         if (c.relayOn) {
@@ -7298,7 +7239,7 @@ class ChatEngine extends ChangeNotifier {
       case 'end':
         if (ours?.id == id) {
           ours!.phase == CallPhase.incoming
-              ? _callOver('Missed call', unread: true)
+              ? _callOver(tr.enMissedCall, unread: true)
               : _callOver(null);
         }
     }
@@ -7309,7 +7250,7 @@ class ChatEngine extends ChangeNotifier {
     final c = call;
     if (c == null || c.phase != CallPhase.incoming) return null;
     if (!await _microphone()) {
-      return 'Kast needs the microphone to answer';
+      return tr.enMicrophoneToAnswer;
     }
     if (!identical(call, c) || c.phase != CallPhase.incoming) return null;
     c.phase = CallPhase.connecting;
@@ -7326,7 +7267,7 @@ class ChatEngine extends ChangeNotifier {
     final c = call;
     if (c == null || c.phase != CallPhase.incoming) return;
     unawaited(_callSay(c.conv, {'t': 'decline', 'id': c.id}));
-    _callOver('You declined a call');
+    _callOver(tr.enYouDeclinedCall);
   }
 
   /// End the call, or give up one that is still ringing on the other side.
@@ -7335,7 +7276,7 @@ class ChatEngine extends ChangeNotifier {
     if (c == null) return;
     if (c.phase == CallPhase.incoming) return declineCall();
     unawaited(_callSay(c.conv, {'t': 'end', 'id': c.id}));
-    _callOver(c.phase == CallPhase.outgoing ? 'Call cancelled' : null);
+    _callOver(c.phase == CallPhase.outgoing ? tr.enCallCancelled : null);
   }
 
   void setCallMuted(bool value) {
@@ -7436,7 +7377,7 @@ class ChatEngine extends ChangeNotifier {
       _log('${conv.name}: call not connected: $e');
       if (identical(call, c)) {
         unawaited(_callSay(conv, {'t': 'end', 'id': c.id}));
-        _callOver('Call failed: the relay could not be reached');
+        _callOver(tr.enCallFailedRelay);
       }
     }
   }
@@ -7550,10 +7491,10 @@ class ChatEngine extends ChangeNotifier {
       c.conv,
       note ??
           (length == null
-              ? 'Call ended'
+              ? tr.enCallEnded
               : cut
-              ? 'Call · $length · cut off'
-              : 'Call · $length'),
+              ? tr.enCallCutOff(length)
+              : tr.enCallLasted(length)),
       unread: unread,
     );
     if (!inForeground && !backgroundReceive) {
@@ -7589,7 +7530,7 @@ class ChatEngine extends ChangeNotifier {
     g.moving.removeWhere((_, tag) => tag == headTag(head));
     g.removed.add(head);
     g.rotate = true;
-    _event(c, 'You removed ${m.name} from the group');
+    _event(c, tr.enYouRemovedMember(m.name));
     await _saveProfile();
     notifyListeners();
     _log('${c.name}: removed ${m.name}');
@@ -7641,14 +7582,14 @@ class ChatEngine extends ChangeNotifier {
         meteredHold ||
         link != Link.online ||
         (c.group?.closed ?? false)) {
-      return 'Connect first to react';
+      return tr.enConnectToReact;
     }
     if (!extraReady(c)) {
-      return 'Extra encryption is not fully set up';
+      return tr.enExtraNotSetUp;
     }
     final ref = c.wireRef(m);
     if (ref == null || !m.answerable) {
-      return 'This message cannot be reacted to';
+      return tr.enCannotReact;
     }
     final next = m.myReaction == emoji ? null : emoji;
     m.myReaction = next;
@@ -7670,9 +7611,7 @@ class ChatEngine extends ChangeNotifier {
             .invokeMethod<void>('notify', {
               'id': c.notificationId,
               'title': _noticeTitle(c),
-              'body': _notice(
-                '${from ?? c.name} reacted $emoji to “${m.summary}”',
-              ),
+              'body': _notice(tr.enReacted(from ?? c.name, emoji, m.summary)),
             })
             .catchError((Object _) {}),
       );
@@ -7808,9 +7747,7 @@ class ChatEngine extends ChangeNotifier {
           mine: false,
           seq: 0,
           ts: m.ts,
-          text:
-              'A picture from ${m.from ?? c.name} was not kept: at '
-              '${size.$1} × ${size.$2} pixels it is larger than Kast shows',
+          text: tr.enPictureNotKept(m.from ?? c.name, size.$1, size.$2),
           event: true,
         ),
       ]);
@@ -8099,19 +8036,27 @@ class ChatEngine extends ChangeNotifier {
         ? 'picture'
         : 'file';
     if (!c.open || !c.peerJoined || offline || meteredHold) {
-      return 'Not connected';
+      return tr.enNotConnected;
     }
     if (!extraReady(c)) {
-      return 'Extra encryption is not fully set up';
+      return tr.enExtraNotSetUp;
     }
     final Uint8List plain;
     try {
       plain = await File(path).readAsBytes();
     } on Object {
-      return 'Could not read the $what';
+      return switch (what) {
+        'voice message' => tr.enVoiceNotRead,
+        'picture' => tr.enPictureNotRead,
+        _ => tr.enFileNotRead,
+      };
     }
     if (plain.length > maxMediaBytes) {
-      return 'That $what is too large: 8 MB at most';
+      return switch (what) {
+        'voice message' => tr.enVoiceTooLarge,
+        'picture' => tr.enPictureOverLimit,
+        _ => tr.enFileTooLarge,
+      };
     }
     final size = fileName == null ? await _dimensions(plain) : null;
     final key = await _cs.randomSharedSecret();
@@ -8157,16 +8102,24 @@ class ChatEngine extends ChangeNotifier {
     } else {
       // No server, or none that answers: through Veilid itself
       if (!await connected()) {
-        return 'Not connected: the $what was not sent';
+        return switch (what) {
+          'voice message' => tr.enVoiceNotSentOffline,
+          'picture' => tr.enPictureNotSentOffline,
+          _ => tr.enFileNotSentOffline,
+        };
       }
-      progress?.call('Sending over Veilid, which is slow…');
+      progress?.call(tr.enSendingOverVeilid);
       try {
         final List<String> records;
         (records, count) = await _dhtPutMedia(body);
         url = '$inDht${records.join(',')}';
       } on Object catch (e) {
         _log('$what not stored in the DHT: $e');
-        return 'The $what could not be sent';
+        return switch (what) {
+          'voice message' => tr.enVoiceNotSent,
+          'picture' => tr.enPictureNotSent,
+          _ => tr.enFileNotSent,
+        };
       }
       _log(
         '$what stored in the DHT: ${body.length} bytes in $count parts, '
@@ -8178,7 +8131,11 @@ class ChatEngine extends ChangeNotifier {
     await file.writeAsBytes(plain, flush: true);
     if (!await connected()) {
       unawaited(file.delete().then((_) {}, onError: (Object _) {}));
-      return 'Not connected: the $what was not sent';
+      return switch (what) {
+        'voice message' => tr.enVoiceNotSentOffline,
+        'picture' => tr.enPictureNotSentOffline,
+        _ => tr.enFileNotSentOffline,
+      };
     }
     await _post(
       c,
