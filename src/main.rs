@@ -522,9 +522,22 @@ struct Contact {
     /// A private relay shared with the contact for pictures and files
     #[serde(default, skip_serializing_if = "Option::is_none")]
     relay: Option<RelayConf>,
+    /// A relay the contact proposed and we have not answered. It is used
+    /// for nothing, and stands beside `relay`, until we accept it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relay_asked: Option<RelayConf>,
     /// Groups this contact invited us to, which we have not answered
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     invites: Vec<GroupInvite>,
+}
+
+impl Contact {
+    /// The relay to leave a picture or a file with: the one in use, unless
+    /// the contact has proposed another since, for then they no longer look
+    /// at the first; until we answer, what we send goes over Veilid.
+    fn relay_to_send(&self) -> Option<&RelayConf> {
+        self.relay.as_ref().filter(|r| r.state == "on" && self.relay_asked.is_none())
+    }
 }
 
 /// A group a contact invited us to, as kept until we join it or decline:
@@ -554,6 +567,208 @@ struct RelayConf {
     /// "offered" by us and not answered, "asked" of us and not answered,
     /// or "on"
     state: String,
+}
+
+/// A relay's address, checked and taken apart.
+#[derive(Debug, PartialEq)]
+struct RelayAddress {
+    /// As it is kept and used: scheme, host, port and path, nothing else
+    url: String,
+    /// The host alone, in lower case and without a dot at its end
+    host: String,
+}
+
+impl RelayAddress {
+    /// Whether the relay is a Tor hidden service, reached through Tor only:
+    /// such a name must never be asked of a name server.
+    fn onion(&self) -> bool {
+        self.host.ends_with(".onion")
+    }
+}
+
+/// A relay's address as given, or None if it cannot be one. The rule is the
+/// app's: http or https, a host, and neither a user name, a query nor a
+/// fragment. It is taken apart here, not looked at from its start: in
+/// `https://trusted.example@evil.example` the host is the second name, and
+/// `x.onion.`, `x.onion?y` and `u:p@x.onion` are all a hidden service.
+fn relay_address(given: &str) -> Option<RelayAddress> {
+    let text = given.trim();
+    if text.len() > 512 || !text.bytes().all(|b| b.is_ascii_graphic()) {
+        return None;
+    }
+    let (scheme, rest) = text.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let rest = rest.trim_end_matches('/');
+    if rest.contains(['?', '#', '@', '\\', '%']) {
+        return None;
+    }
+    let (authority, path) = match rest.find('/') {
+        Some(at) => rest.split_at(at),
+        None => (rest, ""),
+    };
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~');
+    let part =
+        |part: &str| !part.is_empty() && part != "." && part != ".." && part.bytes().all(plain);
+    if !path.split('/').skip(1).all(part) {
+        return None;
+    }
+    let (host, port) = match authority.strip_prefix('[') {
+        // A numeric IPv6 address, in brackets
+        Some(inner) => {
+            let (address, after) = inner.split_once(']')?;
+            let address: std::net::Ipv6Addr = address.parse().ok()?;
+            let port = match after.strip_prefix(':') {
+                Some(port) => Some(port),
+                None if after.is_empty() => None,
+                None => return None,
+            };
+            (format!("[{address}]"), port)
+        }
+        None => {
+            let (name, port) = match authority.rsplit_once(':') {
+                Some((name, port)) => (name, Some(port)),
+                None => (authority, None),
+            };
+            let name = name.to_ascii_lowercase();
+            let name = name.strip_suffix('.').unwrap_or(&name);
+            let label = |label: &str| {
+                (1..=63).contains(&label.len())
+                    && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+            };
+            if name.len() > 253 || !name.split('.').all(label) {
+                return None;
+            }
+            (name.to_owned(), port)
+        }
+    };
+    let port = match port {
+        None => String::new(),
+        Some(port) => {
+            let digits = (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit());
+            let number: u16 = port.parse().ok().filter(|n| digits && *n != 0)?;
+            format!(":{number}")
+        }
+    };
+    Some(RelayAddress { url: format!("{scheme}://{host}{port}{path}"), host })
+}
+
+/// Whether this is a relay channel's secret: 32 bytes in lower-case hex.
+fn is_relay_secret(secret: &str) -> bool {
+    secret.len() == 64 && secret.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// An earlier version kept a relay the contact proposed where the relay in
+/// use is kept, marked "asked": it is moved to where proposals wait.
+fn settle_relay(contact: &mut Contact) {
+    let waiting = |r: &RelayConf| r.state != "on" && r.state != "offered";
+    if contact.relay.as_ref().is_some_and(waiting) {
+        let asked = contact.relay.take().map(|r| RelayConf { state: "asked".into(), ..r });
+        if contact.relay_asked.is_none() {
+            contact.relay_asked = asked;
+        }
+    }
+}
+
+/// The contact said something about a private relay: what that changes in
+/// what we hold, and the line to say of it, if any. A relay they propose
+/// waits for our answer beside the one in use, which it does not replace.
+fn relay_heard(contact: &mut Contact, name: &str, ctl: &RelayCtl) -> Option<String> {
+    settle_relay(contact);
+    let state = contact.relay.as_ref().map(|r| r.state.clone());
+    match (ctl.t.as_str(), state.as_deref()) {
+        ("offer", _) => {
+            let (Some(url), Some(secret)) = (&ctl.u, &ctl.s) else { return None };
+            let refused = format!("ignored a private relay that {name} proposed");
+            let Some(address) = relay_address(url) else {
+                return Some(format!("{refused}: what they gave is not a relay's address"));
+            };
+            if !is_relay_secret(secret) {
+                return Some(format!("{refused}: its secret is not one"));
+            }
+            let kept = match state.as_deref() {
+                Some("on") => "; the relay in use stays yours until you accept, and until you answer what you send goes over Veilid",
+                _ => "",
+            };
+            let line = format!(
+                "{name} proposes a private relay at {} for pictures and files; answer with: kast relay {name} accept (or decline){kept}",
+                address.url
+            );
+            contact.relay_asked =
+                Some(RelayConf { url: address.url, secret: secret.clone(), state: "asked".into() });
+            Some(line)
+        }
+        ("accept", Some("offered")) => {
+            if let Some(r) = &mut contact.relay {
+                r.state = "on".into();
+            }
+            Some(format!("{name} accepted the private relay; pictures and files now go through it"))
+        }
+        ("decline", Some("offered")) => {
+            contact.relay = None;
+            Some(format!("{name} declined the private relay"))
+        }
+        // The app says so when it no longer reaches the relay as it did
+        ("hold", Some("on")) => {
+            if let Some(r) = &mut contact.relay {
+                r.state = "offered".into();
+            }
+            Some(format!(
+                "{name} has to accept the private relay again; until then pictures and files do not go through it"
+            ))
+        }
+        ("off", _) if contact.relay.is_some() || contact.relay_asked.is_some() => {
+            contact.relay = None;
+            contact.relay_asked = None;
+            Some(format!("{name} stopped using the private relay"))
+        }
+        _ => None,
+    }
+}
+
+/// What our answer to a proposal, or stopping, changes in what we hold.
+/// Returns the word to tell the contact, and the channel to remove from
+/// its relay, if any: that of a relay that was in use or that we proposed,
+/// never of one the contact proposed and we did not accept. To a server we
+/// never agreed to, nothing is sent.
+fn relay_answer(
+    contact: &mut Contact,
+    action: &str,
+) -> AnyResult<(&'static str, Option<RelayConf>)> {
+    settle_relay(contact);
+    match (action, contact.relay_asked.is_some(), contact.relay.is_some()) {
+        ("accept", true, _) => {
+            let usable = |r: &RelayConf| relay_address(&r.url).is_some() && r.channel().is_ok();
+            if !contact.relay_asked.as_ref().is_some_and(usable) {
+                return Err("what they proposed is not a relay's address: decline it".into());
+            }
+            let was = contact.relay.take();
+            contact.relay =
+                contact.relay_asked.take().map(|r| RelayConf { state: "on".into(), ..r });
+            Ok(("accept", was))
+        }
+        ("decline", true, _) => {
+            contact.relay_asked = None;
+            Ok(("decline", None))
+        }
+        ("accept" | "decline", false, _) => Err("there is no relay proposal to answer".into()),
+        ("off", _, true) => {
+            // Their side drops what it proposed when it hears "off"
+            contact.relay_asked = None;
+            Ok(("off", contact.relay.take()))
+        }
+        // Only a proposal of theirs, not answered: stopping declines it
+        ("off", true, false) => {
+            contact.relay_asked = None;
+            Ok(("decline", None))
+        }
+        ("off", false, false) => Err("no private relay is set up with this contact".into()),
+        _ => Err("accept, decline or off".into()),
+    }
 }
 
 impl RelayConf {
@@ -615,16 +830,18 @@ fn relay_request(
     whole: Duration,
 ) -> Result<(u16, Vec<u8>), String> {
     use std::io::Read;
+    // Whatever was kept as the relay's address, a request goes only to
+    // what is one
+    let address = relay_address(url).ok_or("relay: its address is not a relay's address")?;
+    let url = address.url.as_str();
     // A relay that is a Tor hidden service is reached through a Tor
     // client on this machine, named in KAST_TOR (such as 127.0.0.1:9050)
-    let host = url.split('/').nth(2).unwrap_or("");
-    let host = host.rsplit_once(':').map_or(host, |(name, _port)| name);
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout_read(RELAY_IDLE)
         .timeout_write(RELAY_IDLE)
         .timeout(whole);
-    let agent = if host.to_ascii_lowercase().ends_with(".onion") {
+    let agent = if address.onion() {
         let tor = std::env::var("KAST_TOR").map_err(|_| {
             "relay: an .onion address needs Tor; set KAST_TOR to its SOCKS port, \
              such as 127.0.0.1:9050"
@@ -3002,6 +3219,7 @@ impl Node {
             acked: Seen::default(),
             extra: None,
             relay: None,
+            relay_asked: None,
             invites: Vec::new(),
         };
         let invite = Invite { id, k: contact.record.clone(), w: member.to_string(), n: slots };
@@ -3069,6 +3287,7 @@ impl Node {
             acked: Seen::default(),
             extra: None,
             relay: None,
+            relay_asked: None,
             invites: Vec::new(),
         };
         self.profile.contacts.insert(name.to_owned(), contact.clone());
@@ -3122,6 +3341,7 @@ impl Chat {
             .into());
         }
         let mut contact = contact;
+        settle_relay(&mut contact);
         // Nobody can have read more than we sent, whatever an earlier
         // version took from the contact's header
         contact.acked.floor = contact.acked.floor.min(contact.next_seq - 1);
@@ -3438,75 +3658,51 @@ impl Chat {
 
     /// The contact said something about a private relay.
     fn take_relay(&mut self, ctl: &RelayCtl) {
-        let name = self.name.clone();
-        let state = self.contact.relay.as_ref().map(|r| r.state.clone());
-        match (ctl.t.as_str(), state.as_deref()) {
-            ("offer", _) => {
-                let (Some(url), Some(secret)) = (&ctl.u, &ctl.s) else { return };
-                let conf =
-                    RelayConf { url: url.clone(), secret: secret.clone(), state: "asked".into() };
-                if !(url.starts_with("http://") || url.starts_with("https://"))
-                    || conf.channel().is_err()
-                {
-                    return;
-                }
-                status(format!(
-                    "{name} proposes a private relay at {url} for pictures and files; answer with: kast relay {name} accept (or decline)"
-                ));
-                self.contact.relay = Some(conf);
-            }
-            ("accept", Some("offered")) => {
-                if let Some(r) = &mut self.contact.relay {
-                    r.state = "on".into();
-                }
-                status(format!(
-                    "{name} accepted the private relay; pictures and files now go through it"
-                ));
-            }
-            ("decline", Some("offered")) => {
-                self.contact.relay = None;
-                status(format!("{name} declined the private relay"));
-            }
-            ("off", Some(_)) => {
-                self.contact.relay = None;
-                status(format!("{name} stopped using the private relay"));
-            }
-            _ => {}
+        if let Some(line) = relay_heard(&mut self.contact, &self.name, ctl) {
+            status(line);
         }
     }
 
     /// Propose, answer or stop a private relay with this contact.
     async fn relay(&mut self, action: &str, setup_key: &Option<String>) -> AnyResult<()> {
-        let current = self.contact.relay.clone();
-        let say = |t: &str, conf: Option<&RelayConf>| RelayCtl {
+        let word = |t: &str, conf: Option<&RelayConf>| RelayCtl {
             t: t.into(),
             u: conf.map(|c| c.url.clone()),
             s: conf.map(|c| c.secret.clone()),
         };
-        match (action, current) {
-            ("accept", Some(mut conf)) if conf.state == "asked" => {
-                conf.state = "on".into();
-                self.contact.relay = Some(conf);
-                self.pending_relay = Some(say("accept", None));
+        match action {
+            "accept" | "decline" | "off" => {
+                let (said, gone) = relay_answer(&mut self.contact, action)?;
+                if let Some(base) = gone.as_ref().and_then(|conf| conf.base().ok()) {
+                    // Best effort: the channel and what it holds go with it
+                    let secret = gone.map(|conf| conf.secret).unwrap_or_default();
+                    let _ = relay_call("DELETE", base, secret, None, None).await;
+                }
+                self.pending_relay = Some(word(said, None));
             }
-            ("decline", Some(conf)) if conf.state == "asked" => {
-                self.contact.relay = None;
-                self.pending_relay = Some(say("decline", None));
-                drop(conf);
-            }
-            ("accept" | "decline", _) => return Err("there is no relay proposal to answer".into()),
-            ("off", Some(conf)) => {
-                // Best effort: the channel and what it holds go with it
-                let _ = relay_call("DELETE", conf.base()?, conf.secret.clone(), None, None).await;
-                self.contact.relay = None;
-                self.pending_relay = Some(say("off", None));
-            }
-            ("off", None) => return Err("no private relay is set up with this contact".into()),
-            (url, _) if url.starts_with("http://") || url.starts_with("https://") => {
+            url => {
+                let address = relay_address(url).ok_or(
+                    "give the relay's address (http:// or https:// and its host, with no user \
+                     name, ? or # in it), accept, decline or off",
+                )?;
+                settle_relay(&mut self.contact);
+                if self.contact.relay_asked.is_some() {
+                    return Err(format!(
+                        "{} has proposed a relay: answer that first, with accept or decline",
+                        self.name
+                    )
+                    .into());
+                }
+                if self.contact.relay.is_some() {
+                    return Err(
+                        "there is a relay with this contact already; stop it first, with off"
+                            .into(),
+                    );
+                }
                 let mut raw = [0u8; 32];
                 getrandom::getrandom(&mut raw).map_err(|e| e.to_string())?;
                 let conf = RelayConf {
-                    url: url.trim_end_matches('/').to_owned(),
+                    url: address.url,
                     secret: data_encoding::HEXLOWER.encode(&raw),
                     state: "offered".into(),
                 };
@@ -3520,14 +3716,9 @@ impl Chat {
                     )
                     .into());
                 }
-                self.pending_relay = Some(say("offer", Some(&conf)));
+                self.pending_relay = Some(word("offer", Some(&conf)));
                 self.contact.relay = Some(conf);
                 status("channel opened on the relay; waiting for the contact to accept");
-            }
-            _ => {
-                return Err(
-                    "give the relay's address (http:// or https://), accept, decline or off".into(),
-                )
             }
         }
         self.save()?;
@@ -4375,17 +4566,25 @@ async fn run() -> AnyResult<()> {
         let profile = load_profile(&profile_dir(&cli))?;
         let contact =
             profile.contacts.get(name).ok_or_else(|| format!("no contact named {name}"))?;
-        match &contact.relay {
-            None => say(format!("no private relay with {name}")),
-            Some(r) => say(format!(
-                "private relay with {name}: {} ({})",
-                r.url,
-                match r.state.as_str() {
-                    "on" => "in use",
-                    "offered" => "proposed by you, not answered yet",
-                    _ => "proposed by them: accept or decline",
-                }
-            )),
+        let mut contact = contact.clone();
+        settle_relay(&mut contact);
+        if contact.relay.is_none() && contact.relay_asked.is_none() {
+            say(format!("no private relay with {name}"));
+        }
+        if let Some(r) = &contact.relay {
+            let how = if r.state == "on" { "in use" } else { "proposed by you, not answered yet" };
+            let odd = if relay_address(&r.url).is_none() {
+                ", and not an address this version uses"
+            } else {
+                ""
+            };
+            say(format!("private relay with {name}: {} ({how}{odd})", r.url));
+        }
+        if let Some(r) = &contact.relay_asked {
+            say(format!(
+                "{name} proposes a private relay at {}: answer with accept or decline",
+                r.url
+            ));
         }
         return Ok(());
     }
@@ -4493,7 +4692,7 @@ async fn run() -> AnyResult<()> {
         },
         Command::Send { name, text, picture, file } => match Chat::open(node, name).await {
             Ok(mut chat) => {
-                let relay = chat.contact.relay.clone();
+                let relay = chat.contact.relay_to_send().cloned();
                 let r = match attach(&chat.node, picture, file, relay.as_ref()).await {
                     Ok(m) => chat.send_msg(text, None, m).await,
                     Err(e) => Err(e),
@@ -5109,6 +5308,199 @@ mod tests {
         assert!(extra(Some("off"), None).is_err());
         assert_eq!(std::fs::read(dir.join("profile.json")).unwrap(), b"{ not json");
         let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn a_relays_address_is_taken_apart_not_looked_at_from_its_start() {
+        let taken =
+            |given: &str| relay_address(given).map(|a| (a.url.clone(), a.host.clone(), a.onion()));
+        let is =
+            |url: &str, host: &str, onion: bool| Some((url.to_owned(), host.to_owned(), onion));
+        assert_eq!(
+            taken("https://relay.example.org"),
+            is("https://relay.example.org", "relay.example.org", false)
+        );
+        assert_eq!(
+            taken("  HTTPS://Relay.Example.org:8443/kast/relay//  "),
+            is("https://relay.example.org:8443/kast/relay", "relay.example.org", false)
+        );
+        assert_eq!(
+            taken("http://192.168.1.5:8080/"),
+            is("http://192.168.1.5:8080", "192.168.1.5", false)
+        );
+        assert_eq!(taken("https://[::1]:8443"), is("https://[::1]:8443", "[::1]", false));
+        assert_eq!(taken("http://[fe80::1]"), is("http://[fe80::1]", "[fe80::1]", false));
+        // A hidden service, however it is spelled: never asked of a name server
+        let name = "kastrelayexampleaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaad";
+        for given in [
+            format!("http://{name}.onion"),
+            format!("http://{name}.onion."),
+            format!("http://{}.ONION/", name.to_uppercase()),
+            format!("http://{name}.onion:80"),
+            format!("http://{name}.onion.:80/c/00"),
+        ] {
+            let address = relay_address(&given).unwrap_or_else(|| panic!("{given}"));
+            assert!(address.onion(), "{given}");
+            assert_eq!(address.host, format!("{name}.onion"));
+        }
+        assert!(!relay_address("https://onion.example.org").unwrap().onion());
+        assert!(!relay_address("https://notonion").unwrap().onion());
+        // Not an address of a relay
+        for given in [
+            // A host that is not the one that is read first
+            "https://trusted.example@evil.example",
+            "https://trusted.example:443@evil.example/",
+            "https://trusted.example\\@evil.example",
+            // A hidden service behind a user name, or with something after
+            "http://u:p@x.onion/",
+            "http://x.onion?y",
+            "http://x.onion#y",
+            "http://x.onion/?",
+            "http://x.onion/%2e%2e",
+            // No scheme of ours, or no host
+            "x.onion",
+            "relay.example.org",
+            "ftp://relay.example.org",
+            "file:///etc/passwd",
+            "javascript://x",
+            "https://",
+            "https:///c",
+            "https://:443",
+            "http://.onion",
+            // Not a name, a port or a path
+            "https://a b.example",
+            "https://exa\tmple.org",
+            "https://relay.example.org\n.evil.example",
+            "https://-x.example",
+            "https://x..example",
+            "https://x_y.example",
+            "https://relay.exämple.org",
+            "https://x:0",
+            "https://x:65536",
+            "https://x:+80",
+            "https://x:80:80",
+            "https://[::1",
+            "https://[::1]x",
+            "https://[not-an-address]",
+            "https://x/a//b",
+            "https://x/../y",
+            "https://x/./y",
+            "",
+        ] {
+            assert_eq!(relay_address(given), None, "{given:?}");
+        }
+        assert_eq!(relay_address(&format!("https://{}.example", "a".repeat(600))), None);
+
+        // A request goes only to what is one, and to a hidden service only
+        // through Tor: before anything is resolved or connected to
+        let none = Duration::from_millis(200);
+        let refused = relay_request("GET", "http://u:p@x.onion/c/00", "00", None, None, none);
+        assert_eq!(refused.unwrap_err(), "relay: its address is not a relay's address");
+        if std::env::var_os("KAST_TOR").is_none() {
+            for hidden in ["http://x.onion./c/00", "http://X.ONION:80/c/00"] {
+                let refused = relay_request("GET", hidden, "00", None, None, none).unwrap_err();
+                assert!(refused.contains("needs Tor"), "{refused}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_proposed_relay_waits_beside_the_one_in_use() {
+        let secret = |n: u8| data_encoding::HEXLOWER.encode(&[n; 32]);
+        let conf = |url: &str, n: u8, state: &str| RelayConf {
+            url: url.into(),
+            secret: secret(n),
+            state: state.into(),
+        };
+        let contact = |relay: Option<RelayConf>| -> Contact {
+            let mut contact: Contact = serde_json::from_value(serde_json::json!({
+                "id": "c", "record": "", "writer": "", "side": 0, "identity": "", "next_seq": 1,
+            }))
+            .unwrap();
+            contact.relay = relay;
+            contact
+        };
+        let offer = |url: &str, n: u8| RelayCtl {
+            t: "offer".into(),
+            u: Some(url.into()),
+            s: Some(secret(n)),
+        };
+        let word = |t: &str| RelayCtl { t: t.into(), u: None, s: None };
+        let ours = conf("https://ours.example", 1, "on");
+
+        // What is not a relay's address is not kept, nor what is no secret
+        let mut c = contact(None);
+        for bad in ["https://trusted.example@evil.example", "http://x.onion?y", "ftp://x"] {
+            let said = relay_heard(&mut c, "bob", &offer(bad, 2)).unwrap();
+            assert!(said.starts_with("ignored"), "{said}");
+        }
+        let mut short = offer("https://theirs.example", 2);
+        short.s = Some("abcd".into());
+        assert!(relay_heard(&mut c, "bob", &short).unwrap().starts_with("ignored"));
+        assert!(c.relay.is_none() && c.relay_asked.is_none());
+
+        // A relay is in use, and the contact proposes another
+        let mut c = contact(Some(ours.clone()));
+        assert_eq!(c.relay_to_send(), Some(&ours));
+        let said = relay_heard(&mut c, "bob", &offer("https://Theirs.example/", 2)).unwrap();
+        assert!(said.contains("https://theirs.example") && said.contains("stays"), "{said}");
+        assert_eq!(c.relay, Some(ours.clone()));
+        assert_eq!(c.relay_asked, Some(conf("https://theirs.example", 2, "asked")));
+        // Until we answer, nothing new is left with either
+        assert_eq!(c.relay_to_send(), None);
+        // Declined: nothing is asked of any server, and ours is used again
+        let mut declined = c.clone();
+        assert_eq!(relay_answer(&mut declined, "decline").unwrap(), ("decline", None));
+        assert_eq!(
+            (declined.relay.clone(), declined.relay_asked.clone()),
+            (Some(ours.clone()), None)
+        );
+        assert_eq!(declined.relay_to_send(), Some(&ours));
+        // Accepted: theirs is in use, and the channel on ours goes
+        let mut accepted = c.clone();
+        assert_eq!(relay_answer(&mut accepted, "accept").unwrap(), ("accept", Some(ours.clone())));
+        assert_eq!(accepted.relay, Some(conf("https://theirs.example", 2, "on")));
+        assert_eq!(accepted.relay_asked, None);
+        // Stopped: the channel on ours goes; theirs is dropped, and asked nothing
+        let mut stopped = c.clone();
+        assert_eq!(relay_answer(&mut stopped, "off").unwrap(), ("off", Some(ours.clone())));
+        assert!(stopped.relay.is_none() && stopped.relay_asked.is_none());
+
+        // Only a proposal of theirs, unanswered: stopping declines it, and
+        // no channel is removed from the server they named
+        let mut c = contact(None);
+        relay_heard(&mut c, "bob", &offer("https://theirs.example", 2)).unwrap();
+        assert!(c.relay.is_none());
+        assert_eq!(relay_answer(&mut c, "off").unwrap(), ("decline", None));
+        assert!(c.relay.is_none() && c.relay_asked.is_none());
+        assert!(relay_answer(&mut c, "off").is_err());
+        assert!(relay_answer(&mut c, "accept").is_err());
+        // The same as an earlier version stored it
+        let mut c = contact(Some(conf("https://theirs.example", 2, "asked")));
+        assert_eq!(relay_answer(&mut c, "off").unwrap(), ("decline", None));
+        assert!(c.relay.is_none() && c.relay_asked.is_none());
+        let mut c = contact(Some(conf("https://trusted.example@evil.example", 2, "asked")));
+        assert!(relay_answer(&mut c, "accept").is_err());
+        assert!(c.relay.is_none() && c.relay_asked.is_some());
+
+        // What we proposed, and their answers
+        let offered = conf("https://ours.example", 1, "offered");
+        let mut c = contact(Some(offered.clone()));
+        assert_eq!(c.relay_to_send(), None);
+        relay_heard(&mut c, "bob", &word("accept")).unwrap();
+        assert_eq!(c.relay, Some(ours.clone()));
+        assert!(relay_heard(&mut c, "bob", &word("accept")).is_none());
+        assert!(relay_heard(&mut c, "bob", &word("decline")).is_none());
+        relay_heard(&mut c, "bob", &word("hold")).unwrap();
+        assert_eq!(c.relay, Some(offered.clone()));
+        relay_heard(&mut c, "bob", &word("decline")).unwrap();
+        assert_eq!(c.relay, None);
+        // They stop: what we had and what they proposed both go
+        let mut c = contact(Some(ours.clone()));
+        relay_heard(&mut c, "bob", &offer("https://theirs.example", 2)).unwrap();
+        relay_heard(&mut c, "bob", &word("off")).unwrap();
+        assert!(c.relay.is_none() && c.relay_asked.is_none());
+        assert!(relay_heard(&mut c, "bob", &word("off")).is_none());
     }
 
     #[test]
