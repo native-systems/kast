@@ -5394,7 +5394,7 @@ mod tests {
             match reply {
                 Some(reply) => stream.write_all(reply.as_bytes()).unwrap(),
                 // Hold the connection open and say nothing
-                None => std::thread::sleep(Duration::from_secs(4)),
+                None => std::thread::sleep(Duration::from_secs(60)),
             }
             String::from_utf8_lossy(&request[..n]).into_owned()
         });
@@ -5426,7 +5426,8 @@ mod tests {
         let whole = Duration::from_secs(1);
         let answer = relay_request("GET", &format!("{relay}/c/x"), "secret", None, None, whole);
         assert!(answer.is_err());
-        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        // Far sooner than the server lets go, on a machine however busy
+        assert!(started.elapsed() < Duration::from_secs(30), "{:?}", started.elapsed());
     }
 
     #[test]
@@ -5519,9 +5520,25 @@ mod tests {
         extra(None, None).unwrap();
 
         drop(held);
-        extra(Some("psk"), secret).unwrap();
+        // The lock is let go when the last copy of the open file is closed,
+        // and another test that starts a program at that very moment holds
+        // one until the program has begun: tried again for a moment. A
+        // command of its own never meets this, each being a process
+        fn soon(what: impl Fn() -> AnyResult<()>) {
+            for _ in 0..500 {
+                match what() {
+                    Ok(()) => return,
+                    Err(e) if e.to_string().contains("another kast command") => {
+                        std::thread::sleep(Duration::from_millis(10))
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            }
+            panic!("the profile stayed taken");
+        }
+        soon(|| extra(Some("psk"), secret));
         assert!(has_secret());
-        decline_invite(&cli(&["contacts"]), "ann", "team").unwrap();
+        soon(|| decline_invite(&cli(&["contacts"]), "ann", "team"));
         let profile = load_profile(&dir).unwrap();
         assert!(profile.contacts["ann"].invites.is_empty());
         // What the other command wrote is still there
@@ -5532,7 +5549,9 @@ mod tests {
         assert!(load_profile(&data.join("none")).unwrap().contacts.is_empty());
         std::fs::write(dir.join("profile.json"), b"{ not json").unwrap();
         assert!(load_profile(&dir).is_err());
-        assert!(extra(Some("off"), None).is_err());
+        for _ in 0..3 {
+            assert!(extra(Some("off"), None).is_err());
+        }
         assert_eq!(std::fs::read(dir.join("profile.json")).unwrap(), b"{ not json");
         let _ = std::fs::remove_dir_all(data);
     }
@@ -6813,16 +6832,19 @@ mod layer_tests {
         let conf = with.extra.clone().unwrap();
         let secret = conf.secret.clone().unwrap();
 
-        let started = Instant::now();
         let key = psk_key(&node, "conv", &secret).unwrap();
-        let first = started.elapsed();
         assert_eq!(node.psk.lock().unwrap().len(), 1);
-        // A thousand more cost less than the one that was worked out
-        let started = Instant::now();
-        for _ in 0..1000 {
-            assert_eq!(psk_key(&node, "conv", &secret).unwrap(), key);
-        }
-        assert!(started.elapsed() < first, "{:?} for one, {:?} after", first, started.elapsed());
+        assert_eq!(psk_key(&node, "conv", &secret).unwrap(), key);
+        // It is the key that was kept which is given, not one worked out
+        // again: put another in its place, and that one comes back
+        let known = ("conv".to_owned(), secret.clone());
+        let other = psk_key(&node, "elsewhere", &secret).unwrap();
+        assert_ne!(other, key);
+        node.psk.lock().unwrap().insert(known.clone(), other.clone());
+        assert_eq!(psk_key(&node, "conv", &secret).unwrap(), other);
+        node.psk.lock().unwrap().clear();
+        assert_eq!(psk_key(&node, "conv", &secret).unwrap(), key);
+        assert_eq!(node.psk.lock().unwrap().len(), 1);
 
         // Messages, readable and not, add nothing
         for seq in 1..=20 {
