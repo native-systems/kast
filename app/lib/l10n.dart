@@ -3,6 +3,7 @@
 import 'dart:ui';
 
 import 'package:flutter/widgets.dart';
+import 'package:intl/intl.dart' as intl;
 
 import 'l10n/gen/app_localizations.dart';
 
@@ -58,4 +59,14 @@ void redrawAll(BuildContext context) {
   }
 
   (context as Element).visitChildren(visit);
+}
+
+/// The direction a text reads in by its own letters, or null when it has
+/// none that say: an English message stays left to right in an Arabic app,
+/// and the other way round.
+TextDirection? ownDirection(String text) {
+  if (!intl.Bidi.hasAnyRtl(text) && !intl.Bidi.hasAnyLtr(text)) return null;
+  return intl.Bidi.detectRtlDirectionality(text)
+      ? TextDirection.rtl
+      : TextDirection.ltr;
 }

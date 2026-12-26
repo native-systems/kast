@@ -4725,9 +4725,14 @@ class _LinkedTextState extends State<_LinkedText> {
 
   @override
   Widget build(BuildContext context) {
-    if (_taps.isEmpty) return Text(widget.text, style: widget.style);
+    // A message reads in its own direction, whatever the app's language
+    final direction = ownDirection(widget.text);
+    if (_taps.isEmpty) {
+      return Text(widget.text, style: widget.style, textDirection: direction);
+    }
     var link = 0;
     return Text.rich(
+      textDirection: direction,
       TextSpan(
         style: widget.style,
         children: [
