@@ -123,7 +123,12 @@ enum Command {
     Accept {
         /// Your name for this contact
         name: String,
-        invite: String,
+        /// The invite code. What is on a command line can be read by every
+        /// user of this machine while the command runs: leave the code
+        /// out, or give - in its place, and it is read from standard
+        /// input; or set KAST_INVITE
+        #[arg(env = "KAST_INVITE", hide_env_values = true)]
+        invite: Option<String>,
     },
     /// List contacts
     Contacts,
@@ -151,8 +156,10 @@ enum Command {
         /// The relay's address to propose it, or accept, decline or off;
         /// leave out to show
         action: Option<String>,
-        /// The key the relay asks for before it opens a channel, if any
-        #[arg(long, env = "KAST_RELAY_SETUP_KEY")]
+        /// The key the relay asks for before it opens a channel, if any.
+        /// Give - to have it read from standard input, or set
+        /// KAST_RELAY_SETUP_KEY, so that it is not on the command line
+        #[arg(long, env = "KAST_RELAY_SETUP_KEY", hide_env_values = true)]
         setup_key: Option<String>,
     },
     /// Tell a contact the name, and optionally the picture, you go by
@@ -182,14 +189,20 @@ enum Command {
         /// pgp (OpenPGP, through your gpg) or off; leave out to show
         kind: Option<String>,
         /// psk: the secret. mlkem: the contact's public key.
-        /// pgp: the fingerprint of the contact's key in your gpg keyring
+        /// pgp: the fingerprint of the contact's key in your gpg keyring.
+        /// A secret on a command line can be read by every user of this
+        /// machine while the command runs: give - in its place and it is
+        /// read from standard input, or set KAST_EXTRA_VALUE
+        #[arg(env = "KAST_EXTRA_VALUE", hide_env_values = true)]
         value: Option<String>,
         /// pgp: which of your keys signs, if not gpg's default
         #[arg(long)]
         signer: Option<String>,
         /// mlkem: use this 64-byte seed, base64, for your own key pair
-        /// instead of making a new one
-        #[arg(long)]
+        /// instead of making a new one. Give - to have it read from
+        /// standard input (after the value, if that is read there too),
+        /// or set KAST_MLKEM_SEED
+        #[arg(long, env = "KAST_MLKEM_SEED", hide_env_values = true)]
         seed: Option<String>,
     },
     /// Create a group and invite contacts to it
@@ -2061,6 +2074,39 @@ fn shown(node: &Node, msg: &Message, relay: Option<&RelayConf>) -> String {
         format!("{answers}{picture}")
     } else {
         format!("{answers}{picture} {}", msg.text)
+    }
+}
+
+/// One line of `from`, without its end: a secret that was kept off the
+/// command line.
+fn secret_line(mut from: impl std::io::BufRead, what: &str) -> AnyResult<String> {
+    use std::io::{BufRead, Read};
+    let mut line = String::new();
+    // A line, not all there is: another secret may follow it
+    (&mut from).take(64 * 1024).read_line(&mut line)?;
+    let line = line.trim_end_matches(['\n', '\r']);
+    if line.is_empty() {
+        return Err(format!("{what}: nothing was given on standard input").into());
+    }
+    Ok(line.to_owned())
+}
+
+/// A secret as it was given: itself, or `-` (or nothing at all, where that
+/// is allowed) for a line of standard input. The arguments of a running
+/// command can be read by every user of the machine; its input and its
+/// environment cannot.
+fn secret(given: Option<&str>, what: &str) -> AnyResult<String> {
+    use std::io::{IsTerminal, Write};
+    match given {
+        Some(text) if text != "-" => Ok(text.to_owned()),
+        _ => {
+            let stdin = std::io::stdin();
+            if stdin.is_terminal() {
+                eprint!("{what} (it is shown as you type): ");
+                let _ = std::io::stderr().flush();
+            }
+            secret_line(stdin.lock(), what)
+        }
     }
 }
 
@@ -4332,6 +4378,16 @@ async fn run() -> AnyResult<()> {
         return decline_invite(&cli, contact, group);
     }
 
+    // What is read from standard input is read before the node starts
+    let invite_code = match &cli.command {
+        Command::Accept { invite, .. } => secret(invite.as_deref(), "the invite code")?,
+        _ => String::new(),
+    };
+    let relay_key = match &cli.command {
+        Command::Relay { setup_key: Some(key), .. } => Some(secret(Some(key), "the relay's key")?),
+        _ => None,
+    };
+
     let mut node = Node::start(&cli).await?;
     let result = match &cli.command {
         Command::Invite { name } => {
@@ -4342,8 +4398,8 @@ async fn run() -> AnyResult<()> {
             node.shutdown().await;
             r
         }
-        Command::Accept { name, invite } => {
-            let r = node.accept(name, invite).await;
+        Command::Accept { name, .. } => {
+            let r = node.accept(name, &invite_code).await;
             node.shutdown().await;
             r
         }
@@ -4414,16 +4470,14 @@ async fn run() -> AnyResult<()> {
             }
             Err(e) => Err(e),
         },
-        Command::Relay { name, action: Some(action), setup_key } => {
-            match Chat::open(node, name).await {
-                Ok(mut chat) => {
-                    let r = chat.relay(action, setup_key).await;
-                    chat.close().await.shutdown().await;
-                    r
-                }
-                Err(e) => Err(e),
+        Command::Relay { name, action: Some(action), .. } => match Chat::open(node, name).await {
+            Ok(mut chat) => {
+                let r = chat.relay(action, &relay_key).await;
+                chat.close().await.shutdown().await;
+                r
             }
-        }
+            Err(e) => Err(e),
+        },
         Command::Unsend { name, seq } => match Chat::open(node, name).await {
             Ok(mut chat) => {
                 let r = chat.unsend(*seq).await;
@@ -4460,20 +4514,22 @@ fn set_extra(
         None => {}
         Some("off") => contact.extra = None,
         Some("psk") => {
-            let secret = value.ok_or("give the shared secret")?;
+            let secret = secret(Some(value.ok_or("give the shared secret")?), "the shared secret")?;
             if secret.chars().count() < 12 {
                 return Err("a shared secret needs at least 12 characters".into());
             }
-            contact.extra = Some(ExtraConf {
-                kind: "psk".into(),
-                secret: Some(secret.into()),
-                ..Default::default()
-            });
+            contact.extra =
+                Some(ExtraConf { kind: "psk".into(), secret: Some(secret), ..Default::default() });
         }
         Some("mlkem") => {
             // Keep our key pair when only the contact's key is being added
+            // The contact's key, if it comes from standard input, comes first
+            let value = match value {
+                Some(key) => Some(secret(Some(key), "the contact's public key")?),
+                None => None,
+            };
             let kem_seed = match (seed, old.kind.as_str(), old.kem_seed) {
-                (Some(seed), _, _) => seed.clone(),
+                (Some(seed), _, _) => secret(Some(seed), "the seed of your key pair")?,
                 (None, "mlkem", Some(seed)) => seed,
                 _ => {
                     let mut raw = [0u8; 64];
@@ -4892,6 +4948,58 @@ mod tests {
         let answer = relay_request("GET", &format!("{relay}/c/x"), "secret", None, None, whole);
         assert!(answer.is_err());
         assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_secret_can_be_kept_off_the_command_line() {
+        use clap::Parser;
+        // Given as before, it is taken as it is
+        assert_eq!(secret(Some("as an argument"), "x").unwrap(), "as an argument");
+        // From standard input: a line each, without its end
+        let mut input = std::io::Cursor::new(b"first secret \r\nsecond\nrest".to_vec());
+        assert_eq!(secret_line(&mut input, "x").unwrap(), "first secret ");
+        assert_eq!(secret_line(&mut input, "x").unwrap(), "second");
+        assert_eq!(secret_line(&mut input, "x").unwrap(), "rest");
+        assert!(secret_line(&mut input, "x").is_err());
+        assert!(secret_line(std::io::Cursor::new(b"\n".to_vec()), "x").is_err());
+        // Not without end
+        let endless = std::io::Cursor::new(vec![b'a'; 1 << 20]);
+        assert_eq!(secret_line(endless, "x").unwrap().len(), 64 * 1024);
+
+        // The forms the commands take
+        let parse = |args: &[&str]| Cli::try_parse_from(args).map(|cli| cli.command);
+        match parse(&["kast", "accept", "ann"]).unwrap() {
+            Command::Accept { invite, .. } => assert!(invite.is_none_or(|i| i.is_empty())),
+            _ => panic!(),
+        }
+        for given in ["-", "the-code"] {
+            match parse(&["kast", "accept", "ann", given]).unwrap() {
+                Command::Accept { invite, .. } => assert_eq!(invite.as_deref(), Some(given)),
+                _ => panic!(),
+            }
+        }
+        match parse(&["kast", "extra", "ann", "mlkem", "-", "--seed", "-"]).unwrap() {
+            Command::Extra { value, seed, .. } => {
+                assert_eq!((value.as_deref(), seed.as_deref()), (Some("-"), Some("-")));
+            }
+            _ => panic!(),
+        }
+        match parse(&["kast", "relay", "ann", "https://relay.example", "--setup-key", "-"]) {
+            Ok(Command::Relay { setup_key, .. }) => assert_eq!(setup_key.as_deref(), Some("-")),
+            _ => panic!(),
+        }
+        // The help says so, and shows no value an environment variable has
+        use clap::CommandFactory;
+        let mut command = Cli::command();
+        for (sub, word) in [
+            ("accept", "KAST_INVITE"),
+            ("extra", "KAST_EXTRA_VALUE"),
+            ("extra", "KAST_MLKEM_SEED"),
+            ("relay", "KAST_RELAY_SETUP_KEY"),
+        ] {
+            let help = command.find_subcommand_mut(sub).unwrap().render_long_help().to_string();
+            assert!(help.contains(word) && help.contains("standard input"), "{sub}: {help}");
+        }
     }
 
     #[test]
