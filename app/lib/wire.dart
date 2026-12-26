@@ -61,6 +61,21 @@ const maxMediaBytes = 8 * 1024 * 1024;
 /// Largest profile picture accepted, ours or a contact's
 const maxAvatarBytes = 250000;
 
+/// The largest picture that is shown, as its header states its size: a
+/// side, and width times height. Decoded, a picture takes four bytes for
+/// each pixel whatever its file weighs: 2^24 pixels are 64 MiB, which a
+/// phone can spare and which a camera's 12 to 16 megapixels fit in; a file
+/// of a few kilobytes that states 20000 by 20000 would take 1.6 GB. The
+/// side keeps out strips that no screen or texture holds.
+const maxPictureSide = 8192;
+const maxPicturePixels = 1 << 24;
+
+/// The same for a profile picture, which is decoded unasked, at every
+/// start, for each conversation in the list and again by Android for
+/// notifications: 2^20 pixels are 4 MiB. The app's own are 512 a side.
+const maxAvatarSide = 1024;
+const maxAvatarPixels = 1 << 20;
+
 /// A picture kept in the DHT is cut into values of this size, this many to
 /// a record
 const mediaChunk = 32768 - 64;
@@ -1021,6 +1036,35 @@ Map<String, dynamic> cleanMedia(Object? json, {bool avatar = false}) {
 }
 
 bool _side(int n) => n > 0 && n <= 1 << 20;
+
+/// What becomes of something received as a picture
+enum PictureVerdict {
+  /// Shown as a picture
+  show,
+
+  /// Kept as a file to open elsewhere: it is not a picture this app reads
+  asFile,
+
+  /// Not kept: decoding it would take more memory than a picture may
+  refuse,
+}
+
+/// What to do with something received as a picture, given the [size] in
+/// pixels its header states, or null if it has none that can be read.
+/// With [avatar], as a profile picture: smaller, and never kept as a file.
+PictureVerdict pictureVerdict((int, int)? size, {bool avatar = false}) {
+  if (size == null || size.$1 < 1 || size.$2 < 1) {
+    return avatar ? PictureVerdict.refuse : PictureVerdict.asFile;
+  }
+  final (w, h) = size;
+  final side = avatar ? maxAvatarSide : maxPictureSide;
+  final pixels = avatar ? maxAvatarPixels : maxPicturePixels;
+  // Compared one side at a time first: the product of two sides within
+  // the limit cannot overflow
+  return w > side || h > side || w * h > pixels
+      ? PictureVerdict.refuse
+      : PictureVerdict.show;
+}
 
 /// A file's name as its sender gave it, without any path, no longer than
 /// [maxFileNameLength]

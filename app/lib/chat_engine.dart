@@ -190,13 +190,14 @@ class ChatMessage {
     this.info = '',
     this.from,
     this.media,
-    this.file,
+    String? file,
     this.extra,
     this.event = false,
     this.quiet = false,
     this.reply,
     this.myReaction,
-  });
+    this.checked = true,
+  }) : onDisk = file;
 
   factory ChatMessage.fromJson(Map<String, dynamic> j) => ChatMessage(
     mine: j['mine'] as bool,
@@ -217,6 +218,8 @@ class ChatMessage {
         ? MessageRef.fromJson(j['re'] as Map<String, dynamic>)
         : null,
     myReaction: j['rm'] as String?,
+    // Absent in what a version that did not look has saved
+    checked: j['pc'] == true,
   )..reactions.addAll(((j['rt'] as Map?) ?? const {}).cast<String, String>());
 
   /// The description of an attachment as it was saved. One of our own is
@@ -272,8 +275,25 @@ class ChatMessage {
   /// A picture: where its encrypted form is held, and the key to it
   final Map<String, dynamic>? media;
 
-  /// Where the picture is on this phone, once fetched
-  String? file;
+  /// Where the picture or file is on this phone, once fetched: for the
+  /// engine's own bookkeeping. What is shown goes by [file].
+  String? onDisk;
+
+  /// Whether a received picture's size in pixels was read from its header
+  /// on this phone and found within what is shown. Saved with the message;
+  /// one read from a profile that does not say so was kept by a version
+  /// that did not look, and is checked once: see [held].
+  bool checked;
+
+  /// Whether this is a received picture that is on the phone but was never
+  /// checked: it is not offered for showing until it has been
+  bool get held =>
+      onDisk != null && !mine && media != null && !isFile && !checked;
+
+  /// Where the picture or file is on this phone, for showing, opening and
+  /// sharing: null until it is fetched, and while a picture is [held]
+  String? get file => held ? null : onDisk;
+  set file(String? path) => onDisk = path;
 
   /// Being fetched right now, or the last attempt failed; not saved
   bool fetching = false;
@@ -380,7 +400,9 @@ class ChatMessage {
     'info': info,
     if (from != null) 'from': from,
     if (media != null) 'm': media,
-    if (file != null) 'file': file,
+    if (onDisk != null) 'file': onDisk,
+    if (checked && onDisk != null && !mine && media != null && !isFile)
+      'pc': true,
     if (extra != null) 'x': extra,
     if (event) 'ev': true,
     if (event) 'q': quiet,
@@ -638,6 +660,7 @@ class Conversation implements SeenState {
     c.profileSent = (j['profile_sent'] as int?) ?? 0;
     c.peerName = j['peer_name'] as String?;
     c.avatar = j['avatar'] as String?;
+    c.avatarChecked = (j['avatar_ok'] as bool?) ?? false;
     c.chosenAvatar = j['chosen_avatar'] as String?;
     c.restored = (j['restored'] as bool?) ?? false;
     final x = j['extra'] as Map<String, dynamic>?;
@@ -784,6 +807,9 @@ class Conversation implements SeenState {
   /// What the contact calls themselves, and their picture on this phone
   String? peerName;
   String? avatar;
+
+  /// Whether their picture's size in pixels was checked on this phone
+  bool avatarChecked = false;
 
   /// A picture we chose for this conversation ourselves. It stays on this
   /// phone and is shown instead of the contact's own.
@@ -960,6 +986,7 @@ class Conversation implements SeenState {
     if (relayRefused) 'relay_refused': true,
     if (peerName != null) 'peer_name': peerName,
     if (avatar != null) 'avatar': avatar,
+    if (avatar != null && avatarChecked) 'avatar_ok': true,
     if (chosenAvatar != null) 'chosen_avatar': chosenAvatar,
     if (restored) 'restored': true,
     if (extraKind != null || kemSeed != null)
@@ -1457,6 +1484,7 @@ class ChatEngine extends ChangeNotifier {
       return;
     }
     _applyProfile(jsonDecode(text) as Map<String, dynamic>);
+    await _checkKept();
   }
 
   /// Take settings, contacts and conversations from a saved profile.
@@ -2958,6 +2986,7 @@ class ChatEngine extends ChangeNotifier {
     backupRelocate(profile, _mediaDir.path, restored);
     viewing = null;
     _applyProfile(profile);
+    await _checkKept();
     welcomed = true;
     welcomeDone = true;
     for (final c in conversations) {
@@ -3796,7 +3825,11 @@ class ChatEngine extends ChangeNotifier {
       viewing = null;
     }
     c.ackTimer?.cancel();
-    _dropFiles([for (final m in c.messages) m.file, c.avatar, c.chosenAvatar]);
+    _dropFiles([
+      for (final m in c.messages) m.onDisk,
+      c.avatar,
+      c.chosenAvatar,
+    ]);
     await _saveProfile();
     _log('${c.name}: deleted');
     notifyListeners();
@@ -5735,13 +5768,15 @@ class ChatEngine extends ChangeNotifier {
       );
       // As for pictures: fetched unasked only from where it shows nothing
       if (holder.overVeilid) {
-        await fetchMedia(holder);
+        await fetchMedia(holder, avatar: true);
         fetched = holder.file;
       }
     }
     final old = c.avatar;
     if (media == null || fetched != null) {
-      c.avatar = fetched;
+      c
+        ..avatar = fetched
+        ..avatarChecked = fetched != null;
       _dropFiles([old]);
     }
     _log('${c.name}: received their profile');
@@ -6405,7 +6440,7 @@ class ChatEngine extends ChangeNotifier {
 
   void _forget(Conversation c, ChatMessage m) {
     c.messages.remove(m);
-    _dropFiles([m.file]);
+    _dropFiles([m.onDisk]);
   }
 
   /// Delete files that nothing refers to any more: call it once whatever
@@ -6420,7 +6455,7 @@ class ChatEngine extends ChangeNotifier {
       for (final c in conversations) ...[
         c.avatar,
         c.chosenAvatar,
-        for (final m in c.messages) m.file,
+        for (final m in c.messages) m.onDisk,
       ],
     };
     for (final f in gone.difference(used)) {
@@ -6441,14 +6476,209 @@ class ChatEngine extends ChangeNotifier {
   }
 
   /// Keep what was fetched and decrypted for [m] in a file of its own.
-  Future<void> _keepFetched(ChatMessage m, Uint8List plain) async {
+  ///
+  /// What came as a picture is looked at first: only its header, for the
+  /// size in pixels it states. One within the limit is kept to be shown.
+  /// One beyond it is not kept at all, and a notice takes the message's
+  /// place: decoding it would take the memory the limit is there to keep.
+  /// One whose header says nothing this app can read is kept as a file,
+  /// to open elsewhere, and never handed to the decoder here. With
+  /// [avatar], as a profile picture: kept only if it is a picture within
+  /// the smaller limit, and refused with an error otherwise.
+  Future<void> _keepFetched(
+    ChatMessage m,
+    Uint8List plain, {
+    bool avatar = false,
+  }) async {
+    final media = m.media;
+    if (media != null && !m.isFile) {
+      // Not checked until it has been, whatever the message said before
+      m.checked = false;
+      final size = await _dimensions(plain);
+      switch (pictureVerdict(size, avatar: avatar)) {
+        case PictureVerdict.show:
+          media['w'] = size!.$1;
+          media['h'] = size.$2;
+          m.checked = true;
+        case PictureVerdict.asFile:
+          _demote(m);
+        case PictureVerdict.refuse:
+          if (avatar) {
+            throw FormatException(
+              size == null
+                  ? 'not a picture this app reads'
+                  : 'too large to show: ${size.$1} × ${size.$2} pixels',
+            );
+          }
+          _refuse(m, size!);
+          return;
+      }
+    }
     await _mediaDir.create(recursive: true);
     // Named here, never after anything the sender wrote: a name of theirs
     // could be that of another message's file, in any conversation
     final file = File('${_mediaDir.path}/${newFileName('in')}');
     await file.create(exclusive: true);
     await file.writeAsBytes(plain, flush: true);
-    m.file = file.path;
+    m.onDisk = file.path;
+  }
+
+  /// What came as a picture is not one this app reads: from here on it is
+  /// a file, which is saved or opened elsewhere but never decoded here.
+  void _demote(ChatMessage m) {
+    m.media!
+      ..['t'] = 'file'
+      ..['f'] = 'picture'
+      ..remove('w')
+      ..remove('h');
+    _log('a picture is not one this app reads; kept as a file');
+  }
+
+  /// A picture larger than is shown is not kept: a notice stands where the
+  /// message was, after its text if it had any.
+  void _refuse(ChatMessage m, (int, int) size) {
+    final path = m.onDisk;
+    m.onDisk = null;
+    final c = _convOf(m);
+    final at = c == null ? -1 : c.messages.indexOf(m);
+    if (c != null && at >= 0) {
+      c.messages.replaceRange(at, at + 1, [
+        if (m.text.isNotEmpty)
+          ChatMessage(
+            mine: false,
+            seq: m.seq,
+            ts: m.ts,
+            text: m.text,
+            info: m.info,
+            from: m.from,
+            extra: m.extra,
+            reply: m.reply,
+            myReaction: m.myReaction,
+          )..reactions.addAll(m.reactions),
+        ChatMessage(
+          mine: false,
+          seq: 0,
+          ts: m.ts,
+          text:
+              'A picture from ${m.from ?? c.name} was not kept: at '
+              '${size.$1} × ${size.$2} pixels it is larger than Kast shows',
+          event: true,
+        ),
+      ]);
+    }
+    _dropFiles([path]);
+    _log('a picture of ${size.$1} × ${size.$2} pixels was not kept');
+  }
+
+  /// The size in pixels that the header of the file at [path] states, or
+  /// null if there is none to read. The start of the file is enough for
+  /// nearly every picture; the whole of it is read only when it is not.
+  Future<(int, int)?> _sizeOnDisk(String path) async {
+    const start = 128 * 1024;
+    try {
+      final file = File(path);
+      final length = await file.length();
+      if (length > 2 * maxMediaBytes) return null;
+      final reader = await file.open();
+      final Uint8List head;
+      try {
+        head = await reader.read(min(length, start));
+      } finally {
+        await reader.close();
+      }
+      final size = await _dimensions(head);
+      if (size != null || length <= start) return size;
+      return await _dimensions(await file.readAsBytes());
+    } on Object {
+      return null;
+    }
+  }
+
+  /// Check a picture that is on this phone unchecked: see
+  /// [ChatMessage.held]. Afterwards it is shown, kept as a file, or gone.
+  Future<void> _checkHeld(ChatMessage m) async {
+    final path = m.onDisk;
+    if (path == null || !m.held || m.fetching) return;
+    m.fetching = true;
+    try {
+      if (!File(path).existsSync()) {
+        // Nothing to check, and nothing to show: it can be fetched again
+        m.onDisk = null;
+        return;
+      }
+      final size = await _sizeOnDisk(path);
+      switch (pictureVerdict(size)) {
+        case PictureVerdict.show:
+          m.media!
+            ..['w'] = size!.$1
+            ..['h'] = size.$2;
+          m.checked = true;
+        case PictureVerdict.asFile:
+          _demote(m);
+        case PictureVerdict.refuse:
+          _refuse(m, size!);
+      }
+    } finally {
+      m.fetching = false;
+    }
+  }
+
+  /// Look once at the pictures that a version without a limit on their
+  /// size left on this phone. Profile pictures are checked before this
+  /// returns: they are decoded as soon as the list is drawn, and by
+  /// Android for a notification. The pictures in conversations are held
+  /// back until their turn comes, which happens after this returns.
+  Future<void> _checkKept() async {
+    await _checkAvatars();
+    unawaited(_checkHeldPictures());
+  }
+
+  Future<void> _checkAvatars() async {
+    var changed = false;
+    for (final c in conversations) {
+      final path = c.avatar;
+      if (path == null || c.avatarChecked) continue;
+      changed = true;
+      final size = await _sizeOnDisk(path);
+      if (pictureVerdict(size, avatar: true) == PictureVerdict.show) {
+        c.avatarChecked = true;
+      } else {
+        c.avatar = null;
+        _dropFiles([path]);
+        _log('${c.name}: their picture is not one this app shows; dropped');
+      }
+    }
+    if (changed) await _saveProfile();
+  }
+
+  Future<void> _checkHeldPictures() async {
+    var done = 0;
+    for (final c in List.of(conversations)) {
+      for (final m in c.messages.where((m) => m.held).toList()) {
+        try {
+          await _checkHeld(m);
+        } on Object catch (e) {
+          _log('a picture could not be checked: $e');
+        }
+        if (++done % 25 == 0) {
+          await _saveProfile();
+          notifyListeners();
+        }
+      }
+    }
+    if (done > 0) {
+      _log('$done pictures from before were checked');
+      await _saveProfile();
+      notifyListeners();
+    }
+  }
+
+  /// For tests: what [_loadProfile] does about pictures already kept,
+  /// waiting for all of it
+  @visibleForTesting
+  Future<void> checkKept() async {
+    await _checkAvatars();
+    await _checkHeldPictures();
   }
 
   /// For tests: where pictures and files are kept
@@ -6457,8 +6687,11 @@ class ChatEngine extends ChangeNotifier {
 
   /// For tests: keep [plain] as what was fetched for [m]
   @visibleForTesting
-  Future<void> keepFetched(ChatMessage m, Uint8List plain) =>
-      _keepFetched(m, plain);
+  Future<void> keepFetched(
+    ChatMessage m,
+    Uint8List plain, {
+    bool avatar = false,
+  }) => _keepFetched(m, plain, avatar: avatar);
 
   /// The other side asked for one of its messages to be removed.
   void _forgetTheirs(Conversation c, int seq, String? from) {
@@ -6510,10 +6743,20 @@ class ChatEngine extends ChangeNotifier {
     }
   }
 
-  /// Fetch and decrypt a picture, and keep it on the phone.
-  Future<void> fetchMedia(ChatMessage m) async {
+  /// Fetch and decrypt a picture, and keep it on the phone. One that is
+  /// here but held back unchecked is checked instead.
+  Future<void> fetchMedia(ChatMessage m, {bool avatar = false}) async {
     final media = m.media;
-    if (media == null || m.fetching || m.file != null) {
+    if (media == null || m.fetching) {
+      return;
+    }
+    if (m.held) {
+      await _checkHeld(m);
+      await _saveProfile();
+      notifyListeners();
+      return;
+    }
+    if (m.onDisk != null) {
       return;
     }
     m.fetching = true;
@@ -6566,7 +6809,7 @@ class ChatEngine extends ChangeNotifier {
         ),
         null,
       );
-      await _keepFetched(m, plain);
+      await _keepFetched(m, plain, avatar: avatar);
       _log(
         '${m.isFile ? 'file' : 'picture'} fetched from $from: '
         '${plain.length} bytes in ${sw.elapsedMilliseconds} ms',
