@@ -963,6 +963,18 @@ fn check_layout(schema: &DHTSchema, member: &BareMemberId, slots: u16) -> AnyRes
     Ok(())
 }
 
+/// How far past what was received without a gap the number of a message
+/// may be that arrives over a route. One further ahead is left for the read
+/// of the DHT, which works out what was lost in between; over a route its
+/// number would only be one more to keep.
+const ROUTE_AHEAD: u64 = 1024;
+
+/// How many numbers received out of order are kept one by one. A writer's
+/// records hold fewer than this (17 pages of at most 511), and a route
+/// brings at most `ROUTE_AHEAD`: it is reached only by numbers that were
+/// kept before there was a limit.
+const MAX_GAPS: usize = 16_384;
+
 /// Received sequence numbers: everything up to `floor`, plus `extra` above it.
 #[derive(Serialize, Deserialize, Default, Clone)]
 struct Seen {
@@ -979,7 +991,22 @@ impl Seen {
         if seq > self.floor {
             self.extra.insert(seq);
             self.settle();
+            self.trim();
         }
+    }
+    /// Keep no more than `MAX_GAPS` numbers one by one: beyond that, what is
+    /// still missing below the lowest of them is given up.
+    fn trim(&mut self) {
+        while self.extra.len() > MAX_GAPS {
+            if let Some(lowest) = self.extra.pop_first() {
+                self.floor = lowest;
+            }
+            self.settle();
+        }
+    }
+    /// Whether a message with this number may be taken from a route.
+    fn near(&self, seq: u64) -> bool {
+        seq <= self.floor.saturating_add(ROUTE_AHEAD)
     }
     /// Everything up to `floor` is received.
     fn raise(&mut self, floor: u64) {
@@ -1836,11 +1863,24 @@ fn pgp_verdict(status: &[String], want: &str) -> Result<(), String> {
 
 /// The key of a shared-secret layer: Argon2id over the secret, salted with
 /// the conversation so that the same secret gives each conversation its own.
-fn psk_key(api: &VeilidAPI, conversation: &str, secret: &str) -> AnyResult<SharedSecret> {
-    let crypto = api.crypto()?;
+/// It is worked out once for a conversation and a secret and kept while the
+/// program runs: the derivation is slow on purpose, and a contact would
+/// otherwise have it done again with every message they send.
+fn psk_key(node: &Node, conversation: &str, secret: &str) -> AnyResult<SharedSecret> {
+    let known = (conversation.to_owned(), secret.to_owned());
+    if let Some(key) = node.psk.lock().unwrap().get(&known) {
+        return Ok(key.clone());
+    }
+    let crypto = node.api.crypto()?;
     let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
     let salt = cs.generate_hash(format!("{X_DOMAIN}-psk|{conversation}").as_bytes());
-    Ok(cs.derive_shared_secret(secret.as_bytes(), salt.value().as_ref())?)
+    let key = cs.derive_shared_secret(secret.as_bytes(), salt.value().as_ref())?;
+    let mut kept = node.psk.lock().unwrap();
+    if kept.len() >= 16 {
+        kept.clear();
+    }
+    kept.insert(known, key.clone());
+    Ok(key)
 }
 
 /// The key of one ML-KEM message, from the secret the two sides now share.
@@ -1855,7 +1895,7 @@ fn kem_key(api: &VeilidAPI, shared: &[u8]) -> AnyResult<SharedSecret> {
 
 /// Put a message's text and picture under the conversation's extra layer.
 fn seal_extra(
-    api: &VeilidAPI,
+    node: &Node,
     contact: &Contact,
     conf: &ExtraConf,
     seq: u64,
@@ -1877,12 +1917,12 @@ fn seal_extra(
         let d = pgp_seal(None, to, conf.signer.as_deref(), &inner)?;
         return Ok(Extra { t: "pgp".into(), n: String::new(), e: String::new(), d });
     }
-    let crypto = api.crypto()?;
+    let crypto = node.api.crypto()?;
     let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
     let (key, e) = match kind {
         "psk" => {
             let secret = conf.secret.as_deref().ok_or("the shared secret is not set")?;
-            (psk_key(api, &contact.id, secret)?, String::new())
+            (psk_key(node, &contact.id, secret)?, String::new())
         }
         "mlkem" => {
             use ml_kem::kem::TryKeyInit;
@@ -1892,7 +1932,7 @@ fn seal_extra(
             let random = cs.random_bytes(32);
             let random = ml_kem::B32::try_from(random.as_slice()).map_err(|_| "no randomness")?;
             let (ct, shared) = peer.encapsulate_deterministic(&random);
-            (kem_key(api, &shared)?, b64.encode(&ct))
+            (kem_key(&node.api, &shared)?, b64.encode(&ct))
         }
         other => return Err(format!("unknown kind of extra encryption: {other}").into()),
     };
@@ -1903,12 +1943,7 @@ fn seal_extra(
 
 /// Open a message's extra layer. Returns what it held and a note on what
 /// protected it.
-fn open_extra(
-    api: &VeilidAPI,
-    contact: &Contact,
-    seq: u64,
-    x: &Extra,
-) -> AnyResult<(Inner, String)> {
+fn open_extra(node: &Node, contact: &Contact, seq: u64, x: &Extra) -> AnyResult<(Inner, String)> {
     use ml_kem::kem::Decapsulate;
     let b64 = &data_encoding::BASE64;
     let conf = contact.extra.as_ref().filter(|c| c.kind == x.t).ok_or_else(|| {
@@ -1919,12 +1954,12 @@ fn open_extra(
         let out = pgp_open(None, &x.d, conf.peer_key.as_deref().unwrap_or(""))?;
         (out, "OpenPGP, encrypted to you and signed by the contact".to_owned())
     } else {
-        let crypto = api.crypto()?;
+        let crypto = node.api.crypto()?;
         let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
         let (key, note) = match x.t.as_str() {
             "psk" => {
                 let secret = conf.secret.as_deref().ok_or("the shared secret is not set")?;
-                (psk_key(api, &contact.id, secret)?, "shared secret")
+                (psk_key(node, &contact.id, secret)?, "shared secret")
             }
             "mlkem" => {
                 let seed = conf.kem_seed.as_deref().ok_or("our ML-KEM key is missing")?;
@@ -1934,7 +1969,7 @@ fn open_extra(
                 let shared = ml_kem::DecapsulationKey768::from_seed(seed)
                     .decapsulate_slice(&b64.decode(x.e.as_bytes())?)
                     .map_err(|_| "the ML-KEM ciphertext has the wrong size")?;
-                (kem_key(api, &shared)?, "ML-KEM-768")
+                (kem_key(&node.api, &shared)?, "ML-KEM-768")
             }
             other => {
                 let kind: String = other.chars().take(16).collect();
@@ -1972,10 +2007,10 @@ struct Layered {
 /// Open a message's extra layer, if it has one. With a layer, only what is
 /// inside it counts: the text, picture, answer and reaction beside it are
 /// dropped, also when it does not open.
-fn through_layer(api: &VeilidAPI, contact: &Contact, msg: &Message) -> Layered {
+fn through_layer(node: &Node, contact: &Contact, msg: &Message) -> Layered {
     let within = |text: String, m, re, rx| Message { text, m, re, rx, ..msg.clone() };
     match (&msg.x, &contact.extra) {
-        (Some(x), _) => match open_extra(api, contact, msg.seq, x) {
+        (Some(x), _) => match open_extra(node, contact, msg.seq, x) {
             Ok((inner, note)) => Layered {
                 msg: within(inner.text, inner.m, inner.re, inner.rx),
                 mark: format!("[extra: {note}] "),
@@ -2319,6 +2354,60 @@ fn server_host(address: &str) -> Option<String> {
     Some(if host.is_empty() { "?".to_owned() } else { host })
 }
 
+/// Whether a character is a pictograph: from the blocks emoji are in, and
+/// neither a letter, a number nor a space.
+fn is_pictograph(c: char) -> bool {
+    let block = matches!(
+        c as u32,
+        0xA9 | 0xAE
+            | 0x203C
+            | 0x2049
+            | 0x2122
+            | 0x2190..=0x21FF
+            | 0x2300..=0x23FF
+            | 0x25A0..=0x27BF
+            | 0x2900..=0x297F
+            | 0x2B00..=0x2BFF
+            | 0x3030
+            | 0x303D
+            | 0x3297
+            | 0x3299
+            | 0x1F000..=0x1FAFF
+    );
+    block && !c.is_alphabetic() && !c.is_numeric() && !c.is_whitespace()
+}
+
+/// Whether a reaction is one: emoji and nothing else, sixteen characters
+/// at most. Pictographs, with the joiner and the variation selectors that
+/// build one emoji out of several, and a key cap on a digit, `#` or `*`.
+/// No letter, no digit of its own, no space of any kind and no other
+/// character that changes how text is laid out: a reaction is printed in a
+/// line of this program's, and is not a second place to write text.
+fn is_reaction(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().take(17).collect();
+    if chars.len() > 16 {
+        return false;
+    }
+    let (mut at, mut pictographs) = (0, 0);
+    while let Some(&c) = chars.get(at) {
+        if matches!(c, '0'..='9' | '#' | '*') {
+            // The key, the selector that may follow it, the cap
+            let cap = if chars.get(at + 1) == Some(&'\u{fe0f}') { at + 2 } else { at + 1 };
+            if chars.get(cap) != Some(&'\u{20e3}') {
+                return false;
+            }
+            at = cap;
+            pictographs += 1;
+        } else if is_pictograph(c) {
+            pictographs += 1;
+        } else if !matches!(c, '\u{200d}' | '\u{fe0e}' | '\u{fe0f}') || pictographs == 0 {
+            return false;
+        }
+        at += 1;
+    }
+    pictographs > 0
+}
+
 /// Whether there is nothing to print: a deletion request, which is
 /// announced, or a message sent in place of one that could not be protected.
 fn silent(msg: &Message, from: &str) -> bool {
@@ -2336,13 +2425,15 @@ fn silent(msg: &Message, from: &str) -> bool {
     }
     if let Some(rx) = &msg.rx {
         // Only said: this client keeps no history to put it on
-        let emoji: String =
-            rx["e"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(16).collect();
+        let emoji = rx["e"].as_str().unwrap_or("");
         let seq = rx["s"].as_u64().unwrap_or(0);
         status(if emoji.is_empty() {
             format!("{from} took back their reaction to message #{seq}")
-        } else {
+        } else if is_reaction(emoji) {
             format!("{from} reacted {emoji} to message #{seq}")
+        } else {
+            // A reaction is not a second place to write text
+            format!("{from} reacted to message #{seq} with what is not an emoji: not shown")
         });
         return true;
     }
@@ -2809,6 +2900,9 @@ struct Node {
     said: std::sync::Mutex<HashSet<String>>,
     /// Keeps the profile ours alone until this process ends
     _lock: std::fs::File,
+    /// The keys of shared-secret layers worked out so far, by conversation
+    /// and secret
+    psk: std::sync::Mutex<std::collections::HashMap<(String, String), SharedSecret>>,
 }
 
 impl Node {
@@ -2868,6 +2962,7 @@ impl Node {
             opened: Default::default(),
             said: Default::default(),
             _lock: lock,
+            psk: Default::default(),
         })
     }
 
@@ -3426,6 +3521,7 @@ impl Chat {
             .into());
         }
         let mut contact = contact;
+        contact.seen.trim();
         settle_relay(&mut contact);
         // Nobody can have read more than we sent, whatever an earlier
         // version took from the contact's header
@@ -3829,8 +3925,7 @@ impl Chat {
             Some(ctl) => self.pending_ctl.push(ctl.clone()),
             None => {
                 // Open the extra layer, or say plainly that it is missing
-                let Layered { msg, mark, outside } =
-                    through_layer(&self.node.api, &self.contact, msg);
+                let Layered { msg, mark, outside } = through_layer(&self.node, &self.contact, msg);
                 if let Some(what) = not_taken_outside(&msg).filter(|_| outside) {
                     self.node.once(format!(
                         "ignored {what} from {}: it was not protected by the extra encryption",
@@ -4038,7 +4133,7 @@ impl Chat {
                 rx: None,
             },
             (Some(conf), None) => {
-                let x = seal_extra(&self.node.api, &self.contact, conf, seq, text, m)?;
+                let x = seal_extra(&self.node, &self.contact, conf, seq, text, m)?;
                 Message {
                     seq,
                     ts: now_ms(),
@@ -4148,6 +4243,13 @@ impl Chat {
                 match serde_json::from_slice::<Direct>(call.message()) {
                     Ok(d) if d.c == self.contact.id => {
                         match unseal(&self.node.api, &self.contact, &d.e) {
+                            // Its number is the contact's to choose: one far
+                            // from what was received is not kept from here
+                            Ok(msg) if !self.contact.seen.near(msg.seq) => self.node.once(
+                                "a message that came over a route is numbered far ahead of what \
+                                 was received: left for the read of the DHT"
+                                    .into(),
+                            ),
                             Ok(msg) => {
                                 self.deliver(&msg, "route")?;
                                 self.process_ctl().await?;
@@ -5632,6 +5734,120 @@ mod tests {
     }
 
     #[test]
+    fn numbers_received_out_of_order_are_kept_within_bounds() {
+        // Over a route: near what was received, or not from there
+        let mut seen = Seen::default();
+        assert!(seen.near(1) && seen.near(ROUTE_AHEAD));
+        assert!(!seen.near(ROUTE_AHEAD + 1) && !seen.near(MAX_SEQ) && !seen.near(u64::MAX));
+        seen.raise(500);
+        assert!(seen.near(3) && seen.near(500 + ROUTE_AHEAD) && !seen.near(501 + ROUTE_AHEAD));
+        seen.raise(u64::MAX - 5);
+        assert!(seen.near(u64::MAX));
+
+        // Every second number, each one a gap of its own: only so many are
+        // kept, and what was received last is still known
+        let mut seen = Seen::default();
+        let count = MAX_GAPS as u64 + 5000;
+        for n in 1..=count {
+            seen.insert(n * 2);
+            assert!(seen.extra.len() <= MAX_GAPS);
+        }
+        assert_eq!((seen.extra.len(), seen.floor), (MAX_GAPS, 2 * 5000));
+        assert!(seen.contains(2 * count) && seen.contains(7) && !seen.contains(2 * count - 1));
+        // A set that was kept before there was a limit
+        let scattered: Vec<u64> = (1..=40_000u64).map(|n| n * 3).collect();
+        let mut stored: Seen =
+            serde_json::from_value(serde_json::json!({"floor": 0, "extra": scattered})).unwrap();
+        stored.trim();
+        assert_eq!(stored.extra.len(), MAX_GAPS);
+        assert!(stored.contains(120_000) && !stored.contains(119_999));
+        // In order, nothing is kept one by one at all
+        let mut seen = Seen::default();
+        for n in 1..=50_000 {
+            seen.insert(n);
+        }
+        assert_eq!((seen.floor, seen.extra.len()), (50_000, 0));
+    }
+
+    #[test]
+    fn a_reaction_is_emoji_and_nothing_else() {
+        for emoji in [
+            "👍",
+            "❤️",
+            "👍🏽",
+            "👨‍👩‍👧‍👦",
+            "🏳️‍🌈",
+            "🇫🇷",
+            "1️⃣",
+            "#️⃣",
+            "*\u{20e3}",
+            "☺\u{fe0e}",
+            "©️",
+            "💯",
+            "🔟",
+            "⭐",
+            "↩️",
+            "🫶",
+        ] {
+            assert!(is_reaction(emoji), "{emoji}");
+        }
+        assert!(is_reaction(&"👍".repeat(16)));
+        for not in [
+            "",
+            "a",
+            "ok",
+            "é",
+            "中",
+            // Digits and the signs of a key, without its cap
+            "5",
+            "1",
+            "#",
+            "1\u{fe0f}",
+            "\u{20e3}",
+            "٣",
+            "①",
+            "❶",
+            "½",
+            // Letters in a square or a circle are letters
+            "🄰",
+            "🅰",
+            "Ⓜ",
+            "ℹ️",
+            // Spaces of every kind
+            "👍 ",
+            " 👍",
+            "👍\u{a0}",
+            "👍\u{3000}",
+            "👍\u{2003}",
+            "👍\n",
+            "👍\t",
+            // What changes how a line is laid out, or cannot be seen
+            "\u{202e}👍",
+            "👍\u{202e}",
+            "👍\u{2066}",
+            "👍\u{200b}",
+            "👍\u{2060}",
+            "👍\u{feff}",
+            "👍\u{e0067}",
+            "👍\u{7}",
+            "👍\u{1b}[2J",
+            "👍\u{301}",
+            // A joiner or a selector with nothing before it
+            "\u{200d}",
+            "\u{fe0f}",
+            "\u{200d}👍",
+            // Text after an emoji
+            "👍a",
+            "👍 to message #5",
+            "😀1",
+        ] {
+            assert!(!is_reaction(not), "{not:?}");
+        }
+        assert!(!is_reaction(&"👍".repeat(17)));
+        assert!(!is_reaction(&"👍".repeat(5000)));
+    }
+
+    #[test]
     fn fingerprints_compare_without_spaces_or_case() {
         assert_eq!(fingerprint("1fdc 6974 a8f9"), "1FDC6974A8F9");
     }
@@ -6270,6 +6486,7 @@ mod record_tests {
             opened: Default::default(),
             said: Default::default(),
             _lock: lock_profile(&dir).unwrap(),
+            psk: Default::default(),
         };
         (node, dir)
     }
@@ -6422,29 +6639,29 @@ mod layer_tests {
         let conf = with.extra.clone().unwrap();
 
         // No layer here: a call and a reaction are taken as they come
-        let plain = through_layer(&node.api, &contact(false), &message(1, &ring));
+        let plain = through_layer(&node, &contact(false), &message(1, &ring));
         assert!(!plain.outside && plain.mark.is_empty());
         assert_eq!(not_taken_outside(&plain.msg), Some("a call message"));
 
         // A layer, and the message beside it
-        let outside = through_layer(&node.api, &with, &message(1, &ring));
+        let outside = through_layer(&node, &with, &message(1, &ring));
         assert!(outside.outside && outside.mark.contains("NOT protected"));
         assert_eq!(not_taken_outside(&outside.msg), Some("a call message"));
         let mut reacted = message(2, "");
         reacted.rx = Some(reaction.clone());
-        let outside = through_layer(&node.api, &with, &reacted);
+        let outside = through_layer(&node, &with, &reacted);
         assert!(outside.outside);
         assert_eq!(not_taken_outside(&outside.msg), Some("a reaction"));
         // Text beside the layer is still shown, with the mark before it
-        let outside = through_layer(&node.api, &with, &message(3, "hello"));
+        let outside = through_layer(&node, &with, &message(3, "hello"));
         assert!(outside.outside && outside.mark.contains("NOT protected"));
         assert_eq!(not_taken_outside(&outside.msg), None);
 
         // Inside the layer both count, and nothing beside it does
         let mut sealed = message(4, "beside the layer");
-        sealed.x = Some(seal_extra(&node.api, &with, &conf, 4, &ring, None).unwrap());
+        sealed.x = Some(seal_extra(&node, &with, &conf, 4, &ring, None).unwrap());
         sealed.rx = Some(reaction.clone());
-        let inside = through_layer(&node.api, &with, &sealed);
+        let inside = through_layer(&node, &with, &sealed);
         assert!(!inside.outside && inside.mark.contains("shared secret"));
         assert_eq!(inside.msg.text, ring);
         assert!(inside.msg.rx.is_none());
@@ -6453,7 +6670,7 @@ mod layer_tests {
         // reaction beside it least of all
         let mut broken = sealed.clone();
         broken.seq = 5;
-        let unread = through_layer(&node.api, &with, &broken);
+        let unread = through_layer(&node, &with, &broken);
         assert!(unread.mark.contains("cannot be read"), "{}", unread.mark);
         assert!(unread.msg.text.is_empty() && unread.msg.rx.is_none() && unread.msg.re.is_none());
         // What a contact writes where a nonce or a key belongs is an error,
@@ -6462,7 +6679,7 @@ mod layer_tests {
         {
             let mut odd = sealed.clone();
             odd.x = Some(Extra { t: "psk".into(), n: n.into(), e: String::new(), d: d.into() });
-            let unread = through_layer(&node.api, &with, &odd);
+            let unread = through_layer(&node, &with, &odd);
             assert!(unread.mark.contains("cannot be read"), "{}", unread.mark);
         }
 
@@ -6498,7 +6715,7 @@ mod layer_tests {
         // A ring that names no call is not one
         let mut odd = message(6, "");
         let named = format!("{CALL_PREFIX}{}", json!({"t": "ring", "id": "x\u{1b}[2J"}));
-        odd.x = Some(seal_extra(&chat.node.api, &with, &conf, 6, &named, None).unwrap());
+        odd.x = Some(seal_extra(&chat.node, &with, &conf, 6, &named, None).unwrap());
         chat.deliver(&odd, "route").unwrap();
         assert_eq!(chat.pending_calls.len(), 1);
         // Without a layer a ring is answered, as the documents say
@@ -6506,6 +6723,108 @@ mod layer_tests {
         chat.pending_calls.clear();
         chat.deliver(&message(7, &ring), "route").unwrap();
         assert_eq!(chat.pending_calls.len(), 1);
+
+        chat.node.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_shared_secret_is_stretched_once_for_a_conversation() {
+        let (node, dir) = record_tests::offline("psk").await;
+        let with = contact(true);
+        let conf = with.extra.clone().unwrap();
+        let secret = conf.secret.clone().unwrap();
+
+        let started = Instant::now();
+        let key = psk_key(&node, "conv", &secret).unwrap();
+        let first = started.elapsed();
+        assert_eq!(node.psk.lock().unwrap().len(), 1);
+        // A thousand more cost less than the one that was worked out
+        let started = Instant::now();
+        for _ in 0..1000 {
+            assert_eq!(psk_key(&node, "conv", &secret).unwrap(), key);
+        }
+        assert!(started.elapsed() < first, "{:?} for one, {:?} after", first, started.elapsed());
+
+        // Messages, readable and not, add nothing
+        for seq in 1..=20 {
+            let mut msg = message(seq, "");
+            msg.x = Some(seal_extra(&node, &with, &conf, seq, "hello", None).unwrap());
+            assert_eq!(through_layer(&node, &with, &msg).msg.text, "hello");
+            msg.seq += 100;
+            assert!(through_layer(&node, &with, &msg).mark.contains("cannot be read"));
+        }
+        assert_eq!(node.psk.lock().unwrap().len(), 1);
+
+        // The key that was kept is the key anyone works out: what is sealed
+        // with it opens for a program that has just started
+        let mut msg = message(30, "");
+        msg.x = Some(seal_extra(&node, &with, &conf, 30, "kept", None).unwrap());
+        node.psk.lock().unwrap().clear();
+        assert_eq!(through_layer(&node, &with, &msg).msg.text, "kept");
+        // Another secret, or another conversation, has another key
+        assert_ne!(psk_key(&node, "conv", "another secret entirely").unwrap(), key);
+        assert_ne!(psk_key(&node, "other", &secret).unwrap(), key);
+        assert_eq!(node.psk.lock().unwrap().len(), 3);
+
+        node.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_route_message_numbered_far_ahead_is_left_for_the_dht() {
+        let (node, dir) = record_tests::offline("ahead").await;
+        let ours = Crypto::generate_keypair(CRYPTO_KIND_VLD0).unwrap();
+        let theirs = Crypto::generate_keypair(CRYPTO_KIND_VLD0).unwrap();
+        let side = |own: &KeyPair, peer: &KeyPair| -> Contact {
+            serde_json::from_value(json!({
+                "id": "conv", "record": "", "writer": "", "side": 0, "next_seq": 1,
+                "identity": own.to_string(), "peer_identity": peer.key().to_string(),
+            }))
+            .unwrap()
+        };
+        let (mine, peer) = (side(&ours, &theirs), side(&theirs, &ours));
+        // As the contact sends them over a route, signed and sealed
+        let numbers = [1, 3, 1 + ROUTE_AHEAD, 2 + ROUTE_AHEAD, 5000, 1 << 40, MAX_SEQ, 2];
+        let calls: Vec<VeilidUpdate> = numbers
+            .iter()
+            .map(|&seq| {
+                let plain = serde_json::to_vec(&message(seq, "hello")).unwrap();
+                let e = seal(&node.api, &peer, &plain).unwrap();
+                let direct = serde_json::to_vec(&Direct { c: "conv".into(), e }).unwrap();
+                let call = VeilidAppCall::new(None, None, direct, OperationId::new(seq));
+                VeilidUpdate::AppCall(Box::new(call))
+            })
+            .collect();
+        let key = node
+            .rc
+            .create_dht_record(CRYPTO_KIND_VLD0, DHTSchema::dflt(4).unwrap(), None)
+            .await
+            .unwrap()
+            .key();
+        let mut chat = Chat {
+            node,
+            name: "ann".into(),
+            contact: mine,
+            key,
+            own_route: None,
+            peer_route: None,
+            ack_sent: 0,
+            pending_ctl: Vec::new(),
+            pending_calls: Vec::new(),
+            pending_profile: None,
+            pending_relay: None,
+            sync_error: None,
+        };
+        for call in calls {
+            chat.handle_update(call).await.unwrap();
+        }
+        let seen = &chat.contact.seen;
+        assert_eq!(seen.floor, 3);
+        assert_eq!(seen.extra.iter().copied().collect::<Vec<u64>>(), [1 + ROUTE_AHEAD]);
+        for far in [2 + ROUTE_AHEAD, 5000, 1 << 40, MAX_SEQ] {
+            assert!(!seen.contains(far), "{far}");
+        }
 
         chat.node.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);
