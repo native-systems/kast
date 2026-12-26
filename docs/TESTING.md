@@ -373,3 +373,23 @@ Not tested: sending it to a second phone and installing it there; what Play
 Protect says on that phone; an app installed from a store in several parts
 (the page's refusal is covered by a screen test only); Android 9 and older,
 where saving to Downloads is not offered by the system call used.
+
+### Signed headers and invites of the second kind
+
+On the public Veilid network on 2026-12-26, with the Linux client on this
+branch and a release build of the app for x86-64 on the emulator.
+
+| Test | Result |
+|---|---|
+| The Linux client's end-to-end script: two fresh profiles, 21 network steps | Passed; each profile stored the other's record as the one it reads, and a count from the other's signed header |
+| A third profile accepts the invite the script had used | Refused: "this invite was already used" |
+| Invite made in the app, accepted by the Linux client, a message each way | Joined; both messages arrived; the client was confirmed as the invited side |
+| Invite made by the Linux client, typed into the app, a message each way | Joined; both messages arrived |
+| The emulator's existing profile, made with 1.0.0-beta.1, opened by this build | Its conversations were listed as before |
+
+Not tested: a forged or replayed header on the network, and an announcement
+made without the invite's secret (only the reading of each is covered by
+unit tests); a conversation started with 1.0.0-beta.1 exchanging messages
+after one side or both update; either kind through a personal relay; a
+restore from a backup of a conversation with two records; the losing side of
+two phones racing to use one invite code, in the app.
