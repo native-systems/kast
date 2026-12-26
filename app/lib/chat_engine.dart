@@ -161,25 +161,44 @@ String shortcutKey(String conversationId) =>
 /// One message as another names it, to answer it or to react to it: whose
 /// it is and its number among that person's messages
 class MessageRef {
-  const MessageRef({required this.mine, required this.seq, this.from});
+  const MessageRef({required this.mine, required this.seq, this.from, this.by});
 
   factory MessageRef.fromJson(Map<String, dynamic> j) => MessageRef(
     mine: (j['me'] as bool?) ?? false,
     seq: j['s'] as int,
-    from: j['f'] as String?,
+    from: _savedName(j['f']),
+    by: j['b'] as String?,
   );
 
   /// The message [m] itself
-  MessageRef.of(ChatMessage m) : mine = m.mine, seq = m.seq, from = m.from;
+  MessageRef.of(ChatMessage m)
+    : mine = m.mine,
+      seq = m.seq,
+      from = m.from,
+      by = m.by;
 
   final bool mine;
   final int seq;
 
-  /// In a group, the name of the member who wrote it, unless it is ours
+  /// In a group, the name of the member who wrote it, unless it is ours:
+  /// for showing. Who it is goes by [by].
   final String? from;
 
-  Map<String, dynamic> toJson() => {'s': seq, if (mine) 'me': true, 'f': ?from};
+  /// In a group, the tag of the writer's head record, unless it is ours
+  final String? by;
+
+  Map<String, dynamic> toJson() => {
+    's': seq,
+    if (mine) 'me': true,
+    'f': ?from,
+    'b': ?by,
+  };
 }
+
+/// A member's name as an earlier version may have saved it, made fit to
+/// show the way a name from the network now is before it is kept
+String? _savedName(Object? name) =>
+    name is String ? cleanName(name, max: maxLabelLength) : null;
 
 class ChatMessage {
   ChatMessage({
@@ -189,6 +208,7 @@ class ChatMessage {
     required this.text,
     this.info = '',
     this.from,
+    this.by,
     this.media,
     String? file,
     this.extra,
@@ -199,28 +219,36 @@ class ChatMessage {
     this.checked = true,
   }) : onDisk = file;
 
-  factory ChatMessage.fromJson(Map<String, dynamic> j) => ChatMessage(
-    mine: j['mine'] as bool,
-    seq: j['seq'] as int,
-    ts: j['ts'] as int,
-    text: j['text'] as String,
-    info: (j['info'] as String?) ?? '',
-    from: j['from'] as String?,
-    media: _storedMedia(j['m'], (j['mine'] as bool?) ?? false),
-    file: j['file'] as String?,
-    extra: j['x'] as String?,
-    event: (j['ev'] as bool?) ?? false,
-    // Events saved before there were quiet ones: told apart by their words
-    quiet:
-        (j['q'] as bool?) ??
-        ((j['ev'] as bool?) ?? false) && !_noticed(j['text'] as String),
-    reply: j['re'] is Map<String, dynamic>
-        ? MessageRef.fromJson(j['re'] as Map<String, dynamic>)
-        : null,
-    myReaction: j['rm'] as String?,
-    // Absent in what a version that did not look has saved
-    checked: j['pc'] == true,
-  )..reactions.addAll(((j['rt'] as Map?) ?? const {}).cast<String, String>());
+  factory ChatMessage.fromJson(Map<String, dynamic> j) =>
+      ChatMessage(
+          mine: j['mine'] as bool,
+          seq: j['seq'] as int,
+          ts: j['ts'] as int,
+          text: j['text'] as String,
+          info: (j['info'] as String?) ?? '',
+          from: _savedName(j['from']),
+          by: j['by'] as String?,
+          media: _storedMedia(j['m'], (j['mine'] as bool?) ?? false),
+          file: j['file'] as String?,
+          extra: j['x'] as String?,
+          event: (j['ev'] as bool?) ?? false,
+          // Events saved before there were quiet ones: told apart by their words
+          quiet:
+              (j['q'] as bool?) ??
+              ((j['ev'] as bool?) ?? false) && !_noticed(j['text'] as String),
+          reply: j['re'] is Map<String, dynamic>
+              ? MessageRef.fromJson(j['re'] as Map<String, dynamic>)
+              : null,
+          myReaction: j['rm'] as String?,
+          // Absent in what a version that did not look has saved
+          checked: j['pc'] == true,
+        )
+        ..reactions.addAll(
+          ((j['rt'] as Map?) ?? const {}).cast<String, String>(),
+        )
+        ..reactedBy.addAll(
+          ((j['rb'] as Map?) ?? const {}).cast<String, String>(),
+        );
 
   /// The description of an attachment as it was saved. One of our own is
   /// as we wrote it. A received one saved by a version that kept whatever
@@ -255,18 +283,29 @@ class ChatMessage {
   /// to the top of the list or become its preview
   final bool quiet;
 
-  /// In a group, the name of the member who sent it
-  final String? from;
+  /// In a group, the name of the member who sent it, as it was then: for
+  /// showing. Who sent it goes by [by], never by this.
+  String? from;
+
+  /// In a group, the tag of the head record it was read from: who sent it.
+  /// Null in a message kept by a version that noted the name only, when no
+  /// single member had that name by the time writers were noted.
+  String? by;
 
   /// The earlier message this one answers
-  final MessageRef? reply;
+  MessageRef? reply;
 
   /// The emoji we put on this message
   String? myReaction;
 
-  /// The emoji the others put on it: by member name in a group, and under
-  /// the empty name for the contact of a conversation
+  /// The emoji the others put on it, for showing: by member name in a
+  /// group, and under the empty name for the contact of a conversation
   final Map<String, String> reactions = {};
+
+  /// In a group, whose each of [reactions] is: the name it stands under,
+  /// by the tag of the head record of the member who put it there. Two
+  /// members never share an entry, whatever they are called.
+  final Map<String, String> reactedBy = {};
 
   /// Whether it can be answered and reacted to: something a person said,
   /// that was sent and could be read
@@ -399,6 +438,7 @@ class ChatMessage {
     'text': text,
     'info': info,
     if (from != null) 'from': from,
+    'by': ?by,
     if (media != null) 'm': media,
     if (onDisk != null) 'file': onDisk,
     if (checked && onDisk != null && !mine && media != null && !isFile)
@@ -409,6 +449,7 @@ class ChatMessage {
     're': ?reply?.toJson(),
     'rm': ?myReaction,
     if (reactions.isNotEmpty) 'rt': reactions,
+    if (reactedBy.isNotEmpty) 'rb': reactedBy,
   };
 }
 
@@ -429,21 +470,44 @@ class GroupMember implements SeenState {
     this.left = false,
     this.via,
     this.was,
-  }) : key = RecordKey.fromString(head);
+    List<String> past = const [],
+  }) : key = RecordKey.fromString(head),
+       tag = headTag(head),
+       past = [...past.skip(max(0, past.length - _mostPast))];
 
   factory GroupMember.fromJson(Map<String, dynamic> j) => GroupMember(
     head: j['head'] as String,
-    name: j['name'] as String,
+    name: _savedName(j['name']) ?? '',
     seenFloor: (j['seen_floor'] as int?) ?? 0,
     acked: (j['acked'] as int?) ?? 0,
     left: (j['left'] as bool?) ?? false,
     via: j['via'] as String?,
     was: j['was'] as String?,
+    past: ((j['past'] as List?) ?? const []).whereType<String>().toList(),
   )..seenExtra.addAll(((j['seen_extra'] as List?) ?? []).cast<int>());
+
+  /// How many earlier records of a member are remembered: one for each
+  /// time the group moved
+  static const _mostPast = 16;
 
   final String head;
   final RecordKey key;
+
+  /// The tag of the head record: what this member's messages, deletions
+  /// and reactions go by. A name is only what is shown.
+  final String tag;
+
+  /// What the member is called on this phone: unique among the members of
+  /// the group, and never what the user is called. See [GroupState.label].
   String name;
+
+  /// The tags of the head records this member had before [was], oldest
+  /// first: a member is the same person through every move of the group
+  final List<String> past;
+
+  /// Whether this member writes, or wrote before the group moved, under
+  /// the head record with this tag
+  bool wrote(String tag) => tag == this.tag || tag == was || past.contains(tag);
 
   /// Creator only: the one-to-one conversation with this member
   final String? via;
@@ -472,6 +536,7 @@ class GroupMember implements SeenState {
     if (left) 'left': true,
     'via': ?via,
     'was': ?was,
+    if (past.isNotEmpty) 'past': past,
   };
 }
 
@@ -502,8 +567,15 @@ class GroupState {
     g.key = j['key'] as String?;
     g.oldKeys.addAll(((j['old_keys'] as List?) ?? []).cast<String>());
     g.plainBefore = (j['plain_before'] as bool?) ?? false;
+    // Absent in what a version that went by names has saved
+    g.keyed = j['keyed'] == true;
     return g;
   }
+
+  /// Whether what is kept of this group says who wrote each message by
+  /// head record. A group saved by a version that kept names only does
+  /// not, until [Conversation.noteWriters] has gone through it, once.
+  bool keyed = true;
 
   /// The group's name as its creator set it
   final String title;
@@ -560,6 +632,88 @@ class GroupState {
   /// The other members, by head record
   final Map<String, GroupMember> members = {};
 
+  /// What the app calls the user among the members of a group: no member
+  /// goes by it
+  static const self = 'You';
+
+  /// The members, and those who have not followed the group's last move
+  Iterable<GroupMember> get everyone => members.values.followedBy(old.values);
+
+  /// The member who writes, or wrote, under the head record with [tag]
+  GroupMember? writer(String tag) =>
+      everyone.where((m) => m.tag == tag).firstOrNull ??
+      everyone.where((m) => m.wrote(tag)).firstOrNull;
+
+  /// Whether two tags are records of one member
+  bool sameWriter(String a, String b) =>
+      a == b || everyone.any((m) => m.wrote(a) && m.wrote(b));
+
+  /// The one member called [name], if exactly one is: what a message kept
+  /// with nothing but a name can still be told by
+  GroupMember? named(String name) {
+    final all = everyone.where((m) => m.name == name).toList();
+    if (all.isEmpty) return null;
+    final first = all.first;
+    // Before and after a move, a member is listed twice and is one
+    return all.every((m) => first.wrote(m.tag) || m.wrote(first.tag))
+        ? first
+        : null;
+  }
+
+  /// The tags a member whose last record had the tag [was] carried before
+  /// that one
+  List<String> pastOf(String? was) {
+    if (was == null) return const [];
+    final before = everyone.where((m) => m.tag == was).firstOrNull;
+    return before == null ? const [] : [...before.past, ?before.was];
+  }
+
+  /// A name to show a member by, made from the name published for them:
+  /// one line, not what the user is called, and not the name of another
+  /// member, where names that look alike count as the same. [was] tells
+  /// that it is for the new record of a member already here, who may keep
+  /// their own name.
+  String label(String published, {String? was}) {
+    var name = cleanName(published, max: maxMemberNameLength);
+    if (name.isEmpty) name = 'Member';
+    if (nameKey(name) == nameKey(self)) name = '$name (member)';
+    final taken = {
+      for (final m in everyone)
+        if (was == null || !m.wrote(was)) nameKey(m.name),
+    };
+    if (!taken.contains(nameKey(name))) return name;
+    for (var i = 2; ; i++) {
+      final next = '$name ($i)';
+      if (!taken.contains(nameKey(next))) return next;
+    }
+  }
+
+  /// Give every member a name of their own: for a list kept by a version
+  /// that took names as they came.
+  void uniqueLabels() {
+    final seen = <GroupMember>[];
+    final taken = <String>{};
+    for (final m in everyone.toList()) {
+      final same = seen
+          .where((o) => o.wrote(m.tag) || m.wrote(o.tag))
+          .firstOrNull;
+      if (same != null) {
+        m.name = same.name;
+      } else {
+        var name = cleanName(m.name, max: maxLabelLength);
+        if (name.isEmpty) name = 'Member';
+        if (nameKey(name) == nameKey(self)) name = '$name (member)';
+        var unique = name;
+        for (var i = 2; taken.contains(nameKey(unique)); i++) {
+          unique = '$name ($i)';
+        }
+        m.name = unique;
+        taken.add(nameKey(unique));
+      }
+      seen.add(m);
+    }
+  }
+
   /// Whether [head] is a record we already read for this group, now or
   /// from before it moved, however its key is written
   bool reads(String head) =>
@@ -599,6 +753,7 @@ class GroupState {
     'key': ?key,
     if (oldKeys.isNotEmpty) 'old_keys': oldKeys,
     if (plainBefore) 'plain_before': true,
+    if (keyed) 'keyed': true,
   };
 }
 
@@ -675,7 +830,98 @@ class Conversation implements SeenState {
         (m) => ChatMessage.fromJson(m as Map<String, dynamic>),
       ),
     );
+    c.noteWriters();
     return c;
+  }
+
+  /// In a group kept by a version that went by names: note for each
+  /// message, reaction and answer which member it is from, while the names
+  /// can still tell. From then on it goes by the member's head record, and
+  /// a name is only shown. Where two members share the name, or nobody has
+  /// it any more, nothing is noted: the message stays, shown as before,
+  /// and no member can have it removed or put a reaction in another's
+  /// place. This happens once, before the names change: then every member
+  /// gets a name of their own.
+  void noteWriters() {
+    final g = group;
+    if (g == null) return;
+    if (g.keyed) {
+      g.uniqueLabels();
+      return;
+    }
+    g.keyed = true;
+    final byName = <String, String?>{};
+    String? tagOf(String? name) => name == null
+        ? null
+        : byName.putIfAbsent(name, () => g.named(name)?.tag);
+    for (final m in messages) {
+      if (!m.mine && !m.event) m.by ??= tagOf(m.from);
+      final reply = m.reply;
+      if (reply != null && !reply.mine && reply.by == null) {
+        final tag = tagOf(reply.from);
+        if (tag != null) {
+          m.reply = MessageRef(
+            mine: false,
+            seq: reply.seq,
+            from: reply.from,
+            by: tag,
+          );
+        }
+      }
+      for (final name in m.reactions.keys) {
+        if (m.reactedBy.containsValue(name)) continue;
+        final tag = tagOf(name);
+        if (tag != null && !m.reactedBy.containsKey(tag)) {
+          m.reactedBy[tag] = name;
+        }
+      }
+    }
+    g.uniqueLabels();
+    // What is shown follows: a message whose writer is now known shows
+    // the name that member has from here on, and nothing kept under what
+    // the user is called goes on reading as the user's
+    String shown(String? by, String name) {
+      final member = by == null ? null : g.writer(by);
+      if (member != null) return member.name;
+      return nameKey(name) == nameKey(GroupState.self)
+          ? '$name (member)'
+          : name;
+    }
+
+    for (final m in messages) {
+      final from = m.from;
+      if (!m.mine && !m.event && from != null) m.from = shown(m.by, from);
+      final reply = m.reply;
+      final answered = reply?.from;
+      if (reply != null && !reply.mine && answered != null) {
+        m.reply = MessageRef(
+          mine: false,
+          seq: reply.seq,
+          from: shown(reply.by, answered),
+          by: reply.by,
+        );
+      }
+      if (m.reactions.isEmpty) continue;
+      final tags = {for (final e in m.reactedBy.entries) e.value: e.key};
+      final before = Map.of(m.reactions);
+      m.reactions.clear();
+      m.reactedBy.clear();
+      // Those whose writer is known first: the names of members are
+      // theirs, and what is left over gives way
+      for (final known in [true, false]) {
+        for (final e in before.entries) {
+          final tag = tags[e.key];
+          if ((tag != null) != known) continue;
+          final name = shown(tag, e.key);
+          var free = name;
+          for (var i = 2; m.reactions.containsKey(free); i++) {
+            free = '$name ($i)';
+          }
+          m.reactions[free] = e.value;
+          if (tag != null) m.reactedBy[tag] = free;
+        }
+      }
+    }
   }
 
   /// Our name for the contact
@@ -864,11 +1110,36 @@ class Conversation implements SeenState {
       if (m.seq == r.seq &&
           m.mine == r.mine &&
           !m.event &&
-          (r.mine || m.from == r.from)) {
+          (r.mine || _sameWriter(m, r))) {
         return m;
       }
     }
     return null;
+  }
+
+  /// The message with the number [seq] that the contact wrote, or in a
+  /// group the member [from]: what a request to delete names. A member
+  /// names their own messages only, whatever anyone is called.
+  ChatMessage? written(int seq, [GroupMember? from]) {
+    if ((group != null) != (from != null)) return null;
+    for (final m in messages) {
+      if (m.mine || m.event || m.seq != seq) continue;
+      final by = m.by;
+      if (from == null || (by != null && from.wrote(by))) return m;
+    }
+    return null;
+  }
+
+  /// Whether a message of someone else's is by the one a reference names
+  bool _sameWriter(ChatMessage m, MessageRef r) {
+    final g = group;
+    final by = m.by;
+    final named = r.by;
+    if (g == null) return true;
+    if (by != null && named != null) return g.sameWriter(by, named);
+    // Both from before writers were noted, and told by no name since: an
+    // answer kept then still shows what it answered
+    return by == null && named == null && m.from == r.from;
   }
 
   /// How a message is named to the other side: its number and who wrote
@@ -883,11 +1154,9 @@ class Conversation implements SeenState {
     if (m.mine) {
       return {'s': m.seq, 'a': headTag(record)};
     }
-    final member = [
-      ...g.members.values,
-      ...g.old.values,
-    ].where((o) => o.name == m.from).firstOrNull;
-    return member == null ? null : {'s': m.seq, 'a': headTag(member.head)};
+    final by = m.by;
+    final member = by == null ? null : g.writer(by);
+    return member == null ? null : {'s': m.seq, 'a': member.tag};
   }
 
   /// The message the other side names with [wire], in this phone's terms;
@@ -905,28 +1174,42 @@ class Conversation implements SeenState {
     }
     if (author is! String) return null;
     if (author == headTag(record)) return MessageRef(mine: true, seq: seq);
-    final member = [
-      ...g.members.values,
-      ...g.old.values,
-    ].where((o) => headTag(o.head) == author || o.was == author).firstOrNull;
+    final member = g.writer(author);
     return member == null
         ? null
-        : MessageRef(mine: false, seq: seq, from: member.name);
+        : MessageRef(mine: false, seq: seq, from: member.name, by: member.tag);
   }
 
   /// Someone else put an emoji on a message, or with an empty one took
-  /// theirs off; [from] is the member's name in a group. Returns the
-  /// message, or null if nothing changed.
-  ChatMessage? takeReaction(Object? rx, String? from) {
+  /// theirs off; [from] is the member in a group. Returns the message, or
+  /// null if nothing changed.
+  ChatMessage? takeReaction(Object? rx, [GroupMember? from]) {
     final reaction = Reaction.of(rx);
     final ref = readRef(rx);
     final m = ref == null ? null : find(ref);
     if (reaction == null || m == null || !m.answerable) return null;
+    if ((group != null) != (from != null)) return null;
     final emoji = reaction.emoji;
     if (emoji.isNotEmpty && !isReaction(emoji)) return null;
-    final who = from ?? '';
+    // The entry this member has on the message already, under whichever
+    // of their records they put it there
+    final tag = from == null
+        ? null
+        : m.reactedBy.keys.where(from.wrote).firstOrNull;
+    final known = from == null ? '' : m.reactedBy[tag];
     if (emoji.isEmpty) {
-      return m.reactions.remove(who) == null ? null : m;
+      if (known == null) return null;
+      m.reactedBy.remove(tag);
+      return m.reactions.remove(known) == null ? null : m;
+    }
+    var who = known ?? from!.name;
+    if (known == null) {
+      // A place of their own: never the one another member's reaction
+      // stands under, even one who was here before under the same name
+      for (var i = 2; m.reactions.containsKey(who); i++) {
+        who = '${from!.name} ($i)';
+      }
+      m.reactedBy[from!.tag] = who;
     }
     if (m.reactions[who] == emoji) return null;
     m.reactions[who] = emoji;
@@ -3462,12 +3745,13 @@ class ChatEngine extends ChangeNotifier {
     final g = c.group;
     if (g != null) {
       final acks = g.acksNow;
+      final names = g.admin == c.record ? publishedNames(g) : const {};
       // Who is in the group and what it is called: for members only
       final private = <String, dynamic>{
         if (g.admin == c.record)
           'members': [
             for (final m in g.members.values)
-              {'h': m.head, 'n': m.name, 'w': ?m.was},
+              {'h': m.head, 'n': names[m.head] ?? m.name, 'w': ?m.was},
           ],
         'name': g.title,
         // Sealed too, so that only a member can say who was removed or
@@ -3532,6 +3816,41 @@ class ChatEngine extends ChangeNotifier {
       () => _setValue(c.key, c.headerSlot(c.side), Uint8List.fromList(bytes)),
     );
     c.ackSent = ack;
+  }
+
+  /// The name a member goes by in the list the creator publishes to the
+  /// group: the one they chose for themselves, once they have said it.
+  /// What the creator calls a contact is the creator's own business, and
+  /// is published only for a contact who has given no name.
+  @visibleForTesting
+  String publishedName(GroupMember m) {
+    final contact = m.via == null
+        ? null
+        : conversations.where((o) => o.id == m.via && !o.isGroup).firstOrNull;
+    final own = cleanName(contact?.peerName ?? '', max: maxMemberNameLength);
+    return own.isEmpty ? m.name : own;
+  }
+
+  /// The names the creator publishes for the members of a group, by head
+  /// record: each one's [publishedName], with a number after it where two
+  /// would read the same. A member's app makes names unique for itself;
+  /// one from before that tells members apart by these names alone.
+  @visibleForTesting
+  Map<String, String> publishedNames(GroupState g) {
+    final names = <String, String>{};
+    final taken = {nameKey(GroupState.self)};
+    for (final m in g.members.values) {
+      final name = publishedName(m);
+      var unique = nameKey(name) == nameKey(GroupState.self)
+          ? '$name (member)'
+          : name;
+      for (var i = 2; taken.contains(nameKey(unique)); i++) {
+        unique = '$name ($i)';
+      }
+      taken.add(nameKey(unique));
+      names[m.head] = unique;
+    }
+    return names;
   }
 
   Future<void> _flush(Conversation c, String what) async {
@@ -3653,8 +3972,9 @@ class ChatEngine extends ChangeNotifier {
             if (m.head != c.record && !g.members.containsKey(m.head)) {
               g.members[m.head] = GroupMember(
                 head: m.head,
-                name: m.name,
+                name: g.label(m.name, was: m.was),
                 was: m.was,
+                past: g.pastOf(m.was),
               );
             }
           }
@@ -4021,6 +4341,15 @@ class ChatEngine extends ChangeNotifier {
     await _serial('test', () async {});
   }
 
+  /// For tests: take [message] as member [m] of group [c] wrote it, as if
+  /// it had just been read from their record and opened.
+  @visibleForTesting
+  Future<void> receiveFrom(
+    Conversation c,
+    GroupMember m,
+    Map<String, dynamic> message,
+  ) => _deliverGroup(c, m, WireMessage.parse(message, now: _nowMs()));
+
   /// Tell the contact how far we have read, shortly after receiving directly.
   void _scheduleAck(Conversation c) {
     if (c.ackTimer != null || c.isGroup || hidePresence) {
@@ -4066,7 +4395,7 @@ class ChatEngine extends ChangeNotifier {
             ..key = ctl.key;
           group.members[admin] = GroupMember(
             head: admin,
-            name: c.name,
+            name: group.label(c.name),
             via: c.id,
           );
           final g = Conversation(
@@ -4124,9 +4453,10 @@ class ChatEngine extends ChangeNotifier {
           final tag = group.moving.remove(c.id);
           group.members[head] = GroupMember(
             head: head,
-            name: c.name,
+            name: group.label(c.name, was: tag),
             via: c.id,
             was: tag,
+            past: group.pastOf(tag),
           );
           await _saveProfile();
           notifyListeners();
@@ -4282,13 +4612,13 @@ class ChatEngine extends ChangeNotifier {
       return;
     }
     if (msg.delete case final del?) {
-      _forgetTheirs(c, del, m.name);
+      _forgetTheirs(c, del, m);
       await _saveProfile();
       notifyListeners();
       return;
     }
     if (msg.reacts) {
-      _reacted(c, msg.reaction, m.name);
+      _reacted(c, msg.reaction, m);
       await _saveProfile();
       notifyListeners();
       return;
@@ -4309,6 +4639,7 @@ class ChatEngine extends ChangeNotifier {
         text: text,
         info: 'via dht, $lag ms',
         from: m.name,
+        by: m.tag,
         media: msg.media,
         reply: c.readRef(msg.reply),
       ),
@@ -4416,7 +4747,14 @@ class ChatEngine extends ChangeNotifier {
           if (!sameRecord(h, c.record) &&
               !g.reads(h) &&
               g.members.length < maxMembers) {
-            g.members[h] = GroupMember(head: h, name: e.name, was: was);
+            g.members[h] = GroupMember(
+              head: h,
+              // The creator's word for who this is; what they are called
+              // here is made to be nobody else's
+              name: g.label(e.name, was: was),
+              was: was,
+              past: g.pastOf(was),
+            );
             queue.add(h);
             _log('${c.name}: ${e.name} is in the group');
             await _saveProfile();
@@ -4536,15 +4874,24 @@ class ChatEngine extends ChangeNotifier {
     );
     final oldOwn = c.record;
     final oldAdmin = g.admin;
-    final adminName = g.members[oldAdmin]?.name ?? via.name;
+    final creator = g.members[oldAdmin];
+    // The creator at a new record is who they were: what they wrote
+    // before stays theirs
+    final creatorWas = creator?.tag ?? headTag(oldAdmin);
+    final creatorPast = g.pastOf(creatorWas);
     for (final m in g.members.values) {
       if (m.head != oldAdmin && !m.left) {
         g.old[m.head] = m;
       }
     }
-    g.members
-      ..clear()
-      ..[newAdmin] = GroupMember(head: newAdmin, name: adminName, via: via.id);
+    g.members.clear();
+    g.members[newAdmin] = GroupMember(
+      head: newAdmin,
+      name: creator?.name ?? g.label(via.name),
+      via: via.id,
+      was: creatorWas,
+      past: creatorPast,
+    );
     g
       ..admin = newAdmin
       ..first = c.nextSeq
@@ -6417,10 +6764,11 @@ class ChatEngine extends ChangeNotifier {
   }
 
   /// A reaction arrived; [from] is the member's name in a group.
-  void _reacted(Conversation c, Object? rx, String? from) {
-    final m = c.takeReaction(rx, from);
+  void _reacted(Conversation c, Object? rx, GroupMember? member) {
+    final m = c.takeReaction(rx, member);
     final emoji = Reaction.of(rx)?.emoji;
     if (m == null || emoji == null) return;
+    final from = member?.name;
     _log('${c.name}: ${from ?? c.name} reacted to #${m.seq}');
     // Worth a notification only when it is about something we said
     if (!inForeground && m.mine && emoji.isNotEmpty) {
@@ -6545,16 +6893,19 @@ class ChatEngine extends ChangeNotifier {
       c.messages.replaceRange(at, at + 1, [
         if (m.text.isNotEmpty)
           ChatMessage(
-            mine: false,
-            seq: m.seq,
-            ts: m.ts,
-            text: m.text,
-            info: m.info,
-            from: m.from,
-            extra: m.extra,
-            reply: m.reply,
-            myReaction: m.myReaction,
-          )..reactions.addAll(m.reactions),
+              mine: false,
+              seq: m.seq,
+              ts: m.ts,
+              text: m.text,
+              info: m.info,
+              from: m.from,
+              by: m.by,
+              extra: m.extra,
+              reply: m.reply,
+              myReaction: m.myReaction,
+            )
+            ..reactions.addAll(m.reactions)
+            ..reactedBy.addAll(m.reactedBy),
         ChatMessage(
           mine: false,
           seq: 0,
@@ -6693,14 +7044,13 @@ class ChatEngine extends ChangeNotifier {
     bool avatar = false,
   }) => _keepFetched(m, plain, avatar: avatar);
 
-  /// The other side asked for one of its messages to be removed.
-  void _forgetTheirs(Conversation c, int seq, String? from) {
-    final m = c.messages
-        .where((m) => !m.mine && m.seq == seq && m.from == from)
-        .firstOrNull;
+  /// The other side, or in a group the member [from], asked for one of
+  /// its own messages to be removed.
+  void _forgetTheirs(Conversation c, int seq, GroupMember? from) {
+    final m = c.written(seq, from);
     if (m != null) {
       _forget(c, m);
-      _log('${c.name}: ${from ?? c.name} deleted message #$seq');
+      _log('${c.name}: ${from?.name ?? c.name} deleted message #$seq');
     }
   }
 

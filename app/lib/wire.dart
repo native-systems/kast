@@ -55,6 +55,10 @@ const maxNameLength = 60;
 const maxMemberNameLength = 40;
 const maxFileNameLength = 100;
 
+/// The longest name a group member is shown by: the name published for
+/// them, and what is added to tell them from another member
+const maxLabelLength = maxMemberNameLength + 24;
+
 /// Largest picture or file sent or fetched
 const maxMediaBytes = 8 * 1024 * 1024;
 

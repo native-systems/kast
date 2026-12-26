@@ -468,4 +468,82 @@ void main() {
       expect(shared.existsSync(), isFalse);
     });
   });
+
+  group('in a group, what a member sends', () {
+    late Conversation g;
+    late GroupMember ben;
+    late GroupMember other;
+    late ChatEngine engine;
+
+    setUp(() {
+      g = groupOf('g1', own: 10, admin: 11);
+      final group = g.group!;
+      // The creator gave two members one name: each is shown by a name of
+      // their own, and told apart by their record whatever they are called
+      ben = GroupMember(head: rk(12), name: group.label('Ben'));
+      group.members[rk(12)] = ben;
+      other = GroupMember(head: rk(13), name: group.label('Ben'));
+      group.members[rk(13)] = other;
+      engine = engineWith([g]);
+    });
+
+    Map<String, dynamic> said(int seq, String text) =>
+        wire({'seq': seq, 'text': text});
+
+    test('is kept with the record it came from', () async {
+      await engine.receiveFrom(g, ben, said(1, 'from Ben'));
+      await engine.receiveFrom(g, other, said(1, 'from the other'));
+      expect(g.messages.map((m) => m.from), ['Ben', 'Ben (2)']);
+      expect(g.messages.map((m) => m.by), [ben.tag, other.tag]);
+    });
+
+    test('can be deleted by that member, and by no other', () async {
+      await engine.receiveFrom(g, ben, said(1, 'from Ben'));
+      await engine.receiveFrom(g, other, said(1, 'from the other'));
+      // The other asks for their #1 to go: Ben's #1 stays
+      await engine.receiveFrom(g, other, wire({'seq': 2, 'd': 1}));
+      expect(g.messages.map((m) => m.text), ['from Ben']);
+      // Asking again, or for a number only Ben has, removes nothing
+      await engine.receiveFrom(g, ben, said(2, 'Ben again'));
+      await engine.receiveFrom(g, other, wire({'seq': 3, 'd': 1}));
+      await engine.receiveFrom(g, other, wire({'seq': 4, 'd': 2}));
+      expect(g.messages.map((m) => m.text), ['from Ben', 'Ben again']);
+      await engine.receiveFrom(g, ben, wire({'seq': 3, 'd': 1}));
+      expect(g.messages.map((m) => m.text), ['Ben again']);
+    });
+
+    test('a reaction stands under its own member', () async {
+      g.messages.add(ChatMessage(mine: true, seq: 5, ts: 1, text: 'mine'));
+      final mine = g.messages.single;
+      final on = g.wireRef(mine)!;
+      await engine.receiveFrom(
+        g,
+        ben,
+        wire({
+          'seq': 1,
+          'rx': {...on, 'e': '👍'},
+        }),
+      );
+      await engine.receiveFrom(
+        g,
+        other,
+        wire({
+          'seq': 1,
+          'rx': {...on, 'e': '👎'},
+        }),
+      );
+      expect(mine.reactions, {'Ben': '👍', 'Ben (2)': '👎'});
+      await engine.receiveFrom(
+        g,
+        other,
+        wire({
+          'seq': 2,
+          'rx': {...on, 'e': ''},
+        }),
+      );
+      expect(mine.reactions, {'Ben': '👍'});
+      // Nothing of this became a message
+      expect(g.messages, [mine]);
+    });
+  });
 }

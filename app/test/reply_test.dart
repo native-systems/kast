@@ -21,8 +21,13 @@ Conversation _conv(int side, {GroupState? group, String record = _k}) =>
       group: group,
     );
 
-ChatMessage _msg(bool mine, int seq, {String? from, String text = 'hi'}) =>
-    ChatMessage(mine: mine, seq: seq, ts: 1, text: text, from: from);
+ChatMessage _msg(
+  bool mine,
+  int seq, {
+  String? from,
+  String? by,
+  String text = 'hi',
+}) => ChatMessage(mine: mine, seq: seq, ts: 1, text: text, from: from, by: by);
 
 void main() {
   test('both sides of a conversation name a message the same way', () {
@@ -57,24 +62,38 @@ void main() {
             name: name,
             was: was,
           );
-    // Ana's phone, where Ben is a member, and Ben's, where Ana is
+    // Ana's phone, where Ben is a member, and Ben's, where Ana is. Each
+    // message of another is kept with the tag of the record it came from.
+    final anaTag = headTag('VLD0:$_k:$_s');
+    final benTag = headTag('VLD0:$_t:$_s');
     final ana = _conv(0, group: group('$_t:$_s', 'Ben'))
-      ..messages.addAll([_msg(true, 2), _msg(false, 2, from: 'Ben')]);
+      ..messages.addAll([
+        _msg(true, 2),
+        _msg(false, 2, from: 'Ben', by: benTag),
+      ]);
     final ben = _conv(0, record: _t, group: group('$_k:$_s', 'Ana'))
-      ..messages.addAll([_msg(false, 2, from: 'Ana'), _msg(true, 2)]);
+      ..messages.addAll([
+        _msg(false, 2, from: 'Ana', by: anaTag),
+        _msg(true, 2),
+      ]);
     final own = ana.wireRef(ana.messages[0])!;
     expect(own['a'], headTag(ana.record));
     expect(ben.find(ben.readRef(own)!), same(ben.messages[0]));
     final bens = ana.wireRef(ana.messages[1])!;
     expect(ben.find(ben.readRef(bens)!), same(ben.messages[1]));
-    // A member who is gone cannot be named, nor found
-    expect(ana.wireRef(_msg(false, 1, from: 'Cy')), isNull);
+    // A member who is gone cannot be named, nor found; nor one known by
+    // a name alone
+    expect(
+      ana.wireRef(_msg(false, 1, from: 'Cy', by: '0123456789abcdef')),
+      isNull,
+    );
+    expect(ana.wireRef(_msg(false, 1, from: 'Ben')), isNull);
     expect(ana.readRef({'s': 1, 'a': 'ffffffffffffffff'}), isNull);
     // After a move, the record a member had before still names them
     final moved = _conv(
       0,
       group: group(_s, 'Ben', was: headTag('VLD0:$_t:$_s')),
-    )..messages.add(_msg(false, 2, from: 'Ben'));
+    )..messages.add(_msg(false, 2, from: 'Ben', by: benTag));
     expect(moved.find(moved.readRef(bens)!), same(moved.messages[0]));
   });
 
