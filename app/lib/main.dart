@@ -29,7 +29,7 @@ import 'usage_page.dart';
 import 'welcome.dart';
 
 /// Kept equal to the version in pubspec.yaml by a test
-const kastVersion = '1.0.0-beta.1';
+const kastVersion = '1.0.0-beta.2';
 
 /// Which build this is: the commit it was made from and when, passed at build
 /// time with --dart-define (see README). Both are empty in a build made

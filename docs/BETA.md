@@ -22,7 +22,7 @@ You do not give a phone number or an email address, and nobody can look you up.
 
 ## Install
 
-1. Open the file `kast-1.0.0-beta.1.apk` on your phone.
+1. Open the file `kast-1.0.0-beta.2.apk` on your phone.
 2. Android asks whether the app you opened it with (your browser, your
    messenger or your file manager) may install apps. Allow it for this once.
 3. Install, then open Kast and follow the welcome screens.

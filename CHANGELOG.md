@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.0.0-beta.2
+
+A change to how conversations are set up. See SECURITY.md, "Identities and
+the invitation".
+
+- **Update both sides before inviting.** 1.0.0-beta.1 cannot accept an
+  invite made by this version: it says the code is not valid. This version
+  accepts invites made by 1.0.0-beta.1.
+- An invite code is no longer a key to the conversation once it was used:
+  each side writes to a record of its own. Someone who finds a used code
+  can do nothing with it, and someone who tries to use it is told it was
+  used. If somebody else used your invite before you, the conversation
+  says so.
+- A personal relay can no longer put its own key in place of a contact's
+  when a conversation starts.
+- Headers are signed, so nobody but their writer can change what they say
+  of messages sent and read. Conversations started with 1.0.0-beta.1 get
+  this once both sides have updated; for the rest, start them again with a
+  new invite.
+- In a group, what a member's header says of messages sent and read is
+  vouched for by the part only members can make.
+- With extra encryption on, a request to delete a message, your profile
+  and the settings of a personal relay travel inside it.
+- The relay programs are unchanged, and still say 1.0.0-beta.1.
+
 ## 1.0.0-beta.1
 
 The first build given to testers, distributed by Native Systems. See

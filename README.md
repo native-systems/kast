@@ -25,9 +25,10 @@ your phone number, because Kast never asks for one.
 The people and messages in these pictures are made up; the photographs are
 credited in [docs/screenshots/CREDITS.md](docs/screenshots/CREDITS.md).
 
-> **Beta.** Version 1.0.0-beta.1 is the first build handed to testers,
-> distributed by Native Systems. If someone gave you the app, start with
-> [docs/BETA.md](docs/BETA.md).
+> **Beta.** Version 1.0.0-beta.2 is the build handed to testers,
+> distributed by Native Systems. 1.0.0-beta.1 cannot accept an invite made
+> by it: see the [changelog](CHANGELOG.md). If someone gave you the app,
+> start with [docs/BETA.md](docs/BETA.md).
 
 ## A messenger for everyone
 
@@ -133,7 +134,7 @@ The full list is under [Limits](#limits).
 ## Get it
 
 There is no store listing yet. Native Systems hands the beta out as a file,
-`kast-1.0.0-beta.1.apk`; [docs/BETA.md](docs/BETA.md) says how to install it
+`kast-1.0.0-beta.2.apk`; [docs/BETA.md](docs/BETA.md) says how to install it
 and what to try.
 
 To build the app from this repository:
