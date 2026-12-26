@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'chat_engine.dart';
+import 'l10n.dart';
 import 'links.dart' show showHidden;
 import 'relay.dart';
 import 'share_app_page.dart' show hexGroups;
@@ -43,21 +44,16 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
       final sure = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: const Text('Offer a relay on your own network?'),
-          content: Text(
-            '${engine.homeRelayHost} is an address inside your network. '
-            'Contacts elsewhere cannot reach it, so pictures, files and '
-            'calls with them will not go through it, and every contact is '
-            'told that address.',
-          ),
+          title: Text(tr.pgLocalRelayTitle),
+          content: Text(tr.pgLocalRelayBody(engine.homeRelayHost)),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel'),
+              child: Text(tr.pgCancel),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('Offer anyway'),
+              child: Text(tr.pgOfferAnyway),
             ),
           ],
         ),
@@ -76,27 +72,18 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
       final sure = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: const Text('Set up without encryption?'),
+          title: Text(tr.pgUnencryptedSetupTitle),
           content: SingleChildScrollView(
-            child: Text(
-              '${showHidden(url)}\n\n'
-              'This address is not HTTPS. The setup key and the secret of '
-              'your new account on the relay would cross the network '
-              'unprotected: anyone on the way could read them, open '
-              'accounts on the relay with the key, and take over yours.\n\n'
-              'Use an https:// address or a Tor hidden service (.onion), '
-              'or set the relay up from inside its own network, by its '
-              'numeric address there.',
-            ),
+            child: Text(tr.pgUnencryptedSetupBody(showHidden(url))),
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel'),
+              child: Text(tr.pgCancel),
             ),
             TextButton(
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('Send them unprotected'),
+              child: Text(tr.pgSendUnprotected),
             ),
           ],
         ),
@@ -126,21 +113,16 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
     final sure = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Stop using your relay?'),
-        content: const Text(
-          'This phone will join the Veilid network itself again, which uses '
-          'more data and battery. Your settings for going online, receiving '
-          'while closed and metered networks apply again. Contacts who use your relay for pictures, '
-          'files and calls are told it has stopped.',
-        ),
+        title: Text(tr.pgStopRelayTitle),
+        content: Text(tr.pgStopRelayBody),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+            child: Text(tr.pgCancel),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Stop'),
+            child: Text(tr.pgStop),
           ),
         ],
       ),
@@ -161,41 +143,22 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
       final faint = text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant);
       final online = engine.viaRelay && engine.link == Link.online;
       return Scaffold(
-        appBar: AppBar(title: const Text('Personal relay')),
+        appBar: AppBar(title: Text(tr.pgPersonalRelay)),
         body: ListView(
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
           children: [
-            Text(
-              'A personal relay is a server of yours that stays on the '
-              'Veilid network in this phone’s place. The phone keeps one '
-              'light connection to it at all times, also while the app is '
-              'closed and on metered networks, so messages arrive at once '
-              'for far less data and battery. Android shows a notification '
-              'while that connection is kept. It also carries your '
-              'pictures, files and calls.',
-              style: faint,
-            ),
+            Text(tr.pgPersonalRelayIntro, style: faint),
             const SizedBox(height: 16),
-            Text('What it can and cannot see', style: text.titleSmall),
+            Text(tr.pgWhatRelaySees, style: text.titleSmall),
             const SizedBox(height: 6),
-            Text(
-              'It cannot read messages, pictures, files or calls, with one '
-              'contact or in a group: those are sealed on this phone with '
-              'keys the relay never gets.\n\n'
-              'It sees who you talk to, when and how much, and it '
-              'could hold back or delay what passes through it. Use a relay '
-              'you run yourself, or one run by someone you would trust with '
-              'that.',
-              style: faint,
-            ),
+            Text(tr.pgRelaySeesBody, style: faint),
             const SizedBox(height: 20),
             if (engine.hasHomeRelay) ...[
               // A hidden service needs no certificate: Tor itself makes sure
               // of who answers, and encrypts the way there
               if (relayUnprotected(engine.homeRelayUrl)) ...[
                 Text(
-                  'This relay’s address is not HTTPS. Someone on the network '
-                  'path could take over your account on it.',
+                  tr.pgHomeRelayNotHttps,
                   style: text.bodyMedium?.copyWith(color: scheme.error),
                 ),
                 const SizedBox(height: 12),
@@ -207,61 +170,49 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
                     ? Icons.pause_circle_outline
                     : Icons.sync_problem,
                 title: online
-                    ? 'In use: ${engine.homeRelayHost}'
+                    ? tr.pgRelayInUse(engine.homeRelayHost)
                     : engine.relayPaused
-                    ? 'Paused: ${engine.homeRelayHost}'
+                    ? tr.pgRelayPaused(engine.homeRelayHost)
                     : engine.relayDown
-                    ? 'Not answering: ${engine.homeRelayHost}'
-                    : 'Connecting: ${engine.homeRelayHost}',
+                    ? tr.pgRelayNotAnswering(engine.homeRelayHost)
+                    : tr.pgRelayConnecting(engine.homeRelayHost),
                 body: online
-                    ? 'This phone reaches the network through '
-                          '${engine.homeRelayUrl}'
-                          '${engine.homeRelayOverTor ? ', over Tor: the relay does not see this phone’s network address' : ''}.'
+                    ? engine.homeRelayOverTor
+                          ? tr.pgReachesThroughTor('${engine.homeRelayUrl}')
+                          : tr.pgReachesThrough('${engine.homeRelayUrl}')
                     : engine.relayPaused
-                    ? 'This phone joins the Veilid network itself for now, '
-                          'as if no relay were set: more data and battery, '
-                          'and your settings for going online, receiving '
-                          'while closed and metered networks apply. Your '
-                          'account on the relay is kept.'
+                    ? tr.pgRelayPausedBody
                     : !engine.relayDown
                     ? engine.homeRelayOverTor
-                          ? 'One moment: a connection through Tor takes a '
-                                'while to make.'
-                          : 'One moment.'
-                    : 'The app keeps trying. Until the relay answers, '
-                          'nothing can be sent or received.'
+                          ? tr.pgOneMomentTor
+                          : tr.pgOneMoment
+                    : '${tr.pgKeepsTrying}'
                           '${engine.homeRelayProblem == null ? '' : '\n\n${engine.homeRelayProblem}'}',
                 actions: [
                   OutlinedButton(
                     onPressed: _busy ? null : _remove,
-                    child: const Text('Stop using it'),
+                    child: Text(tr.pgStopUsingIt),
                   ),
                   FilledButton.tonal(
                     onPressed: _busy
                         ? null
                         : () => engine.setRelayPaused(!engine.relayPaused),
-                    child: Text(engine.relayPaused ? 'Resume' : 'Pause'),
+                    child: Text(engine.relayPaused ? tr.pgResume : tr.pgPause),
                   ),
                 ],
               ),
               const SizedBox(height: 8),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Offer it to every contact'),
-                subtitle: const Text(
-                  'For pictures, files and calls. Each contact is told your '
-                  'relay’s address and asked whether they accept. Off, you '
-                  'offer it one contact at a time, from their details.',
-                ),
+                title: Text(tr.pgOfferToAll),
+                subtitle: Text(tr.pgOfferToAllAbout),
                 value: engine.offerRelayToAll,
                 onChanged: _offerToAll,
               ),
               if (engine.homeRelayIsLocal) ...[
                 const SizedBox(height: 4),
                 Text(
-                  'Your relay’s address, ${engine.homeRelayHost}, is inside '
-                  'your own network. Only contacts on that same network can '
-                  'reach it, and an offer tells them that address.',
+                  tr.pgYourRelayIsLocal(engine.homeRelayHost),
                   style: text.bodySmall?.copyWith(color: scheme.error),
                 ),
               ],
@@ -276,7 +227,7 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
                     autocorrect: false,
                     enableSuggestions: false,
                     decoration: InputDecoration(
-                      labelText: 'Relay address',
+                      labelText: tr.pgRelayAddress,
                       hintText: 'relay.example.org',
                       errorText: _error,
                       errorMaxLines: 3,
@@ -293,9 +244,9 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
                     autocorrect: false,
                     enableSuggestions: false,
                     decoration: InputDecoration(
-                      labelText: 'Setup key',
+                      labelText: tr.pgSetupKey,
                       suffixIcon: IconButton(
-                        tooltip: _showKey ? 'Hide the key' : 'Show the key',
+                        tooltip: _showKey ? tr.pgHideKey : tr.pgShowKey,
                         icon: Icon(
                           _showKey
                               ? Icons.visibility_off_outlined
@@ -310,19 +261,12 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
                   FilledButton(
                     onPressed: _busy ? null : _use,
                     child: Text(
-                      _busy ? 'Contacting the relay…' : 'Use this relay',
+                      _busy ? tr.pgContactingRelay : tr.pgUseThisRelay,
                     ),
                   ),
                   const SizedBox(height: 12),
                   Text(
-                    'The relay must be started with a setup key. '
-                    'The key is used once, to open your account; it is not '
-                    'kept on this phone.\n\n'
-                    'An address ending in .onion is a Tor hidden service: '
-                    'the app reaches it through Tor, and the relay never '
-                    'learns this phone’s network address. To reach any '
-                    'other relay that way, turn on “Reach relays through '
-                    'Tor” in the settings first.',
+                    tr.pgSetupKeyAbout,
                     style: text.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                     ),
@@ -371,24 +315,21 @@ class _RelayPageState extends State<RelayPage> {
       context: context,
       builder: (context) => AlertDialog(
         title: Text(
-          conv.relayOn ? 'Stop using this relay?' : 'Withdraw the offer?',
+          conv.relayOn ? tr.pgStopThisRelayTitle : tr.pgWithdrawTitle,
         ),
         content: Text(
           conv.relayOn
-              ? 'Pictures and files still held by the relay and not fetched '
-                    'yet will be lost. New ones will go over Veilid, more '
-                    'slowly, and calls with ${conv.name} will not be '
-                    'possible.'
-              : '${conv.name} will no longer be asked.',
+              ? tr.pgStopThisRelayBody(conv.name)
+              : tr.pgNoLongerAsked(conv.name),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+            child: Text(tr.pgCancel),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: Text(conv.relayOn ? 'Stop' : 'Withdraw'),
+            child: Text(conv.relayOn ? tr.pgStop : tr.pgWithdraw),
           ),
         ],
       ),
@@ -412,28 +353,15 @@ class _RelayPageState extends State<RelayPage> {
       final direct =
           !engine.hasHomeRelay || mine || engine.overTor(conv.relayUrl);
       return Scaffold(
-        appBar: AppBar(title: const Text('Relay')),
+        appBar: AppBar(title: Text(tr.pgRelay)),
         body: ListView(
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
           children: [
-            Text(
-              'Pictures and files are large for the Veilid network, and it '
-              'cannot carry a call. With a relay between you and '
-              '${conv.name} they travel much faster, and you can call each '
-              'other.\n\n'
-              'Everything is encrypted on the phone first and the key '
-              'travels in the conversation, so the relay cannot see what it '
-              'holds or hear a call. It does see the sizes and the times, '
-              'and when you are in a call. Only the two of you can use your '
-              'channel on it.',
-              style: faint,
-            ),
+            Text(tr.pgContactRelayIntro(conv.name), style: faint),
             const SizedBox(height: 20),
             if (relayUnprotected(conv.relayUrl)) ...[
               Text(
-                'This relay’s address is not HTTPS. Someone on the network '
-                'path could use your channel on it, though not read what it '
-                'holds.',
+                tr.pgContactRelayNotHttps,
                 style: text.bodyMedium?.copyWith(color: scheme.error),
               ),
               const SizedBox(height: 12),
@@ -442,98 +370,82 @@ class _RelayPageState extends State<RelayPage> {
               'on' => _Card(
                 icon: Icons.check_circle_outline,
                 title: mine
-                    ? 'In use: your relay'
-                    : 'In use: ${conv.relayHost}',
-                body:
-                    '${mine
-                        ? 'Pictures, files and calls with ${conv.name} go through your relay at ${conv.relayHost}.'
-                        : direct
-                        ? engine.overTor(conv.relayUrl)
-                              ? 'Pictures, files and calls with ${conv.name} go through ${shortOnion(conv.relayUrl!)}, which this phone reaches over Tor: that relay does not see this phone’s network address. Calls lag.'
-                              : 'Pictures, files and calls with ${conv.name} go through ${shortOnion(conv.relayUrl!)}. That relay sees this phone’s network address.'
-                        : 'Pictures, files and calls with ${conv.name} go from your relay to ${conv.relayHost}. That relay sees your relay’s address, not this phone’s.'} '
-                    'If it cannot be reached, pictures and files go over '
-                    'Veilid instead, and calls are not possible.',
+                    ? tr.pgInUseYourRelay
+                    : tr.pgRelayInUse(conv.relayHost),
+                body: mine
+                    ? tr.pgViaYourRelay(conv.name, conv.relayHost)
+                    : direct
+                    ? engine.overTor(conv.relayUrl)
+                          ? tr.pgViaRelayOverTor(
+                              conv.name,
+                              shortOnion(conv.relayUrl!),
+                            )
+                          : tr.pgViaRelayDirect(
+                              conv.name,
+                              shortOnion(conv.relayUrl!),
+                            )
+                    : tr.pgViaBothRelays(conv.name, conv.relayHost),
                 actions: [
                   OutlinedButton(
                     onPressed: _stop,
-                    child: const Text('Stop using it'),
+                    child: Text(tr.pgStopUsingIt),
                   ),
                 ],
               ),
               'offered' => _Card(
                 icon: Icons.hourglass_empty,
-                title: 'Waiting for ${conv.name}',
-                body:
-                    'You offered ${mine ? 'your relay' : shortOnion(conv.relayUrl!)}. It '
-                    'will be used once ${conv.name} accepts.',
+                title: tr.pgWaitingFor(conv.name),
+                body: mine
+                    ? tr.pgOfferedYours(conv.name)
+                    : tr.pgOfferedRelay(shortOnion(conv.relayUrl!), conv.name),
                 actions: [
-                  OutlinedButton(
-                    onPressed: _stop,
-                    child: const Text('Withdraw'),
-                  ),
+                  OutlinedButton(onPressed: _stop, child: Text(tr.pgWithdraw)),
                 ],
               ),
               'asked' => _Card(
                 icon: Icons.help_outline,
-                title: '${conv.name} offers a relay',
+                title: tr.pgOffersRelay(conv.name),
                 // The address whole, as it is read: what is accepted is
                 // this server and no other
                 body: engine.overTor(conv.relayUrl)
-                    ? '${showHidden(conv.relayUrl!)}\n\nIf you accept, this '
-                          'phone will contact that server for pictures, '
-                          'files and calls in this conversation. It does so '
-                          'through Tor, so the server does not learn your '
-                          'network address. Calls through Tor lag.'
+                    ? tr.pgAcceptOverTor(showHidden(conv.relayUrl!))
                     : engine.hasHomeRelay
                     // With a relay of our own, it is that relay which
                     // goes to theirs, and its address which they see
-                    ? '${showHidden(conv.relayUrl!)}\n\nIf you accept, your '
-                          'relay will contact that server for pictures, '
-                          'files and calls in this conversation, which '
-                          'shows it your relay’s network address, not this '
-                          'phone’s. Accept only if you trust ${conv.name} '
-                          'with that.'
-                    : '${showHidden(conv.relayUrl!)}\n\nIf you accept, this '
-                          'phone will contact that server for pictures, '
-                          'files and calls in this conversation, which '
-                          'shows it your network address. Accept only if '
-                          'you trust ${conv.name} with that.',
+                    ? tr.pgAcceptViaYourRelay(
+                        showHidden(conv.relayUrl!),
+                        conv.name,
+                      )
+                    : tr.pgAcceptDirect(showHidden(conv.relayUrl!), conv.name),
                 actions: [
                   OutlinedButton(
                     onPressed: () => engine.answerRelay(conv, accept: false),
-                    child: const Text('Decline'),
+                    child: Text(tr.pgDecline),
                   ),
                   FilledButton(
                     onPressed: () => engine.answerRelay(conv, accept: true),
-                    child: const Text('Accept'),
+                    child: Text(tr.pgAccept),
                   ),
                 ],
               ),
               _ when engine.hasHomeRelay => _Card(
                 icon: Icons.dns_outlined,
-                title: 'No relay with ${conv.name}',
+                title: tr.pgNoRelayWith(conv.name),
                 body:
-                    'You can offer ${conv.name} your relay at '
-                    '${engine.homeRelayHost}. They are told its address and '
-                    'asked whether they accept.'
-                    '${engine.homeRelayIsLocal ? '\n\nThat address is inside your own network: it only works if ${conv.name} is on the same network.' : ''}'
+                    '${tr.pgCanOffer(conv.name, engine.homeRelayHost)}'
+                    '${engine.homeRelayIsLocal ? '\n\n${tr.pgCanOfferLocal(conv.name)}' : ''}'
                     '${_error == null ? '' : '\n\n$_error'}',
                 actions: [
                   FilledButton(
                     onPressed: _busy ? null : _offer,
-                    child: Text(_busy ? 'Offering…' : 'Offer your relay'),
+                    child: Text(_busy ? tr.pgOffering : tr.pgOfferYourRelay),
                   ),
                 ],
               ),
               _ => _Card(
                 icon: Icons.dns_outlined,
-                title: 'No relay with ${conv.name}',
-                body:
-                    'Neither of you has offered a relay. With a personal '
-                    'relay, set up under Settings → Personal relay, you can '
-                    'offer yours here; if ${conv.name} offers theirs, you '
-                    'are asked here.',
+                title: tr.pgNoRelayWith(conv.name),
+                body: tr.pgNeitherOffered(conv.name),
                 actions: const [],
               ),
             },
@@ -619,11 +531,7 @@ class _RelayProgramsState extends State<RelayPrograms> {
     setState(() => _saving = null);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(
-          ok
-              ? 'Saved to Downloads/Kast as $name'
-              : 'The program could not be saved',
-        ),
+        content: Text(ok ? tr.pgSavedToDownloads(name) : tr.pgProgramNotSaved),
       ),
     );
   }
@@ -632,7 +540,7 @@ class _RelayProgramsState extends State<RelayPrograms> {
     await Clipboard.setData(ClipboardData(text: sum));
     if (!mounted) return;
     ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('SHA-256 copied')));
+        .showSnackBar(SnackBar(content: Text(tr.pgShaCopied)));
   }
 
   @override
@@ -650,12 +558,10 @@ class _RelayProgramsState extends State<RelayPrograms> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             const SizedBox(height: 28),
-            Text('Get the relay program', style: text.titleSmall),
+            Text(tr.pgGetRelayProgram, style: text.titleSmall),
             const SizedBox(height: 6),
             Text(
-              'This app carries the relay program, for a computer that stays '
-              'on. Save it here, copy it to that computer, unpack it and '
-              'follow the instructions inside.',
+              tr.pgRelayProgramAbout,
               style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
             ),
             const SizedBox(height: 8),
@@ -668,7 +574,7 @@ class _RelayProgramsState extends State<RelayPrograms> {
                   sizes[name] == null
                       ? name
                       : '$name\n'
-                            '${(sizes[name]! / 1000000).toStringAsFixed(1)} MB',
+                            '${tr.pgMegabytes((sizes[name]! / 1000000).toStringAsFixed(1))}',
                 ),
                 isThreeLine: sizes[name] != null,
                 trailing: _saving == name
@@ -684,8 +590,8 @@ class _RelayProgramsState extends State<RelayPrograms> {
               Padding(
                 padding: const EdgeInsets.only(left: 40, bottom: 8),
                 child: switch (_sums[name]) {
-                  null => Text('SHA-256: working it out…', style: faint),
-                  '' => Text('SHA-256: could not be worked out', style: faint),
+                  null => Text(tr.pgShaWorking, style: faint),
+                  '' => Text(tr.pgShaFailed, style: faint),
                   final sum => Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -707,7 +613,7 @@ class _RelayProgramsState extends State<RelayPrograms> {
                         ),
                       ),
                       IconButton(
-                        tooltip: 'Copy the SHA-256',
+                        tooltip: tr.pgCopySha,
                         visualDensity: VisualDensity.compact,
                         icon: const Icon(Icons.copy_outlined, size: 18),
                         onPressed: () => _copy(sum),
@@ -718,15 +624,7 @@ class _RelayProgramsState extends State<RelayPrograms> {
               ),
             ],
             const SizedBox(height: 4),
-            Text(
-              'On the computer, the same number must come out of '
-              '“sha256sum” followed by the file’s name (Linux), or of '
-              '“certutil -hashfile”, the file’s name and “SHA256” '
-              '(Windows). If it differs, the file changed on the way: do '
-              'not run it. The number says that the file is the one this '
-              'app carries, not who made the app.',
-              style: faint,
-            ),
+            Text(tr.pgSameNumber, style: faint),
           ],
         );
       },

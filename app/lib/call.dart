@@ -9,6 +9,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'l10n.dart';
+
 /// Start of the text of a message that announces, answers or ends a call
 const callPrefix = 'kast-call:';
 
@@ -74,10 +76,10 @@ Uint8List callPack(int counter, Uint8List sealed) {
 
 /// How long a call lasted, for the note left in the conversation
 String callLength(Duration d) => d.inSeconds < 60
-    ? '${d.inSeconds} s'
+    ? tr.pgSeconds(d.inSeconds)
     : d.inMinutes < 60
-    ? '${d.inMinutes} min'
-    : '${d.inHours} h ${d.inMinutes % 60} min';
+    ? tr.pgMinutes(d.inMinutes)
+    : tr.pgHoursMinutes(d.inHours, d.inMinutes % 60);
 
 /// The time shown during a call: 0:07, 12:40, 1:02:03
 String callClock(Duration d) {

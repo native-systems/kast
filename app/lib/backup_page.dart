@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'backup.dart';
 import 'chat_engine.dart';
+import 'l10n.dart';
 import 'usage.dart';
 
 /// Shortest passphrase accepted for a new backup, in characters. A backup
@@ -46,11 +47,11 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
   void _done() {
     final value = _first.text;
     if (widget.fresh && value.runes.length < _minPassphrase) {
-      setState(() => _error = 'At least $_minPassphrase characters');
+      setState(() => _error = tr.pgAtLeastChars(_minPassphrase));
     } else if (widget.fresh && value != _second.text) {
-      setState(() => _error = 'The two do not match');
+      setState(() => _error = tr.pgNoMatch);
     } else if (value.isEmpty) {
-      setState(() => _error = 'Enter the passphrase');
+      setState(() => _error = tr.pgEnterPassphrase);
     } else {
       Navigator.of(context).pop(value);
     }
@@ -58,18 +59,12 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: Text(widget.fresh ? 'Choose a passphrase' : 'Passphrase'),
+    title: Text(widget.fresh ? tr.pgChoosePassphrase : tr.pgPassphrase),
     content: Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          widget.fresh
-              ? 'The backup is encrypted with it. Without it the backup '
-                    'cannot be opened, by you or anyone: there is no way to '
-                    'recover it.'
-              : 'The one chosen when this backup was saved.',
-        ),
+        Text(widget.fresh ? tr.pgBackupEncryptedWith : tr.pgPassphraseChosen),
         const SizedBox(height: 12),
         TextField(
           controller: _first,
@@ -78,16 +73,14 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
           enableSuggestions: false,
           autocorrect: false,
           decoration: InputDecoration(
-            labelText: 'Passphrase',
+            labelText: tr.pgPassphrase,
             helperText: widget.fresh
-                ? 'At least $_minPassphrase characters. Several words that '
-                      'do not belong together are better than a short '
-                      'jumble.'
+                ? tr.pgPassphraseAdvice(_minPassphrase)
                 : null,
             helperMaxLines: 3,
             errorText: widget.fresh ? null : _error,
             suffixIcon: IconButton(
-              tooltip: _show ? 'Hide' : 'Show',
+              tooltip: _show ? tr.pgHide : tr.pgShow,
               icon: Icon(_show ? Icons.visibility_off : Icons.visibility),
               onPressed: () => setState(() => _show = !_show),
             ),
@@ -101,7 +94,7 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
             enableSuggestions: false,
             autocorrect: false,
             decoration: InputDecoration(
-              labelText: 'Once more',
+              labelText: tr.pgOnceMore,
               errorText: _error,
             ),
             onSubmitted: (_) => _done(),
@@ -111,9 +104,9 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
     actions: [
       TextButton(
         onPressed: () => Navigator.of(context).pop(),
-        child: const Text('Cancel'),
+        child: Text(tr.pgCancel),
       ),
-      FilledButton(onPressed: _done, child: const Text('Continue')),
+      FilledButton(onPressed: _done, child: Text(tr.pgContinue)),
     ],
   );
 }
@@ -155,8 +148,8 @@ Future<T> _busy<T>(
 String _problem(Object e) => e is BackupException
     ? e.message
     : e is FileSystemException
-    ? 'The file could not be read or written'
-    : 'That did not work: $e';
+    ? tr.pgFileNotReadWritten
+    : tr.pgDidNotWork('$e');
 
 /// Choose a backup, ask for its passphrase and restore it. Returns whether
 /// the phone now holds what the backup held.
@@ -171,21 +164,16 @@ Future<bool> restoreFlow(BuildContext context, ChatEngine engine) async {
       context: context,
       builder: (context) => AlertDialog(
         icon: const Icon(Icons.warning_amber_rounded),
-        title: const Text('Replace what is on this phone?'),
-        content: Text(
-          'Restoring $name replaces the $n '
-          '${n == 1 ? 'conversation' : 'conversations'}, the contacts, keys '
-          'and settings on this phone with those of the backup. This cannot '
-          'be undone.',
-        ),
+        title: Text(tr.pgReplaceTitle),
+        content: Text(tr.pgRestoreReplaces(name, n)),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
+            child: Text(tr.pgCancel),
           ),
           FilledButton(
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Replace'),
+            child: Text(tr.pgReplace),
           ),
         ],
       ),
@@ -197,7 +185,7 @@ Future<bool> restoreFlow(BuildContext context, ChatEngine engine) async {
   try {
     await _busy(
       context,
-      'Restoring…',
+      tr.pgRestoring,
       () => engine.restoreBackup(path, passphrase),
     );
   } on Object catch (e) {
@@ -205,11 +193,7 @@ Future<bool> restoreFlow(BuildContext context, ChatEngine engine) async {
     return false;
   }
   final n = engine.conversations.length;
-  messenger.showSnackBar(
-    SnackBar(
-      content: Text('Restored $n ${n == 1 ? 'conversation' : 'conversations'}'),
-    ),
-  );
+  messenger.showSnackBar(SnackBar(content: Text(tr.pgRestored(n))));
   return true;
 }
 
@@ -243,7 +227,7 @@ class _BackupPageState extends State<BackupPage> {
     try {
       final name = await _busy(
         context,
-        'Saving the backup…',
+        tr.pgSavingBackup,
         () => widget.engine.saveBackup(passphrase, withMedia: _withMedia),
       );
       if (mounted) setState(() => _saved = name);
@@ -287,29 +271,24 @@ class _BackupPageState extends State<BackupPage> {
       ),
     );
     return Scaffold(
-      appBar: AppBar(title: const Text('Backup')),
+      appBar: AppBar(title: Text(tr.pgBackup)),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.only(bottom: 24),
           children: [
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
-              child: Text(
-                'A backup is one file with your conversations, contacts, keys '
-                'and settings, encrypted with a passphrase you choose. Keep '
-                'it wherever you like; restore it on this phone or on a new '
-                'one.',
-                style: theme.textTheme.bodyLarge,
-              ),
+              child: Text(tr.pgBackupIntro, style: theme.textTheme.bodyLarge),
             ),
             SwitchListTile(
               contentPadding: const EdgeInsets.symmetric(horizontal: 24),
-              title: const Text('Include pictures and files'),
+              title: Text(tr.pgIncludeMedia),
               subtitle: Text(
                 sizes == null
-                    ? 'Those sent and received in conversations'
-                    : 'The backup will be about '
-                          '${usageBytes(_withMedia ? sizes.$2 : sizes.$1)}',
+                    ? tr.pgMediaSentReceived
+                    : tr.pgBackupSize(
+                        usageBytes(_withMedia ? sizes.$2 : sizes.$1),
+                      ),
               ),
               value: _withMedia,
               onChanged: (v) => setState(() => _withMedia = v),
@@ -319,7 +298,7 @@ class _BackupPageState extends State<BackupPage> {
               child: FilledButton.icon(
                 onPressed: _save,
                 icon: const Icon(Icons.save_alt),
-                label: const Text('Save a backup'),
+                label: Text(tr.pgSaveBackup),
               ),
             ),
             if (saved != null)
@@ -331,9 +310,7 @@ class _BackupPageState extends State<BackupPage> {
                   borderRadius: BorderRadius.circular(16),
                 ),
                 child: Text(
-                  'Saved in Downloads, in the folder Kast, as\n$saved\n\n'
-                  'Copy it somewhere safe: a backup kept only on this phone '
-                  'is lost with it.',
+                  tr.pgBackupSaved(saved),
                   style: TextStyle(color: scheme.onSecondaryContainer),
                 ),
               ),
@@ -342,32 +319,17 @@ class _BackupPageState extends State<BackupPage> {
               child: OutlinedButton.icon(
                 onPressed: _restore,
                 icon: const Icon(Icons.restore),
-                label: const Text('Restore a backup'),
+                label: Text(tr.pgRestoreBackup),
               ),
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 28, 24, 8),
-              child: Text('Good to know', style: theme.textTheme.titleSmall),
+              child: Text(tr.pgGoodToKnow, style: theme.textTheme.titleSmall),
             ),
-            note(
-              'Anyone with the file and the passphrase can read your '
-              'conversations and write as you. The passphrase cannot be '
-              'recovered.',
-            ),
-            note(
-              'Use a backup on one phone at a time. Two phones writing as '
-              'you would overwrite each other’s messages.',
-            ),
-            note(
-              'After restoring, messages you received since the backup are '
-              'fetched again as far as the network still holds them. '
-              'Messages you sent since then stay with your contacts but are '
-              'not shown on this phone.',
-            ),
-            note(
-              'A group whose members changed after the backup may need a '
-              'new invitation.',
-            ),
+            note(tr.pgBackupNoteAccess),
+            note(tr.pgBackupNoteOnePhone),
+            note(tr.pgBackupNoteAfter),
+            note(tr.pgBackupNoteGroups),
           ],
         ),
       ),

@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 
 import 'chat_engine.dart';
 import 'extra_layer.dart';
+import 'l10n.dart';
 
 const _pad = EdgeInsets.symmetric(horizontal: 20);
 
@@ -19,9 +20,9 @@ void _say(BuildContext context, String text) {
   }
 }
 
-Future<void> _copy(BuildContext context, String text, String what) async {
+Future<void> _copy(BuildContext context, String text) async {
   await Clipboard.setData(ClipboardData(text: text));
-  if (context.mounted) _say(context, '$what copied');
+  if (context.mounted) _say(context, tr.pgPublicKeyCopied);
 }
 
 /// Ask for one or two pieces of text. Returns null when cancelled. With
@@ -33,7 +34,7 @@ Future<(String, String)?> _ask(
   required String hint,
   required String label,
   String? secondLabel,
-  String action = 'Save',
+  String? action,
   bool lines = false,
   bool secret = false,
 }) => showDialog<(String, String)>(
@@ -43,7 +44,7 @@ Future<(String, String)?> _ask(
     hint: hint,
     label: label,
     secondLabel: secondLabel,
-    action: action,
+    action: action ?? tr.pgSave,
     lines: lines,
     secret: secret,
   ),
@@ -116,9 +117,7 @@ class _AskDialogState extends State<_AskDialog> {
                 : null,
             decoration: InputDecoration(
               labelText: widget.label,
-              helperText: _pasteOnly
-                  ? 'Hidden. Paste it with the button, or show it to type.'
-                  : null,
+              helperText: _pasteOnly ? tr.pgHiddenPasteHint : null,
               helperMaxLines: 2,
               border: const OutlineInputBorder(),
               suffixIcon: Row(
@@ -126,7 +125,7 @@ class _AskDialogState extends State<_AskDialog> {
                 children: [
                   if (widget.secret)
                     IconButton(
-                      tooltip: _hidden ? 'Show' : 'Hide',
+                      tooltip: _hidden ? tr.pgShow : tr.pgHide,
                       icon: Icon(
                         _hidden
                             ? Icons.visibility_outlined
@@ -135,7 +134,7 @@ class _AskDialogState extends State<_AskDialog> {
                       onPressed: () => setState(() => _hidden = !_hidden),
                     ),
                   IconButton(
-                    tooltip: 'Paste from clipboard',
+                    tooltip: tr.pgPasteFromClipboard,
                     icon: const Icon(Icons.content_paste_go),
                     onPressed: () async {
                       final data = await Clipboard.getData(
@@ -168,7 +167,7 @@ class _AskDialogState extends State<_AskDialog> {
     actions: [
       TextButton(
         onPressed: () => Navigator.of(context).pop(),
-        child: const Text('Cancel'),
+        child: Text(tr.pgCancel),
       ),
       FilledButton(
         onPressed: () => Navigator.of(context).pop((_first.text, _second.text)),
@@ -220,16 +219,16 @@ Future<bool> _confirmKeys(
           children: [
             Text(body),
             if (current != null)
-              key('The key in use', current, const ValueKey('key-current')),
+              key(tr.pgKeyInUse, current, const ValueKey('key-current')),
             if (next != null)
-              key('The new key', next, const ValueKey('key-next')),
+              key(tr.pgNewKey, next, const ValueKey('key-next')),
           ],
         ),
       ),
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(false),
-          child: const Text('Cancel'),
+          child: Text(tr.pgCancel),
         ),
         FilledButton(
           onPressed: () => Navigator.of(context).pop(true),
@@ -339,25 +338,24 @@ class _ExtraPageState extends State<ExtraPage> {
     if (now == null) return true;
     final current = await engine.extraPeerFingerprint(conv);
     if (!mounted) return false;
-    final lost = now == 'psk'
-        ? 'The shared secret is removed from this phone.'
+    final off = kind == null;
+    final body = now == 'psk'
+        ? off
+              ? tr.pgExtraOffSecretLost(conv.name)
+              : tr.pgExtraChangeSecretLost(conv.name)
         : conv.extraPeerKey == null
-        ? 'What was set up for it is removed from this phone.'
-        : '${conv.name}’s public key is removed from this phone: to use '
-              'this kind again, it has to be set and compared anew.';
+        ? off
+              ? tr.pgExtraOffSetupLost(conv.name)
+              : tr.pgExtraChangeSetupLost(conv.name)
+        : off
+        ? tr.pgExtraOffKeyLost(conv.name)
+        : tr.pgExtraChangeKeyLost(conv.name);
     return _confirmKeys(
       context,
-      title: kind == null
-          ? 'Turn extra encryption off?'
-          : 'Change the kind of extra encryption?',
-      body: kind == null
-          ? 'Messages to ${conv.name} will have the standard encryption '
-                'only, and what ${conv.name} still sends under the extra '
-                'layer cannot be read here. $lost'
-          : 'Messages sent under one kind cannot be read under another, so '
-                '${conv.name} has to change at the same time. $lost',
+      title: off ? tr.pgTurnExtraOff : tr.pgChangeExtraKind,
+      body: body,
       current: current,
-      action: kind == null ? 'Turn off' : 'Change',
+      action: off ? tr.pgTurnOff : tr.pgChange,
     );
   }
 
@@ -372,27 +370,21 @@ class _ExtraPageState extends State<ExtraPage> {
       if (next == null) {
         _say(
           context,
-          kind == 'pgp'
-              ? 'That is not an OpenPGP public key'
-              : 'That is not an ML-KEM-768 public key',
+          kind == 'pgp' ? tr.pgNotPgpPublicKey : tr.pgNotMlkemPublicKey,
         );
         return;
       }
       if (next == current) {
-        _say(context, 'That is the key already in use');
+        _say(context, tr.pgKeyAlreadyInUse);
         return;
       }
       final sure = await _confirmKeys(
         context,
-        title: 'Replace ${conv.name}’s key?',
-        body:
-            'From then on your messages are sealed for the new key, and for '
-            'whoever holds it. Compare its fingerprint with the one '
-            '${conv.name} sees for their own key, in person or on a call, '
-            'before you replace the key you have.',
-        current: current ?? 'Could not be read',
+        title: tr.pgReplaceKeyTitle(conv.name),
+        body: tr.pgReplaceKeyBody(conv.name),
+        current: current ?? tr.pgCouldNotBeRead,
         next: next,
-        action: 'Replace',
+        action: tr.pgReplace,
       );
       if (!sure || !mounted) return;
     }
@@ -417,12 +409,9 @@ class _ExtraPageState extends State<ExtraPage> {
   Future<void> _askSecret() async {
     final answer = await _ask(
       context,
-      title: 'Shared secret',
-      hint:
-          'Agree on a secret with ${conv.name} in person or over another '
-          'channel, and type the same one on both sides: at least 12 '
-          'characters, and the longer the better. Never send it in this chat.',
-      label: 'Secret',
+      title: tr.pgSharedSecret,
+      hint: tr.pgSharedSecretHint(conv.name),
+      label: tr.pgSecret,
       secret: true,
     );
     if (answer != null) await _apply('psk', secret: answer.$1);
@@ -431,11 +420,11 @@ class _ExtraPageState extends State<ExtraPage> {
   Future<void> _pasteTheirKey(String kind) async {
     final answer = await _ask(
       context,
-      title: '${conv.name}’s public key',
+      title: tr.pgTheirPublicKey(conv.name),
       hint: kind == 'pgp'
-          ? 'Paste the OpenPGP public key ${conv.name} gave you.'
-          : 'Paste the ML-KEM-768 public key ${conv.name} gave you.',
-      label: 'Public key',
+          ? tr.pgPastePgpKey(conv.name)
+          : tr.pgPasteMlkemKey(conv.name),
+      label: tr.pgPublicKey,
       lines: true,
     );
     if (answer != null && answer.$1.trim().isNotEmpty) {
@@ -446,56 +435,43 @@ class _ExtraPageState extends State<ExtraPage> {
   Future<void> _ownSeed() async {
     final answer = await _ask(
       context,
-      title: 'Use your own key pair',
-      hint:
-          'Paste the 64-byte seed of an ML-KEM-768 key pair, in base64. It '
-          'replaces the pair made for this conversation; ${conv.name} then '
-          'needs your new public key.',
-      label: 'Seed',
+      title: tr.pgOwnKeyPairTitle,
+      hint: tr.pgOwnSeedHint(conv.name),
+      label: tr.pgSeed,
       lines: true,
       secret: true,
     );
     if (answer == null) return;
     final error = await engine.setKemSeed(conv, answer.$1);
     if (!mounted) return;
-    _say(context, error ?? 'Key pair replaced');
+    _say(context, error ?? tr.pgKeyPairReplaced);
     await _refresh();
   }
 
-  Future<void> _send(String key, String what) async {
+  Future<void> _send(String key) async {
     if (engine.link != Link.online) {
-      _say(context, 'Connect first to send it');
+      _say(context, tr.pgConnectFirstToSend);
       return;
     }
     unawaited(engine.sendKey(conv, key));
-    _say(context, '$what sent to ${conv.name}');
+    _say(context, tr.pgPublicKeySentTo(conv.name));
   }
 
   List<Widget> _theirKey(String kind) {
     final sent = engine.keyTheySent(conv, kind);
     final set = conv.extraPeerKey != null;
     return [
-      _title(context, '${conv.name}’s public key'),
+      _title(context, tr.pgTheirPublicKey(conv.name)),
       if (set)
         ListTile(
           contentPadding: _pad,
           leading: const Icon(Icons.key_outlined),
-          title: const Text('Fingerprint'),
+          title: Text(tr.pgFingerprint),
           subtitle: _fingerprint(context, _peerFingerprint ?? '…'),
         )
       else
-        _note(
-          context,
-          'Not set yet. Until it is, messages cannot be sent.',
-          warn: true,
-        ),
-      if (set)
-        _note(
-          context,
-          'Compare this fingerprint with the one ${conv.name} sees for their '
-          'own key, in person or on a call. If they differ, someone replaced '
-          'the key on the way.',
-        ),
+        _note(context, tr.pgKeyNotSet, warn: true),
+      if (set) _note(context, tr.pgCompareFingerprint(conv.name)),
       Padding(
         padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
         child: Wrap(
@@ -504,11 +480,11 @@ class _ExtraPageState extends State<ExtraPage> {
             if (sent != null)
               FilledButton.tonal(
                 onPressed: () => _setTheirKey(kind, sent),
-                child: const Text('Use the key they sent'),
+                child: Text(tr.pgUseTheirKey),
               ),
             OutlinedButton(
               onPressed: () => _pasteTheirKey(kind),
-              child: const Text('Paste a key'),
+              child: Text(tr.pgPasteKey),
             ),
           ],
         ),
@@ -524,76 +500,59 @@ class _ExtraPageState extends State<ExtraPage> {
       final own = _ownKem;
       final pgp = engine.pgpInfo;
       return Scaffold(
-        appBar: AppBar(title: const Text('Extra encryption')),
+        appBar: AppBar(title: Text(tr.pgExtraEncryption)),
         body: SafeArea(
           child: ListView(
             padding: const EdgeInsets.only(bottom: 32),
             children: [
-              _note(
-                context,
-                'Messages to ${conv.name} are always end-to-end encrypted. '
-                'Here you can add a second layer on top, with keys that you '
-                'control. Both of you must choose the same kind, and '
-                'messages sent under one setting cannot be read under '
-                'another.',
-              ),
+              _note(context, tr.pgExtraIntro(conv.name)),
               RadioGroup<String>(
                 groupValue: kind ?? 'off',
                 onChanged: (v) => _choose(v == 'off' ? null : v),
-                child: const Column(
+                child: Column(
                   children: [
                     RadioListTile<String>(
                       value: 'off',
-                      title: Text('Off'),
-                      subtitle: Text('The standard encryption only'),
+                      title: Text(tr.pgExtraOff),
+                      subtitle: Text(tr.pgStandardOnly),
                     ),
                     RadioListTile<String>(
                       value: 'psk',
-                      title: Text('Shared secret'),
-                      subtitle: Text(
-                        'A passphrase you both know. Also protects against '
-                        'future quantum computers.',
-                      ),
+                      title: Text(tr.pgSharedSecret),
+                      subtitle: Text(tr.pgSharedSecretAbout),
                     ),
                     RadioListTile<String>(
                       value: 'mlkem',
-                      title: Text('Post-quantum keys'),
-                      subtitle: Text(
-                        'ML-KEM-768 key pairs: nothing to agree on in '
-                        'advance, only public keys to exchange.',
-                      ),
+                      title: Text(tr.pgPostQuantumKeys),
+                      subtitle: Text(tr.pgPostQuantumAbout),
                     ),
                     RadioListTile<String>(
                       value: 'pgp',
-                      title: Text('OpenPGP keys'),
-                      subtitle: Text(
-                        'Your own OpenPGP keys, compatible with GnuPG.',
-                      ),
+                      title: Text(tr.pgOpenPgpKeys),
+                      subtitle: Text(tr.pgOpenPgpAbout),
                     ),
                   ],
                 ),
               ),
               if (kind == 'psk') ...[
-                _title(context, 'Shared secret'),
+                _title(context, tr.pgSharedSecret),
                 ListTile(
                   contentPadding: _pad,
                   leading: const Icon(Icons.password),
-                  title: const Text('A secret is set'),
-                  subtitle: const Text(
-                    'It is kept on this phone and never sent.',
-                  ),
+                  title: Text(tr.pgSecretIsSet),
+                  subtitle: Text(tr.pgSecretKept),
                   trailing: TextButton(
                     onPressed: _askSecret,
-                    child: const Text('Change'),
+                    child: Text(tr.pgChange),
                   ),
                 ),
               ],
               if (kind == 'mlkem') ...[
-                _title(context, 'Your public key'),
+                _title(context, tr.pgYourPublicKey),
                 ListTile(
                   contentPadding: _pad,
                   leading: const Icon(Icons.key_outlined),
-                  title: const Text('Fingerprint'),
+                  title: Text(tr.pgFingerprint),
                   subtitle: _fingerprint(
                     context,
                     own == null ? '…' : kemFingerprint(base64.decode(own)),
@@ -606,18 +565,16 @@ class _ExtraPageState extends State<ExtraPage> {
                       spacing: 8,
                       children: [
                         FilledButton.tonal(
-                          onPressed: () =>
-                              _send('$kemPrefix$own', 'Public key'),
-                          child: const Text('Send in this chat'),
+                          onPressed: () => _send('$kemPrefix$own'),
+                          child: Text(tr.pgSendInChat),
                         ),
                         OutlinedButton(
-                          onPressed: () =>
-                              _copy(context, '$kemPrefix$own', 'Public key'),
-                          child: const Text('Copy'),
+                          onPressed: () => _copy(context, '$kemPrefix$own'),
+                          child: Text(tr.pgCopy),
                         ),
                         TextButton(
                           onPressed: _ownSeed,
-                          child: const Text('Use my own key pair'),
+                          child: Text(tr.pgUseMyKeyPair),
                         ),
                       ],
                     ),
@@ -625,18 +582,14 @@ class _ExtraPageState extends State<ExtraPage> {
                 ..._theirKey('mlkem'),
               ],
               if (kind == 'pgp') ...[
-                _title(context, 'Your OpenPGP key'),
+                _title(context, tr.pgYourOpenPgpKey),
                 if (pgp == null)
-                  _note(
-                    context,
-                    'You have no OpenPGP key on this phone yet.',
-                    warn: true,
-                  )
+                  _note(context, tr.pgNoOpenPgpKey, warn: true)
                 else ...[
                   ListTile(
                     contentPadding: _pad,
                     leading: const Icon(Icons.key_outlined),
-                    title: Text(pgp.user.isEmpty ? 'Fingerprint' : pgp.user),
+                    title: Text(pgp.user.isEmpty ? tr.pgFingerprint : pgp.user),
                     subtitle: _fingerprint(context, pgp.fingerprint),
                   ),
                   Padding(
@@ -645,14 +598,12 @@ class _ExtraPageState extends State<ExtraPage> {
                       spacing: 8,
                       children: [
                         FilledButton.tonal(
-                          onPressed: () =>
-                              _send(pgp.publicArmored, 'Public key'),
-                          child: const Text('Send in this chat'),
+                          onPressed: () => _send(pgp.publicArmored),
+                          child: Text(tr.pgSendInChat),
                         ),
                         OutlinedButton(
-                          onPressed: () =>
-                              _copy(context, pgp.publicArmored, 'Public key'),
-                          child: const Text('Copy'),
+                          onPressed: () => _copy(context, pgp.publicArmored),
+                          child: Text(tr.pgCopy),
                         ),
                       ],
                     ),
@@ -661,7 +612,7 @@ class _ExtraPageState extends State<ExtraPage> {
                 ListTile(
                   contentPadding: _pad,
                   leading: const Icon(Icons.manage_accounts_outlined),
-                  title: const Text('Manage your OpenPGP key'),
+                  title: Text(tr.pgManageOpenPgpKey),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
@@ -672,20 +623,9 @@ class _ExtraPageState extends State<ExtraPage> {
                 ..._theirKey('pgp'),
               ],
               if (kind != null) ...[
-                _title(context, 'Good to know'),
-                _note(
-                  context,
-                  'The layer covers the text and the pictures of messages. '
-                  'It does not hide when messages are sent or how large they '
-                  'are, and it does not apply to groups. A message that '
-                  'arrives without it is marked as not protected.',
-                ),
-                if (kind == 'mlkem')
-                  _note(
-                    context,
-                    'Each message carries a little over 2 kB of key '
-                    'material, so a message holds about 900 characters.',
-                  ),
+                _title(context, tr.pgGoodToKnow),
+                _note(context, tr.pgLayerCovers),
+                if (kind == 'mlkem') _note(context, tr.pgMlkemSize),
               ],
             ],
           ),
@@ -720,53 +660,47 @@ class _PgpKeyPageState extends State<PgpKeyPage> {
   Future<void> _create() async {
     final answer = await _ask(
       context,
-      title: 'Create an OpenPGP key',
-      hint:
-          'The name is written into the key, and your contacts see it. It '
-          'need not be your real name.',
-      label: 'Name on the key',
-      action: 'Create',
+      title: tr.pgCreatePgpKeyTitle,
+      hint: tr.pgKeyNameHint,
+      label: tr.pgNameOnKey,
+      action: tr.pgCreate,
     );
     if (answer == null) return;
-    await _run(() => engine.createPgpKey(answer.$1), 'Key created');
+    await _run(() => engine.createPgpKey(answer.$1), tr.pgKeyCreated);
   }
 
   Future<void> _import() async {
     final answer = await _ask(
       context,
-      title: 'Import a private key',
-      hint:
-          'Paste an armored OpenPGP private key, as exported by '
-          '“gpg --armor --export-secret-keys”, and the passphrase that '
-          'protects it. Both are then kept on this phone.',
-      label: 'Private key',
-      secondLabel: 'Passphrase',
-      action: 'Import',
+      title: tr.pgImportPrivateKey,
+      hint: tr.pgImportHint,
+      label: tr.pgPrivateKey,
+      secondLabel: tr.pgPassphrase,
+      action: tr.pgImport,
       lines: true,
       secret: true,
     );
     if (answer == null) return;
-    await _run(() => engine.importPgpKey(answer.$1, answer.$2), 'Key imported');
+    await _run(
+      () => engine.importPgpKey(answer.$1, answer.$2),
+      tr.pgKeyImported,
+    );
   }
 
   Future<void> _remove() async {
     final sure = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Remove this key?'),
-        content: const Text(
-          'Messages sent to you under it can no longer be read on this '
-          'phone, and conversations set to OpenPGP stop sending until you '
-          'add a key again.',
-        ),
+        title: Text(tr.pgRemoveKeyTitle),
+        content: Text(tr.pgRemoveKeyBody),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
+            child: Text(tr.pgCancel),
           ),
           FilledButton(
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Remove'),
+            child: Text(tr.pgRemove),
           ),
         ],
       ),
@@ -780,18 +714,12 @@ class _PgpKeyPageState extends State<PgpKeyPage> {
     builder: (context, _) {
       final info = engine.pgpInfo;
       return Scaffold(
-        appBar: AppBar(title: const Text('OpenPGP key')),
+        appBar: AppBar(title: Text(tr.pgOpenPgpKey)),
         body: SafeArea(
           child: ListView(
             padding: const EdgeInsets.only(bottom: 32),
             children: [
-              _note(
-                context,
-                'Your OpenPGP key signs and decrypts messages in '
-                'conversations where you turned on extra encryption with '
-                'OpenPGP keys. It is stored on this phone with your '
-                'conversations.',
-              ),
+              _note(context, tr.pgOpenPgpKeyIntro),
               if (_busy)
                 const Padding(
                   padding: EdgeInsets.all(20),
@@ -799,24 +727,20 @@ class _PgpKeyPageState extends State<PgpKeyPage> {
                 ),
               if (info == null) ...[
                 if (engine.pgpKey != null)
-                  _note(
-                    context,
-                    'The stored key could not be opened.',
-                    warn: true,
-                  ),
+                  _note(context, tr.pgStoredKeyNotOpened, warn: true),
                 ListTile(
                   contentPadding: _pad,
                   leading: const Icon(Icons.add_circle_outline),
-                  title: const Text('Create a key'),
-                  subtitle: const Text('A new Ed25519 key made on this phone'),
+                  title: Text(tr.pgCreateKey),
+                  subtitle: Text(tr.pgCreateKeyAbout),
                   enabled: !_busy,
                   onTap: _create,
                 ),
                 ListTile(
                   contentPadding: _pad,
                   leading: const Icon(Icons.file_download_outlined),
-                  title: const Text('Import a private key'),
-                  subtitle: const Text('One you already use, from GnuPG'),
+                  title: Text(tr.pgImportPrivateKey),
+                  subtitle: Text(tr.pgImportKeyAbout),
                   enabled: !_busy,
                   onTap: _import,
                 ),
@@ -824,20 +748,20 @@ class _PgpKeyPageState extends State<PgpKeyPage> {
                 ListTile(
                   contentPadding: _pad,
                   leading: const Icon(Icons.key_outlined),
-                  title: Text(info.user.isEmpty ? 'Your key' : info.user),
+                  title: Text(info.user.isEmpty ? tr.pgYourKey : info.user),
                   subtitle: _fingerprint(context, info.fingerprint),
                 ),
                 ListTile(
                   contentPadding: _pad,
                   leading: const Icon(Icons.copy_outlined),
-                  title: const Text('Copy the public key'),
-                  subtitle: const Text('To give to your contacts'),
-                  onTap: () => _copy(context, info.publicArmored, 'Public key'),
+                  title: Text(tr.pgCopyPublicKey),
+                  subtitle: Text(tr.pgToGiveContacts),
+                  onTap: () => _copy(context, info.publicArmored),
                 ),
                 ListTile(
                   contentPadding: _pad,
                   leading: const Icon(Icons.delete_outline),
-                  title: const Text('Remove the key from this phone'),
+                  title: Text(tr.pgRemoveKeyFromPhone),
                   enabled: !_busy,
                   onTap: _remove,
                 ),

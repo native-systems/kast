@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'chat_engine.dart';
+import 'l10n.dart';
 
 /// A long hex number in groups of four, which the eye can follow when two
 /// phones are held side by side
@@ -43,9 +44,7 @@ class _ShareAppPageState extends State<ShareAppPage> {
     final ok = await widget.engine.saveApp(app, _name);
     if (!mounted) return;
     setState(() => _busy = false);
-    _say(
-      ok ? 'Saved to Downloads/Kast as $_name' : 'The app could not be saved',
-    );
+    _say(ok ? tr.pgSavedToDownloads(_name) : tr.pgAppNotSaved);
   }
 
   Future<void> _share(AppPackage app) async {
@@ -53,7 +52,7 @@ class _ShareAppPageState extends State<ShareAppPage> {
     final ok = await widget.engine.shareApp(app, _name);
     if (!mounted) return;
     setState(() => _busy = false);
-    if (!ok) _say('The app could not be shared');
+    if (!ok) _say(tr.pgAppNotShared);
   }
 
   Widget _title(String text) => Padding(
@@ -111,11 +110,11 @@ class _ShareAppPageState extends State<ShareAppPage> {
             ),
           ),
           IconButton(
-            tooltip: 'Copy',
+            tooltip: tr.pgCopy,
             icon: const Icon(Icons.copy_outlined),
             onPressed: () async {
               await Clipboard.setData(ClipboardData(text: hex));
-              _say('Copied');
+              _say(tr.pgCopied);
             },
           ),
         ],
@@ -144,7 +143,7 @@ class _ShareAppPageState extends State<ShareAppPage> {
                       children: [
                         Text(_name, style: theme.textTheme.titleSmall),
                         Text(
-                          'Version ${widget.version} · $mb MB',
+                          tr.pgVersionSize(widget.version, mb),
                           style: theme.textTheme.bodySmall,
                         ),
                       ],
@@ -152,9 +151,8 @@ class _ShareAppPageState extends State<ShareAppPage> {
                   ),
                 ],
               ),
-              _number('SHA-256 of the file', app.sha256),
-              if (app.signer != null)
-                _number('SHA-256 of the signing certificate', app.signer!),
+              _number(tr.pgShaOfFile, app.sha256),
+              if (app.signer != null) _number(tr.pgShaOfCert, app.signer!),
             ],
           ),
         ),
@@ -171,13 +169,13 @@ class _ShareAppPageState extends State<ShareAppPage> {
         FilledButton.icon(
           onPressed: () => _share(app),
           icon: const Icon(Icons.share_outlined),
-          label: const Text('Share the app'),
+          label: Text(tr.pgShareTheApp),
         ),
         const SizedBox(height: 8),
         OutlinedButton.icon(
           onPressed: () => _save(app),
           icon: const Icon(Icons.download_outlined),
-          label: const Text('Save to Downloads'),
+          label: Text(tr.pgSaveToDownloads),
         ),
       ],
     ];
@@ -185,7 +183,7 @@ class _ShareAppPageState extends State<ShareAppPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Share Kast')),
+    appBar: AppBar(title: Text(tr.pgShareKast)),
     body: SafeArea(
       child: FutureBuilder<AppPackage?>(
         future: _app,
@@ -197,82 +195,24 @@ class _ShareAppPageState extends State<ShareAppPage> {
           return ListView(
             padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
             children: [
-              _para(
-                'Kast can hand its own installation file to another phone, '
-                'with no internet: by Quick Share, Bluetooth, a cable or a '
-                'memory card. It is the app exactly as it was installed '
-                'here. Nothing of yours is in it: no conversations, no '
-                'contacts, no keys.',
-              ),
+              _para(tr.pgShareIntro),
               if (app == null)
-                _para(
-                  'This phone would not give the app’s installation file, '
-                  'so it cannot be shared from here.',
-                )
+                _para(tr.pgNoAppFile)
               else if (!app.single)
-                _para(
-                  'This Kast was installed in several parts, as app stores '
-                  'do, and one file cannot stand for them. It cannot be '
-                  'shared from this phone.',
-                )
+                _para(tr.pgSplitApp)
               else ...[
                 const SizedBox(height: 6),
                 ..._file(app),
-                _title('Installing it on the other phone'),
-                _step(
-                  1,
-                  'Open the file there: from the notification that it '
-                  'arrived, or in the Files app under Downloads.',
-                ),
-                _step(
-                  2,
-                  'Android asks whether the app that opened the file may '
-                  'install unknown apps. Allow it, install, and turn the '
-                  'permission off again afterwards if you wish: Kast does '
-                  'not need it.',
-                ),
-                _step(
-                  3,
-                  'Play Protect may say it does not know this app, since '
-                  'Kast does not come from the Play Store. Check the file '
-                  'as described below before choosing to install anyway.',
-                ),
-                _step(
-                  4,
-                  'If Android answers “App not installed”: the phone is '
-                  'not a 64-bit ARM phone, its Android is too old, or it '
-                  'already has a Kast signed by someone else.',
-                ),
-                _title('Checking it'),
-                _para(
-                  'A file passed from hand to hand is worth what the phone '
-                  'it came from is worth, and the way it travelled. Whoever '
-                  'receives it trusts you, and you can help them check.',
-                ),
-                _step(
-                  1,
-                  'Before installing, with a computer: this is the check '
-                  'that counts. Compute the SHA-256 of the file and compare '
-                  'it with the one above, and with the one published with '
-                  'this release. On Linux: sha256sum $_name. On macOS: '
-                  'shasum -a 256 $_name. On Windows: certutil -hashfile '
-                  '$_name SHA256. Android has no tool of its own for this.',
-                ),
-                _step(
-                  2,
-                  'After installing, without a computer: open Settings → '
-                  'Share Kast on the other phone and compare its two '
-                  'numbers with the two above. If they are the same, the '
-                  'file arrived whole and is the same version. This does '
-                  'not catch a file replaced on purpose: a forged app '
-                  'could show any numbers it likes.',
-                ),
-                _step(
-                  3,
-                  'Over a Kast that is already there: Android itself '
-                  'refuses a file that is not signed with the same '
-                  'certificate, and conversations are kept.',
-                ),
+                _title(tr.pgInstallingTitle),
+                _step(1, tr.pgInstallOpen),
+                _step(2, tr.pgInstallAllow),
+                _step(3, tr.pgInstallPlayProtect),
+                _step(4, tr.pgInstallNotInstalled),
+                _title(tr.pgCheckingTitle),
+                _para(tr.pgCheckTrust),
+                _step(1, tr.pgCheckComputer(_name)),
+                _step(2, tr.pgCheckPhone),
+                _step(3, tr.pgCheckOver),
               ],
             ],
           );

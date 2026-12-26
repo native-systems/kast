@@ -4,6 +4,8 @@
 // restart. This keeps the difference between two readings in the day it was
 // read, so the totals survive restarts of the phone and of the app.
 
+import 'l10n.dart';
+
 /// One day's bytes, or the sum of several days
 class UsageDay {
   UsageDay({
@@ -158,9 +160,9 @@ class Usage {
 
 /// 1.2 MB, 340 kB: decimal units, as Android's own data usage screen shows
 String usageBytes(int bytes) => bytes >= 999500000
-    ? '${(bytes / 1e9).toStringAsFixed(2)} GB'
+    ? tr.pgGigabytes((bytes / 1e9).toStringAsFixed(2))
     : bytes >= 999500
-    ? '${(bytes / 1e6).toStringAsFixed(1)} MB'
+    ? tr.pgMegabytes((bytes / 1e6).toStringAsFixed(1))
     : bytes >= 1000
-    ? '${(bytes / 1000).round()} kB'
-    : '$bytes B';
+    ? tr.pgKilobytes('${(bytes / 1000).round()}')
+    : tr.pgBytes('$bytes');

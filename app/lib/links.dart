@@ -3,6 +3,8 @@
 // someone else: nothing here trusts how an address looks. The same goes
 // for a name that someone else gave: see [memberLabel].
 
+import 'l10n.dart';
+
 /// A piece of a message: plain words, or with [url] an address to open
 typedef TextPiece = ({String text, String? url});
 
@@ -91,8 +93,8 @@ bool readsAsYou(String name) => _you.hasMatch(_plainLetters(name));
 /// member's, and one with nothing to see in it is said to be none.
 String memberLabel(String name) {
   final shown = name.trim();
-  if (_plainLetters(shown).isEmpty) return '(a member without a name)';
-  return readsAsYou(shown) ? '“${showHidden(shown)}” (a member)' : shown;
+  if (_plainLetters(shown).isEmpty) return tr.pgMemberNameless;
+  return readsAsYou(shown) ? tr.pgMemberQuoted(showHidden(shown)) : shown;
 }
 
 /// Where a web address leads, for the question asked before it is opened

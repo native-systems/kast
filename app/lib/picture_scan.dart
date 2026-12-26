@@ -9,6 +9,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'l10n.dart';
+
 /// Whether these are the bytes of a GIF
 bool isGif(Uint8List b) =>
     b.length >= 6 &&
@@ -58,7 +60,7 @@ List<String>? _jpegExtras(Uint8List b) {
     if (marker == 0xD9) {
       // The end of the picture: nothing belongs after it
       if (i < b.length) {
-        found.add('${b.length - i} bytes after the end of the picture');
+        found.add(tr.pgExtraBytesAfter(b.length - i));
       }
       return found;
     }
@@ -100,10 +102,10 @@ String? _jpegSegment(Uint8List b, int marker, int at, int end) {
       if (_startsWith(b, at, end, 'JFIF\u0000')) {
         // The header every JPEG may have; it has room for a small copy
         final small = at + 14 <= end && (b[at + 12] != 0 || b[at + 13] != 0);
-        return small ? 'a small copy of the picture (JFIF)' : null;
+        return small ? tr.pgExtraSmallCopyJfif : null;
       }
       if (_startsWith(b, at, end, 'JFXX\u0000')) {
-        return 'a small copy of the picture (JFXX)';
+        return tr.pgExtraSmallCopyJfxx;
       }
       return 'APP0';
     case 0xE1:
@@ -114,7 +116,7 @@ String? _jpegSegment(Uint8List b, int marker, int at, int end) {
       return 'APP1';
     case 0xE2:
       if (_startsWith(b, at, end, 'ICC_PROFILE\u0000')) return null;
-      if (_startsWith(b, at, end, 'MPF\u0000')) return 'more pictures (MPF)';
+      if (_startsWith(b, at, end, 'MPF\u0000')) return tr.pgExtraMorePictures;
       return 'APP2';
     case 0xED:
       return _startsWith(b, at, end, 'Photoshop 3.0\u0000') ? 'IPTC' : 'APP13';
@@ -122,7 +124,7 @@ String? _jpegSegment(Uint8List b, int marker, int at, int end) {
       // Says how the colours are stored, and nothing else
       return _startsWith(b, at, end, 'Adobe') ? null : 'APP14';
     case 0xFE:
-      return 'comment';
+      return tr.pgExtraComment;
   }
   if (marker >= 0xE0 && marker <= 0xEF) return 'APP${marker - 0xE0}';
   if (marker >= 0xF0 && marker <= 0xFD) return 'JPG${marker - 0xF0}';
@@ -188,9 +190,9 @@ String _exif(Uint8List tiff) {
         // Latitude, longitude
         if (tag == 2 || tag == 4) position = true;
       });
-      names.add(position ? 'GPS position' : 'GPS');
+      names.add(position ? tr.pgExtraGpsPosition : 'GPS');
     }
-    if (next != 0) names.add('a small copy of the picture');
+    if (next != 0) names.add(tr.pgExtraSmallCopy);
   } on Object {
     // Damaged, or cut short: it is Exif all the same
   }
@@ -218,7 +220,7 @@ List<String>? _pngExtras(Uint8List b) {
     i = end + 4;
     if (type == 'IEND') {
       if (i < b.length) {
-        found.add('${b.length - i} bytes after the end of the picture');
+        found.add(tr.pgExtraBytesAfter(b.length - i));
       }
       return found;
     }
@@ -234,14 +236,16 @@ List<String>? _pngExtras(Uint8List b) {
             .decode(b.sublist(at, stop))
             .replaceAll(RegExp(r'[^\x20-\x7e]'), '?');
         found.add(
-          keyword.startsWith('XML:com.adobe.xmp') ? 'XMP' : 'text ($keyword)',
+          keyword.startsWith('XML:com.adobe.xmp')
+              ? 'XMP'
+              : tr.pgExtraText(keyword),
         );
       case 'eXIf':
         found.add(_exif(Uint8List.sublistView(b, at, end)));
       case 'tIME':
-        found.add('time of the last change');
+        found.add(tr.pgExtraTime);
       default:
-        found.add('chunk ${type.replaceAll(RegExp(r'[^A-Za-z]'), '?')}');
+        found.add(tr.pgExtraChunk(type.replaceAll(RegExp(r'[^A-Za-z]'), '?')));
     }
   }
 }

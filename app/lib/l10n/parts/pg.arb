@@ -1,0 +1,1087 @@
+{
+  "pgPublicKeyCopied": "Public key copied",
+  "pgPublicKeySentTo": "Public key sent to {name}",
+  "@pgPublicKeySentTo": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgSave": "Save",
+  "@pgSave": {
+    "description": "Button that saves what was typed in a dialog"
+  },
+  "pgHiddenPasteHint": "Hidden. Paste it with the button, or show it to type.",
+  "pgShow": "Show",
+  "@pgShow": {
+    "description": "Show what is hidden in a password field"
+  },
+  "pgHide": "Hide",
+  "@pgHide": {
+    "description": "Hide what is typed in a password field"
+  },
+  "pgPasteFromClipboard": "Paste from clipboard",
+  "pgCancel": "Cancel",
+  "pgKeyInUse": "The key in use",
+  "pgNewKey": "The new key",
+  "pgTurnExtraOff": "Turn extra encryption off?",
+  "pgChangeExtraKind": "Change the kind of extra encryption?",
+  "pgExtraOffSecretLost": "Messages to {name} will have the standard encryption only, and what {name} still sends under the extra layer cannot be read here. The shared secret is removed from this phone.",
+  "@pgExtraOffSecretLost": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgExtraOffSetupLost": "Messages to {name} will have the standard encryption only, and what {name} still sends under the extra layer cannot be read here. What was set up for it is removed from this phone.",
+  "@pgExtraOffSetupLost": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgExtraOffKeyLost": "Messages to {name} will have the standard encryption only, and what {name} still sends under the extra layer cannot be read here. {name}’s public key is removed from this phone: to use this kind again, it has to be set and compared anew.",
+  "@pgExtraOffKeyLost": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgExtraChangeSecretLost": "Messages sent under one kind cannot be read under another, so {name} has to change at the same time. The shared secret is removed from this phone.",
+  "@pgExtraChangeSecretLost": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgExtraChangeSetupLost": "Messages sent under one kind cannot be read under another, so {name} has to change at the same time. What was set up for it is removed from this phone.",
+  "@pgExtraChangeSetupLost": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgExtraChangeKeyLost": "Messages sent under one kind cannot be read under another, so {name} has to change at the same time. {name}’s public key is removed from this phone: to use this kind again, it has to be set and compared anew.",
+  "@pgExtraChangeKeyLost": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgTurnOff": "Turn off",
+  "@pgTurnOff": {
+    "description": "Button: turn extra encryption off"
+  },
+  "pgChange": "Change",
+  "@pgChange": {
+    "description": "Button: change (a setting, a secret)"
+  },
+  "pgNotPgpPublicKey": "That is not an OpenPGP public key",
+  "pgNotMlkemPublicKey": "That is not an ML-KEM-768 public key",
+  "pgKeyAlreadyInUse": "That is the key already in use",
+  "pgReplaceKeyTitle": "Replace {name}’s key?",
+  "@pgReplaceKeyTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgReplaceKeyBody": "From then on your messages are sealed for the new key, and for whoever holds it. Compare its fingerprint with the one {name} sees for their own key, in person or on a call, before you replace the key you have.",
+  "@pgReplaceKeyBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgCouldNotBeRead": "Could not be read",
+  "@pgCouldNotBeRead": {
+    "description": "In place of the fingerprint of a key that could not be read"
+  },
+  "pgReplace": "Replace",
+  "@pgReplace": {
+    "description": "Button that replaces a key or the data on the phone"
+  },
+  "pgSharedSecret": "Shared secret",
+  "pgSharedSecretHint": "Agree on a secret with {name} in person or over another channel, and type the same one on both sides: at least 12 characters, and the longer the better. Never send it in this chat.",
+  "@pgSharedSecretHint": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgSecret": "Secret",
+  "@pgSecret": {
+    "description": "Label of the field for a shared secret"
+  },
+  "pgTheirPublicKey": "{name}’s public key",
+  "@pgTheirPublicKey": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgPastePgpKey": "Paste the OpenPGP public key {name} gave you.",
+  "@pgPastePgpKey": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgPasteMlkemKey": "Paste the ML-KEM-768 public key {name} gave you.",
+  "@pgPasteMlkemKey": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgPublicKey": "Public key",
+  "pgOwnKeyPairTitle": "Use your own key pair",
+  "pgOwnSeedHint": "Paste the 64-byte seed of an ML-KEM-768 key pair, in base64. It replaces the pair made for this conversation; {name} then needs your new public key.",
+  "@pgOwnSeedHint": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgSeed": "Seed",
+  "@pgSeed": {
+    "description": "Label of the field for the 64-byte seed a cryptographic key pair is made from"
+  },
+  "pgKeyPairReplaced": "Key pair replaced",
+  "pgConnectFirstToSend": "Connect first to send it",
+  "pgFingerprint": "Fingerprint",
+  "@pgFingerprint": {
+    "description": "Fingerprint of a cryptographic key"
+  },
+  "pgKeyNotSet": "Not set yet. Until it is, messages cannot be sent.",
+  "pgCompareFingerprint": "Compare this fingerprint with the one {name} sees for their own key, in person or on a call. If they differ, someone replaced the key on the way.",
+  "@pgCompareFingerprint": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgUseTheirKey": "Use the key they sent",
+  "pgPasteKey": "Paste a key",
+  "pgExtraEncryption": "Extra encryption",
+  "pgExtraIntro": "Messages to {name} are always end-to-end encrypted. Here you can add a second layer on top, with keys that you control. Both of you must choose the same kind, and messages sent under one setting cannot be read under another.",
+  "@pgExtraIntro": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgExtraOff": "Off",
+  "@pgExtraOff": {
+    "description": "Extra encryption: none"
+  },
+  "pgStandardOnly": "The standard encryption only",
+  "pgSharedSecretAbout": "A passphrase you both know. Also protects against future quantum computers.",
+  "pgPostQuantumKeys": "Post-quantum keys",
+  "pgPostQuantumAbout": "ML-KEM-768 key pairs: nothing to agree on in advance, only public keys to exchange.",
+  "pgOpenPgpKeys": "OpenPGP keys",
+  "pgOpenPgpAbout": "Your own OpenPGP keys, compatible with GnuPG.",
+  "pgSecretIsSet": "A secret is set",
+  "pgSecretKept": "It is kept on this phone and never sent.",
+  "pgYourPublicKey": "Your public key",
+  "pgSendInChat": "Send in this chat",
+  "pgCopy": "Copy",
+  "pgUseMyKeyPair": "Use my own key pair",
+  "pgYourOpenPgpKey": "Your OpenPGP key",
+  "pgNoOpenPgpKey": "You have no OpenPGP key on this phone yet.",
+  "pgManageOpenPgpKey": "Manage your OpenPGP key",
+  "pgGoodToKnow": "Good to know",
+  "@pgGoodToKnow": {
+    "description": "Heading above notes"
+  },
+  "pgLayerCovers": "The layer covers the text and the pictures of messages. It does not hide when messages are sent or how large they are, and it does not apply to groups. A message that arrives without it is marked as not protected.",
+  "pgMlkemSize": "Each message carries a little over 2 kB of key material, so a message holds about 900 characters.",
+  "pgCreatePgpKeyTitle": "Create an OpenPGP key",
+  "pgKeyNameHint": "The name is written into the key, and your contacts see it. It need not be your real name.",
+  "pgNameOnKey": "Name on the key",
+  "pgCreate": "Create",
+  "@pgCreate": {
+    "description": "Button that creates a key"
+  },
+  "pgKeyCreated": "Key created",
+  "pgImportPrivateKey": "Import a private key",
+  "pgImportHint": "Paste an armored OpenPGP private key, as exported by “gpg --armor --export-secret-keys”, and the passphrase that protects it. Both are then kept on this phone.",
+  "pgPrivateKey": "Private key",
+  "pgPassphrase": "Passphrase",
+  "pgImport": "Import",
+  "@pgImport": {
+    "description": "Button that imports a key"
+  },
+  "pgKeyImported": "Key imported",
+  "pgRemoveKeyTitle": "Remove this key?",
+  "pgRemoveKeyBody": "Messages sent to you under it can no longer be read on this phone, and conversations set to OpenPGP stop sending until you add a key again.",
+  "pgRemove": "Remove",
+  "pgOpenPgpKey": "OpenPGP key",
+  "pgOpenPgpKeyIntro": "Your OpenPGP key signs and decrypts messages in conversations where you turned on extra encryption with OpenPGP keys. It is stored on this phone with your conversations.",
+  "pgStoredKeyNotOpened": "The stored key could not be opened.",
+  "pgCreateKey": "Create a key",
+  "pgCreateKeyAbout": "A new Ed25519 key made on this phone",
+  "pgImportKeyAbout": "One you already use, from GnuPG",
+  "pgYourKey": "Your key",
+  "pgCopyPublicKey": "Copy the public key",
+  "pgToGiveContacts": "To give to your contacts",
+  "pgRemoveKeyFromPhone": "Remove the key from this phone",
+  "pgLocalRelayTitle": "Offer a relay on your own network?",
+  "pgLocalRelayBody": "{host} is an address inside your network. Contacts elsewhere cannot reach it, so pictures, files and calls with them will not go through it, and every contact is told that address.",
+  "@pgLocalRelayBody": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "pgOfferAnyway": "Offer anyway",
+  "pgUnencryptedSetupTitle": "Set up without encryption?",
+  "pgUnencryptedSetupBody": "{url}\n\nThis address is not HTTPS. The setup key and the secret of your new account on the relay would cross the network unprotected: anyone on the way could read them, open accounts on the relay with the key, and take over yours.\n\nUse an https:// address or a Tor hidden service (.onion), or set the relay up from inside its own network, by its numeric address there.",
+  "@pgUnencryptedSetupBody": {
+    "placeholders": {
+      "url": {
+        "type": "String"
+      }
+    }
+  },
+  "pgSendUnprotected": "Send them unprotected",
+  "@pgSendUnprotected": {
+    "description": "Button: send the setup key and the secret without encryption"
+  },
+  "pgStopRelayTitle": "Stop using your relay?",
+  "pgStopRelayBody": "This phone will join the Veilid network itself again, which uses more data and battery. Your settings for going online, receiving while closed and metered networks apply again. Contacts who use your relay for pictures, files and calls are told it has stopped.",
+  "pgStop": "Stop",
+  "@pgStop": {
+    "description": "Button: stop using a relay"
+  },
+  "pgPersonalRelay": "Personal relay",
+  "pgPersonalRelayIntro": "A personal relay is a server of yours that stays on the Veilid network in this phone’s place. The phone keeps one light connection to it at all times, also while the app is closed and on metered networks, so messages arrive at once for far less data and battery. Android shows a notification while that connection is kept. It also carries your pictures, files and calls.",
+  "pgWhatRelaySees": "What it can and cannot see",
+  "pgRelaySeesBody": "It cannot read messages, pictures, files or calls, with one contact or in a group: those are sealed on this phone with keys the relay never gets.\n\nIt sees who you talk to, when and how much, and it could hold back or delay what passes through it. Use a relay you run yourself, or one run by someone you would trust with that.",
+  "pgHomeRelayNotHttps": "This relay’s address is not HTTPS. Someone on the network path could take over your account on it.",
+  "pgRelayInUse": "In use: {host}",
+  "@pgRelayInUse": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "pgRelayPaused": "Paused: {host}",
+  "@pgRelayPaused": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "pgRelayNotAnswering": "Not answering: {host}",
+  "@pgRelayNotAnswering": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "pgRelayConnecting": "Connecting: {host}",
+  "@pgRelayConnecting": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "pgReachesThrough": "This phone reaches the network through {url}.",
+  "@pgReachesThrough": {
+    "placeholders": {
+      "url": {
+        "type": "String"
+      }
+    }
+  },
+  "pgReachesThroughTor": "This phone reaches the network through {url}, over Tor: the relay does not see this phone’s network address.",
+  "@pgReachesThroughTor": {
+    "placeholders": {
+      "url": {
+        "type": "String"
+      }
+    }
+  },
+  "pgRelayPausedBody": "This phone joins the Veilid network itself for now, as if no relay were set: more data and battery, and your settings for going online, receiving while closed and metered networks apply. Your account on the relay is kept.",
+  "pgOneMomentTor": "One moment: a connection through Tor takes a while to make.",
+  "pgOneMoment": "One moment.",
+  "pgKeepsTrying": "The app keeps trying. Until the relay answers, nothing can be sent or received.",
+  "pgStopUsingIt": "Stop using it",
+  "pgResume": "Resume",
+  "pgPause": "Pause",
+  "pgOfferToAll": "Offer it to every contact",
+  "pgOfferToAllAbout": "For pictures, files and calls. Each contact is told your relay’s address and asked whether they accept. Off, you offer it one contact at a time, from their details.",
+  "pgYourRelayIsLocal": "Your relay’s address, {host}, is inside your own network. Only contacts on that same network can reach it, and an offer tells them that address.",
+  "@pgYourRelayIsLocal": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "pgRelayAddress": "Relay address",
+  "pgSetupKey": "Setup key",
+  "pgHideKey": "Hide the key",
+  "pgShowKey": "Show the key",
+  "pgContactingRelay": "Contacting the relay…",
+  "pgUseThisRelay": "Use this relay",
+  "pgSetupKeyAbout": "The relay must be started with a setup key. The key is used once, to open your account; it is not kept on this phone.\n\nAn address ending in .onion is a Tor hidden service: the app reaches it through Tor, and the relay never learns this phone’s network address. To reach any other relay that way, turn on “Reach relays through Tor” in the settings first.",
+  "@pgSetupKeyAbout": {
+    "description": "The quoted words are the name of a setting; use its translation"
+  },
+  "pgWithdrawTitle": "Withdraw the offer?",
+  "pgStopThisRelayTitle": "Stop using this relay?",
+  "pgStopThisRelayBody": "Pictures and files still held by the relay and not fetched yet will be lost. New ones will go over Veilid, more slowly, and calls with {name} will not be possible.",
+  "@pgStopThisRelayBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgNoLongerAsked": "{name} will no longer be asked.",
+  "@pgNoLongerAsked": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgWithdraw": "Withdraw",
+  "@pgWithdraw": {
+    "description": "Button: withdraw an offer"
+  },
+  "pgRelay": "Relay",
+  "@pgRelay": {
+    "description": "Title of the page about the relay used with one contact"
+  },
+  "pgContactRelayIntro": "Pictures and files are large for the Veilid network, and it cannot carry a call. With a relay between you and {name} they travel much faster, and you can call each other.\n\nEverything is encrypted on the phone first and the key travels in the conversation, so the relay cannot see what it holds or hear a call. It does see the sizes and the times, and when you are in a call. Only the two of you can use your channel on it.",
+  "@pgContactRelayIntro": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgContactRelayNotHttps": "This relay’s address is not HTTPS. Someone on the network path could use your channel on it, though not read what it holds.",
+  "pgInUseYourRelay": "In use: your relay",
+  "pgViaYourRelay": "Pictures, files and calls with {name} go through your relay at {host}. If it cannot be reached, pictures and files go over Veilid instead, and calls are not possible.",
+  "@pgViaYourRelay": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "pgViaRelayOverTor": "Pictures, files and calls with {name} go through {relay}, which this phone reaches over Tor: that relay does not see this phone’s network address. Calls lag. If it cannot be reached, pictures and files go over Veilid instead, and calls are not possible.",
+  "@pgViaRelayOverTor": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "relay": {
+        "type": "String"
+      }
+    }
+  },
+  "pgViaRelayDirect": "Pictures, files and calls with {name} go through {relay}. That relay sees this phone’s network address. If it cannot be reached, pictures and files go over Veilid instead, and calls are not possible.",
+  "@pgViaRelayDirect": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "relay": {
+        "type": "String"
+      }
+    }
+  },
+  "pgViaBothRelays": "Pictures, files and calls with {name} go from your relay to {host}. That relay sees your relay’s address, not this phone’s. If it cannot be reached, pictures and files go over Veilid instead, and calls are not possible.",
+  "@pgViaBothRelays": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "pgWaitingFor": "Waiting for {name}",
+  "@pgWaitingFor": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgOfferedYours": "You offered your relay. It will be used once {name} accepts.",
+  "@pgOfferedYours": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgOfferedRelay": "You offered {relay}. It will be used once {name} accepts.",
+  "@pgOfferedRelay": {
+    "placeholders": {
+      "relay": {
+        "type": "String"
+      },
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgOffersRelay": "{name} offers a relay",
+  "@pgOffersRelay": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgAcceptOverTor": "{url}\n\nIf you accept, this phone will contact that server for pictures, files and calls in this conversation. It does so through Tor, so the server does not learn your network address. Calls through Tor lag.",
+  "@pgAcceptOverTor": {
+    "placeholders": {
+      "url": {
+        "type": "String"
+      }
+    }
+  },
+  "pgAcceptViaYourRelay": "{url}\n\nIf you accept, your relay will contact that server for pictures, files and calls in this conversation, which shows it your relay’s network address, not this phone’s. Accept only if you trust {name} with that.",
+  "@pgAcceptViaYourRelay": {
+    "placeholders": {
+      "url": {
+        "type": "String"
+      },
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgAcceptDirect": "{url}\n\nIf you accept, this phone will contact that server for pictures, files and calls in this conversation, which shows it your network address. Accept only if you trust {name} with that.",
+  "@pgAcceptDirect": {
+    "placeholders": {
+      "url": {
+        "type": "String"
+      },
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgDecline": "Decline",
+  "pgAccept": "Accept",
+  "pgNoRelayWith": "No relay with {name}",
+  "@pgNoRelayWith": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgCanOffer": "You can offer {name} your relay at {host}. They are told its address and asked whether they accept.",
+  "@pgCanOffer": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "pgCanOfferLocal": "That address is inside your own network: it only works if {name} is on the same network.",
+  "@pgCanOfferLocal": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgOffering": "Offering…",
+  "pgOfferYourRelay": "Offer your relay",
+  "pgNeitherOffered": "Neither of you has offered a relay. With a personal relay, set up under Settings → Personal relay, you can offer yours here; if {name} offers theirs, you are asked here.",
+  "@pgNeitherOffered": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgSavedToDownloads": "Saved to Downloads/Kast as {name}",
+  "@pgSavedToDownloads": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgProgramNotSaved": "The program could not be saved",
+  "pgShaCopied": "SHA-256 copied",
+  "pgGetRelayProgram": "Get the relay program",
+  "pgRelayProgramAbout": "This app carries the relay program, for a computer that stays on. Save it here, copy it to that computer, unpack it and follow the instructions inside.",
+  "pgMegabytes": "{size} MB",
+  "@pgMegabytes": {
+    "description": "A size in megabytes (decimal); size is a formatted number",
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "pgShaWorking": "SHA-256: working it out…",
+  "pgShaFailed": "SHA-256: could not be worked out",
+  "pgCopySha": "Copy the SHA-256",
+  "pgSameNumber": "On the computer, the same number must come out of “sha256sum” followed by the file’s name (Linux), or of “certutil -hashfile”, the file’s name and “SHA256” (Windows). If it differs, the file changed on the way: do not run it. The number says that the file is the one this app carries, not who made the app.",
+  "pgAtLeastChars": "At least {count} characters",
+  "@pgAtLeastChars": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pgNoMatch": "The two do not match",
+  "@pgNoMatch": {
+    "description": "The two passphrases typed are different"
+  },
+  "pgEnterPassphrase": "Enter the passphrase",
+  "pgChoosePassphrase": "Choose a passphrase",
+  "pgBackupEncryptedWith": "The backup is encrypted with it. Without it the backup cannot be opened, by you or anyone: there is no way to recover it.",
+  "pgPassphraseChosen": "The one chosen when this backup was saved.",
+  "@pgPassphraseChosen": {
+    "description": "About the passphrase: the one that was chosen"
+  },
+  "pgPassphraseAdvice": "At least {count} characters. Several words that do not belong together are better than a short jumble.",
+  "@pgPassphraseAdvice": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pgOnceMore": "Once more",
+  "@pgOnceMore": {
+    "description": "Label of the field where the passphrase is typed a second time"
+  },
+  "pgContinue": "Continue",
+  "pgFileNotReadWritten": "The file could not be read or written",
+  "pgDidNotWork": "That did not work: {error}",
+  "@pgDidNotWork": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "pgReplaceTitle": "Replace what is on this phone?",
+  "pgRestoreReplaces": "Restoring {name} replaces the {count, plural, =1{1 conversation} other{{count} conversations}}, the contacts, keys and settings on this phone with those of the backup. This cannot be undone.",
+  "@pgRestoreReplaces": {
+    "description": "name is the file name of the backup",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pgRestoring": "Restoring…",
+  "pgRestored": "{count, plural, =1{Restored 1 conversation} other{Restored {count} conversations}}",
+  "@pgRestored": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pgSavingBackup": "Saving the backup…",
+  "pgBackup": "Backup",
+  "@pgBackup": {
+    "description": "Title of the backup page"
+  },
+  "pgBackupIntro": "A backup is one file with your conversations, contacts, keys and settings, encrypted with a passphrase you choose. Keep it wherever you like; restore it on this phone or on a new one.",
+  "pgIncludeMedia": "Include pictures and files",
+  "pgMediaSentReceived": "Those sent and received in conversations",
+  "@pgMediaSentReceived": {
+    "description": "Under \"Include pictures and files\""
+  },
+  "pgBackupSize": "The backup will be about {size}",
+  "@pgBackupSize": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "pgSaveBackup": "Save a backup",
+  "pgBackupSaved": "Saved in Downloads, in the folder Kast, as\n{name}\n\nCopy it somewhere safe: a backup kept only on this phone is lost with it.",
+  "@pgBackupSaved": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgRestoreBackup": "Restore a backup",
+  "pgBackupNoteAccess": "Anyone with the file and the passphrase can read your conversations and write as you. The passphrase cannot be recovered.",
+  "pgBackupNoteOnePhone": "Use a backup on one phone at a time. Two phones writing as you would overwrite each other’s messages.",
+  "pgBackupNoteAfter": "After restoring, messages you received since the backup are fetched again as far as the network still holds them. Messages you sent since then stay with your contacts but are not shown on this phone.",
+  "pgBackupNoteGroups": "A group whose members changed after the backup may need a new invitation.",
+  "pgAppNotSaved": "The app could not be saved",
+  "pgAppNotShared": "The app could not be shared",
+  "pgCopied": "Copied",
+  "pgVersionSize": "Version {version} · {size} MB",
+  "@pgVersionSize": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      },
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "pgShaOfFile": "SHA-256 of the file",
+  "pgShaOfCert": "SHA-256 of the signing certificate",
+  "pgShareTheApp": "Share the app",
+  "pgSaveToDownloads": "Save to Downloads",
+  "pgShareKast": "Share Kast",
+  "pgShareIntro": "Kast can hand its own installation file to another phone, with no internet: by Quick Share, Bluetooth, a cable or a memory card. It is the app exactly as it was installed here. Nothing of yours is in it: no conversations, no contacts, no keys.",
+  "pgNoAppFile": "This phone would not give the app’s installation file, so it cannot be shared from here.",
+  "pgSplitApp": "This Kast was installed in several parts, as app stores do, and one file cannot stand for them. It cannot be shared from this phone.",
+  "pgInstallingTitle": "Installing it on the other phone",
+  "pgInstallOpen": "Open the file there: from the notification that it arrived, or in the Files app under Downloads.",
+  "pgInstallAllow": "Android asks whether the app that opened the file may install unknown apps. Allow it, install, and turn the permission off again afterwards if you wish: Kast does not need it.",
+  "pgInstallPlayProtect": "Play Protect may say it does not know this app, since Kast does not come from the Play Store. Check the file as described below before choosing to install anyway.",
+  "pgInstallNotInstalled": "If Android answers “App not installed”: the phone is not a 64-bit ARM phone, its Android is too old, or it already has a Kast signed by someone else.",
+  "@pgInstallNotInstalled": {
+    "description": "“App not installed” is Android’s own message; use Android’s wording"
+  },
+  "pgCheckingTitle": "Checking it",
+  "pgCheckTrust": "A file passed from hand to hand is worth what the phone it came from is worth, and the way it travelled. Whoever receives it trusts you, and you can help them check.",
+  "pgCheckComputer": "Before installing, with a computer: this is the check that counts. Compute the SHA-256 of the file and compare it with the one above, and with the one published with this release. On Linux: sha256sum {file}. On macOS: shasum -a 256 {file}. On Windows: certutil -hashfile {file} SHA256. Android has no tool of its own for this.",
+  "@pgCheckComputer": {
+    "placeholders": {
+      "file": {
+        "type": "String"
+      }
+    }
+  },
+  "pgCheckPhone": "After installing, without a computer: open Settings → Share Kast on the other phone and compare its two numbers with the two above. If they are the same, the file arrived whole and is the same version. This does not catch a file replaced on purpose: a forged app could show any numbers it likes.",
+  "pgCheckOver": "Over a Kast that is already there: Android itself refuses a file that is not signed with the same certificate, and conversations are kept.",
+  "pgWeekdayMon": "Mon",
+  "@pgWeekdayMon": {
+    "description": "Short name of Monday"
+  },
+  "pgWeekdayTue": "Tue",
+  "@pgWeekdayTue": {
+    "description": "Short name of Tuesday"
+  },
+  "pgWeekdayWed": "Wed",
+  "@pgWeekdayWed": {
+    "description": "Short name of Wednesday"
+  },
+  "pgWeekdayThu": "Thu",
+  "@pgWeekdayThu": {
+    "description": "Short name of Thursday"
+  },
+  "pgWeekdayFri": "Fri",
+  "@pgWeekdayFri": {
+    "description": "Short name of Friday"
+  },
+  "pgWeekdaySat": "Sat",
+  "@pgWeekdaySat": {
+    "description": "Short name of Saturday"
+  },
+  "pgWeekdaySun": "Sun",
+  "@pgWeekdaySun": {
+    "description": "Short name of Sunday"
+  },
+  "pgResetCountTitle": "Reset the count?",
+  "pgResetCountBody": "The totals on this page start again from zero. Nothing else changes.",
+  "pgReset": "Reset",
+  "pgReceivedSent": "Received {received} · sent {sent}",
+  "@pgReceivedSent": {
+    "placeholders": {
+      "received": {
+        "type": "String"
+      },
+      "sent": {
+        "type": "String"
+      }
+    }
+  },
+  "pgOnMetered": "{amount} on metered networks",
+  "@pgOnMetered": {
+    "placeholders": {
+      "amount": {
+        "type": "String"
+      }
+    }
+  },
+  "pgWhileRelay": "{amount} while using your relay",
+  "@pgWhileRelay": {
+    "placeholders": {
+      "amount": {
+        "type": "String"
+      }
+    }
+  },
+  "pgDataUsage": "Data usage",
+  "pgToday": "Today",
+  "pgLastDays": "Last {count} days",
+  "@pgLastDays": {
+    "description": "count is 7, 30 or 90",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pgDayByDay": "Day by day",
+  "pgWeekdayAndDay": "{weekday} {day}",
+  "@pgWeekdayAndDay": {
+    "description": "Short weekday name and day of the month",
+    "placeholders": {
+      "weekday": {
+        "type": "String"
+      },
+      "day": {
+        "type": "int"
+      }
+    }
+  },
+  "pgWeekdayDayAmount": "{weekday} {day}: {amount}",
+  "@pgWeekdayDayAmount": {
+    "description": "Spoken by screen readers: short weekday name, day of the month, amount of data",
+    "placeholders": {
+      "weekday": {
+        "type": "String"
+      },
+      "day": {
+        "type": "int"
+      },
+      "amount": {
+        "type": "String"
+      }
+    }
+  },
+  "pgUsageAbout": "This is what Android counts for Kast: everything the app sends and receives, pictures and calls included, on Wi-Fi and on mobile data. The count stays on this phone.",
+  "pgUsageAboutSince": "This is what Android counts for Kast: everything the app sends and receives, pictures and calls included, on Wi-Fi and on mobile data. Counted since {date}. The count stays on this phone.",
+  "@pgUsageAboutSince": {
+    "description": "date looks like 2026-12-22",
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "pgResetCount": "Reset the count",
+  "pgGigabytes": "{size} GB",
+  "@pgGigabytes": {
+    "description": "A size in gigabytes (decimal); size is a formatted number",
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "pgKilobytes": "{size} kB",
+  "@pgKilobytes": {
+    "description": "A size in kilobytes (decimal); size is a formatted number",
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "pgBytes": "{size} B",
+  "@pgBytes": {
+    "description": "A size in bytes; size is a number",
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "pgWelcomePrivate": "Private\nmessages.",
+  "@pgWelcomePrivate": {
+    "description": "Large headline on a welcome page, in two colours: this is the first part. Keep the line break."
+  },
+  "pgWelcomeNoServers": "No accounts.\nNo servers.",
+  "@pgWelcomeNoServers": {
+    "description": "Large headline on a welcome page, in two colours: this is the second part. Keep the line break."
+  },
+  "pgWelcomeStraight": "Straight",
+  "@pgWelcomeStraight": {
+    "description": "Large headline on a welcome page, in two colours: this is the first part of the headline “Straight between phones.”"
+  },
+  "pgWelcomeBetweenPhones": "between\nphones.",
+  "@pgWelcomeBetweenPhones": {
+    "description": "Large headline on a welcome page, in two colours: this is the second part of the headline “Straight between phones.” Keep the line break."
+  },
+  "pgWelcomeVeilid": "Messages travel over Veilid, a network run by the people who use it. No phone number: you add someone by showing them a code.",
+  "pgWelcomeOnlyThose": "Only those",
+  "@pgWelcomeOnlyThose": {
+    "description": "Large headline on a welcome page, in two colours: this is the first part of the headline “Only those you write to can read.”"
+  },
+  "pgWelcomeCanRead": "you write to\ncan read.",
+  "@pgWelcomeCanRead": {
+    "description": "Large headline on a welcome page, in two colours: this is the second part of the headline “Only those you write to can read.” Keep the line break."
+  },
+  "pgWelcomeEncrypted": "Messages, pictures, voice messages, files and calls are encrypted end to end.",
+  "pgWelcomeYouDecide": "You decide",
+  "@pgWelcomeYouDecide": {
+    "description": "Large headline on a welcome page, in two colours: this is the first part of the headline “You decide when it connects.”"
+  },
+  "pgWelcomeWhenConnects": "when it\nconnects.",
+  "@pgWelcomeWhenConnects": {
+    "description": "Large headline on a welcome page, in two colours: this is the second part of the headline “You decide when it connects.” Keep the line break."
+  },
+  "pgWelcomeWaiting": "Messages wait in the network while you are away. Kast connects only while it is open, unless you choose otherwise.",
+  "pgPageOf": "Page {page} of {count}",
+  "@pgPageOf": {
+    "placeholders": {
+      "page": {
+        "type": "int"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pgGetStarted": "Get started",
+  "pgRestoreFromBackup": "Restore from a backup",
+  "pgSwipe": "Swipe to see how",
+  "pgExtraBytesAfter": "{count, plural, =1{1 bytes after the end of the picture} other{{count} bytes after the end of the picture}}",
+  "@pgExtraBytesAfter": {
+    "description": "Listed among what a picture file holds besides the picture",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pgExtraSmallCopyJfif": "a small copy of the picture (JFIF)",
+  "@pgExtraSmallCopyJfif": {
+    "description": "Listed among what a picture file holds besides the picture"
+  },
+  "pgExtraSmallCopyJfxx": "a small copy of the picture (JFXX)",
+  "@pgExtraSmallCopyJfxx": {
+    "description": "Listed among what a picture file holds besides the picture"
+  },
+  "pgExtraMorePictures": "more pictures (MPF)",
+  "@pgExtraMorePictures": {
+    "description": "Listed among what a picture file holds besides the picture"
+  },
+  "pgExtraComment": "comment",
+  "@pgExtraComment": {
+    "description": "Listed among what a picture file holds besides the picture"
+  },
+  "pgExtraGpsPosition": "GPS position",
+  "@pgExtraGpsPosition": {
+    "description": "Listed among what a picture file holds besides the picture"
+  },
+  "pgExtraSmallCopy": "a small copy of the picture",
+  "@pgExtraSmallCopy": {
+    "description": "Listed among what a picture file holds besides the picture"
+  },
+  "pgExtraText": "text ({keyword})",
+  "@pgExtraText": {
+    "description": "Listed among what a picture file holds besides the picture: a text entry, named by its keyword",
+    "placeholders": {
+      "keyword": {
+        "type": "String"
+      }
+    }
+  },
+  "pgExtraTime": "time of the last change",
+  "@pgExtraTime": {
+    "description": "Listed among what a picture file holds besides the picture"
+  },
+  "pgExtraChunk": "chunk {type}",
+  "@pgExtraChunk": {
+    "description": "Listed among what a picture file holds besides the picture: an unknown part of a PNG file, named by its four letters",
+    "placeholders": {
+      "type": {
+        "type": "String"
+      }
+    }
+  },
+  "pgPictureUnreadable": "That picture could not be read",
+  "pgPictureNotFreed": "The picture was not sent: it could not be freed of what it holds besides the picture",
+  "pgPictureNotFreedOf": "The picture was not sent: it could not be freed of what it holds besides the picture ({extras})",
+  "@pgPictureNotFreedOf": {
+    "description": "extras is a list of what was found",
+    "placeholders": {
+      "extras": {
+        "type": "String"
+      }
+    }
+  },
+  "pgTorNotStarted": "Tor could not be started: {error}",
+  "@pgTorNotStarted": {
+    "description": "Keep the word “Tor” as it is: the app looks for it",
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "pgTorNotInBuild": "Tor is not part of this build",
+  "@pgTorNotInBuild": {
+    "description": "Keep the word “Tor” as it is: the app looks for it"
+  },
+  "pgTorNoConnect": "Tor did not connect (stopped at {percent}%)",
+  "@pgTorNoConnect": {
+    "description": "Keep the word “Tor” as it is: the app looks for it",
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "pgTorNotRunning": "Tor is not running",
+  "@pgTorNotRunning": {
+    "description": "Keep the word “Tor” as it is: the app looks for it"
+  },
+  "pgTorNotAccepted": "Tor did not accept the connection",
+  "@pgTorNotAccepted": {
+    "description": "Keep the word “Tor” as it is: the app looks for it"
+  },
+  "pgTorStrange": "Tor answered strangely",
+  "@pgTorStrange": {
+    "description": "Keep the word “Tor” as it is: the app looks for it"
+  },
+  "pgTorNoNetwork": "Tor has no network",
+  "@pgTorNoNetwork": {
+    "description": "Keep the word “Tor” as it is: the app looks for it"
+  },
+  "pgTorNotFound": "Tor did not find {host}",
+  "@pgTorNotFound": {
+    "description": "Keep the word “Tor” as it is: the app looks for it",
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "pgTorUnreachable": "Tor could not reach {host}",
+  "@pgTorUnreachable": {
+    "description": "Keep the word “Tor” as it is: the app looks for it",
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "pgHostRefused": "{host} refused the connection",
+  "@pgHostRefused": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "pgTorTimedOut": "Tor timed out reaching {host}",
+  "@pgTorTimedOut": {
+    "description": "Keep the word “Tor” as it is: the app looks for it",
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "pgTorCode": "Tor could not connect to {host} (code {code})",
+  "@pgTorCode": {
+    "description": "Keep the word “Tor” as it is: the app looks for it",
+    "placeholders": {
+      "host": {
+        "type": "String"
+      },
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "pgTorClosed": "Tor closed the connection",
+  "@pgTorClosed": {
+    "description": "Keep the word “Tor” as it is: the app looks for it"
+  },
+  "pgTorNoAnswer": "Tor did not answer",
+  "@pgTorNoAnswer": {
+    "description": "Keep the word “Tor” as it is: the app looks for it"
+  },
+  "pgMemberNameless": "(a member without a name)",
+  "@pgMemberNameless": {
+    "description": "Stands where the name of a group member would be"
+  },
+  "pgMemberQuoted": "“{name}” (a member)",
+  "@pgMemberQuoted": {
+    "description": "A group member whose name reads as “You”",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pgSeconds": "{seconds} s",
+  "@pgSeconds": {
+    "description": "Length of a call in seconds, abbreviated",
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "pgMinutes": "{minutes} min",
+  "@pgMinutes": {
+    "description": "Length of a call in minutes, abbreviated",
+    "placeholders": {
+      "minutes": {
+        "type": "int"
+      }
+    }
+  },
+  "pgHoursMinutes": "{hours} h {minutes} min",
+  "@pgHoursMinutes": {
+    "description": "Length of a call, abbreviated",
+    "placeholders": {
+      "hours": {
+        "type": "int"
+      },
+      "minutes": {
+        "type": "int"
+      }
+    }
+  }
+}
