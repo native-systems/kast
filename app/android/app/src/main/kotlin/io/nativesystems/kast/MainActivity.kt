@@ -775,7 +775,9 @@ class MainActivity : FlutterActivity() {
         val result = pendingPick ?: return
         pendingPick = null
         val uri = data?.data
-        if (resultCode != RESULT_OK || uri == null) {
+        // The system's picker stands in between, but what comes back is
+        // an address like any other: not one of the app's own files
+        if (resultCode != RESULT_OK || uri == null || uri.scheme != "content" || isOwn(uri)) {
             result.success(null)
             return
         }
@@ -860,9 +862,12 @@ class MainActivity : FlutterActivity() {
         } else {
             intent.getParcelableArrayListExtra<android.net.Uri>(Intent.EXTRA_STREAM) ?: emptyList()
         }
-        // Only what a provider lends: a file:// address could name one of
-        // Kast's own files, and would send it to a contact
-        val uris = given.filter { it.scheme == "content" }
+        // Only what another app's provider lends. A file:// address could
+        // name one of Kast's own files, and so could the address of one of
+        // Kast's own providers: either would be read with the app's own
+        // rights and offered for sending to a contact the other app chose.
+        val uris = given.filterIsInstance<android.net.Uri>()
+            .filter { it.scheme == "content" && !isOwn(it) }
         val declared = intent.type
         val resolver = applicationContext.contentResolver
         val dir = java.io.File(cacheDir, "incoming/${System.currentTimeMillis()}")
@@ -878,6 +883,28 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }.start()
+    }
+
+    /**
+     * Whether a content address is served by this app itself: by the
+     * provider that lends out what the app shares, by the picture picker's,
+     * which reaches the whole cache folder, or by any other. An address
+     * that cannot be judged counts as the app's own.
+     */
+    private fun isOwn(uri: android.net.Uri): Boolean {
+        return try {
+            // Without the user that may stand in front: "0@authority"
+            val authority = (uri.authority ?: "").substringAfterLast('@')
+            val own = packageName
+            if (authority.isEmpty()) return true
+            if (authority.equals(own, ignoreCase = true) ||
+                authority.startsWith("$own.", ignoreCase = true)
+            ) return true
+            // And whatever else the system says is a provider of this app
+            packageManager.resolveContentProvider(authority, 0)?.packageName == own
+        } catch (e: Exception) {
+            true
+        }
     }
 
     /** One shared file, copied into [dir]: where it is, or why it is not. */
