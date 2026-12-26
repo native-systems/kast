@@ -2340,6 +2340,52 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) -> AnyResult<()> {
     Ok(())
 }
 
+/// Where a profile is kept.
+fn profile_dir(cli: &Cli) -> PathBuf {
+    cli.data_dir.join(&cli.profile)
+}
+
+/// Read a profile. One that is not there yet is empty; one that is there
+/// and cannot be read is an error, not an empty profile to write over it.
+fn load_profile(dir: &std::path::Path) -> AnyResult<Profile> {
+    let path = dir.join("profile.json");
+    match std::fs::read(&path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)
+            .map_err(|e| format!("the profile at {} cannot be read: {e}", path.display()))?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Profile::default()),
+        Err(e) => Err(format!("the profile at {} cannot be read: {e}", path.display()).into()),
+    }
+}
+
+/// Take the profile for this process alone, for as long as what is returned
+/// lives. A command that changes the profile reads all of it, and later
+/// writes all of it: two of them at once would each undo what the other
+/// wrote, without a word. Taken before the profile is read.
+fn lock_profile(dir: &std::path::Path) -> AnyResult<std::fs::File> {
+    let path = dir.join("profile.lock");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options
+        .open(&path)
+        .map_err(|e| format!("the profile in {} cannot be locked: {e}", dir.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(format!(
+            "another kast command is using the profile in {}: wait until it has ended, or end it, and try again",
+            dir.display()
+        )
+        .into()),
+        Err(std::fs::TryLockError::Error(e)) => {
+            Err(format!("the profile in {} cannot be locked: {e}", dir.display()).into())
+        }
+    }
+}
+
 /// Create a profile's directory, closed to other users.
 fn private_dir(dir: &std::path::Path) -> AnyResult<()> {
     std::fs::create_dir_all(dir)?;
@@ -2459,17 +2505,16 @@ struct Node {
     opened: std::sync::Mutex<std::collections::HashMap<OpaqueRecordKey, Held>>,
     /// What `once` has said already
     said: std::sync::Mutex<HashSet<String>>,
+    /// Keeps the profile ours alone until this process ends
+    _lock: std::fs::File,
 }
 
 impl Node {
-    async fn start(cli: &Cli) -> AnyResult<Self> {
-        let dir = cli.data_dir.join(&cli.profile);
-        private_dir(&dir)?;
+    /// Start a node on the profile, which `lock` holds for this process.
+    async fn start(cli: &Cli, lock: std::fs::File) -> AnyResult<Self> {
+        let dir = profile_dir(cli);
         let profile_path = dir.join("profile.json");
-        let profile = match std::fs::read(&profile_path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(_) => Profile::default(),
-        };
+        let profile = load_profile(&dir)?;
 
         let config = VeilidConfig {
             program_name: "kast".into(),
@@ -2520,6 +2565,7 @@ impl Node {
             media_dir,
             opened: Default::default(),
             said: Default::default(),
+            _lock: lock,
         })
     }
 
@@ -4308,12 +4354,10 @@ async fn main() {
 async fn run() -> AnyResult<()> {
     let cli = Cli::parse();
 
+    // Commands that only show something read the profile as it is; it is
+    // replaced in one step, so they see it whole
     if let Command::Contacts = cli.command {
-        let path = cli.data_dir.join(&cli.profile).join("profile.json");
-        let profile: Profile = match std::fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(_) => Profile::default(),
-        };
+        let profile = load_profile(&profile_dir(&cli))?;
         for (name, c) in &profile.contacts {
             let how = if c.side == 0 { "invited by you" } else { "invited you" };
             println!("{}\t{how}", clean(name));
@@ -4328,8 +4372,7 @@ async fn run() -> AnyResult<()> {
     }
 
     if let Command::Relay { name, action: None, .. } = &cli.command {
-        let path = cli.data_dir.join(&cli.profile).join("profile.json");
-        let profile: Profile = serde_json::from_slice(&std::fs::read(&path)?)?;
+        let profile = load_profile(&profile_dir(&cli))?;
         let contact =
             profile.contacts.get(name).ok_or_else(|| format!("no contact named {name}"))?;
         match &contact.relay {
@@ -4352,11 +4395,7 @@ async fn run() -> AnyResult<()> {
     }
 
     if let Command::Invitations = cli.command {
-        let path = cli.data_dir.join(&cli.profile).join("profile.json");
-        let profile: Profile = match std::fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(_) => Profile::default(),
-        };
+        let profile = load_profile(&profile_dir(&cli))?;
         let mut any = false;
         for (contact, c) in &profile.contacts {
             for invite in &c.invites {
@@ -4378,6 +4417,11 @@ async fn run() -> AnyResult<()> {
         return decline_invite(&cli, contact, group);
     }
 
+    // Every command from here on changes the profile: it is taken for this
+    // process before it is read, and kept until the process ends
+    private_dir(&profile_dir(&cli))?;
+    let lock = lock_profile(&profile_dir(&cli))?;
+
     // What is read from standard input is read before the node starts
     let invite_code = match &cli.command {
         Command::Accept { invite, .. } => secret(invite.as_deref(), "the invite code")?,
@@ -4388,7 +4432,7 @@ async fn run() -> AnyResult<()> {
         _ => None,
     };
 
-    let mut node = Node::start(&cli).await?;
+    let mut node = Node::start(&cli, lock).await?;
     let result = match &cli.command {
         Command::Invite { name } => {
             let r = node.invite(name).await.map(|code| {
@@ -4505,8 +4549,15 @@ fn set_extra(
     seed: &Option<String>,
 ) -> AnyResult<()> {
     let b64 = &data_encoding::BASE64;
-    let path = cli.data_dir.join(&cli.profile).join("profile.json");
-    let mut profile: Profile = serde_json::from_slice(&std::fs::read(&path)?)?;
+    let dir = profile_dir(cli);
+    let path = dir.join("profile.json");
+    // To change it, the profile is ours alone from before it is read until
+    // it is written; to show it, it is only read
+    let _lock = match kind {
+        Some(_) => Some(lock_profile(&dir)?),
+        None => None,
+    };
+    let mut profile = load_profile(&dir)?;
     let contact =
         profile.contacts.get_mut(name).ok_or_else(|| format!("no contact named {name}"))?;
     let old = contact.extra.clone().unwrap_or_default();
@@ -4609,8 +4660,10 @@ fn set_extra(
 /// Drop an invitation to a group without joining. Needs no network, and
 /// tells the contact nothing.
 fn decline_invite(cli: &Cli, name: &str, group: &str) -> AnyResult<()> {
-    let path = cli.data_dir.join(&cli.profile).join("profile.json");
-    let mut profile: Profile = serde_json::from_slice(&std::fs::read(&path)?)?;
+    let dir = profile_dir(cli);
+    let path = dir.join("profile.json");
+    let _lock = lock_profile(&dir)?;
+    let mut profile = load_profile(&dir)?;
     let contact =
         profile.contacts.get_mut(name).ok_or_else(|| format!("no contact named {name}"))?;
     let Some(at) = contact.invites.iter().position(|i| i.name == group) else {
@@ -5000,6 +5053,62 @@ mod tests {
             let help = command.find_subcommand_mut(sub).unwrap().render_long_help().to_string();
             assert!(help.contains(word) && help.contains("standard input"), "{sub}: {help}");
         }
+    }
+
+    #[test]
+    fn a_profile_is_changed_by_one_command_at_a_time() {
+        use clap::Parser;
+        let mut raw = [0u8; 8];
+        getrandom::getrandom(&mut raw).unwrap();
+        let data = std::env::temp_dir()
+            .join(format!("kast-test-lock-{}", data_encoding::HEXLOWER.encode(&raw)));
+        let dir = data.join("p");
+        private_dir(&dir).unwrap();
+        let stored = serde_json::json!({"contacts": {"ann": {
+            "id": "c", "record": "", "writer": "", "side": 0, "identity": "", "next_seq": 1,
+            "invites": [{"gid": "g", "name": "team", "title": "team", "admin": "", "slots": 128}],
+        }}});
+        std::fs::write(dir.join("profile.json"), stored.to_string()).unwrap();
+        let cli = |args: &[&str]| {
+            let data = data.to_string_lossy().to_string();
+            Cli::try_parse_from([&["kast", "--data-dir", &data, "-p", "p"], args].concat()).unwrap()
+        };
+        let secret = Some("a secret of some length");
+        let extra = |kind: Option<&str>, value: Option<&str>| {
+            set_extra(&cli(&["contacts"]), "ann", kind, value, &None, &None)
+        };
+        let has_secret = || load_profile(&dir).unwrap().contacts["ann"].extra.is_some();
+
+        // As a chat holds it for as long as it runs
+        let held = lock_profile(&dir).unwrap();
+        let refused = lock_profile(&dir).unwrap_err().to_string();
+        assert!(refused.contains("another kast command is using the profile"), "{refused}");
+        // Nothing is changed meanwhile, and that is said
+        let refused = extra(Some("psk"), secret).unwrap_err().to_string();
+        assert!(refused.contains("another kast command"), "{refused}");
+        assert!(!has_secret());
+        assert!(decline_invite(&cli(&["contacts"]), "ann", "team").is_err());
+        assert_eq!(load_profile(&dir).unwrap().contacts["ann"].invites.len(), 1);
+        // To look is still possible
+        extra(None, None).unwrap();
+
+        drop(held);
+        extra(Some("psk"), secret).unwrap();
+        assert!(has_secret());
+        decline_invite(&cli(&["contacts"]), "ann", "team").unwrap();
+        let profile = load_profile(&dir).unwrap();
+        assert!(profile.contacts["ann"].invites.is_empty());
+        // What the other command wrote is still there
+        assert!(profile.contacts["ann"].extra.is_some());
+
+        // A profile that is not there is empty; one that cannot be read is
+        // not taken for empty, to be written over
+        assert!(load_profile(&data.join("none")).unwrap().contacts.is_empty());
+        std::fs::write(dir.join("profile.json"), b"{ not json").unwrap();
+        assert!(load_profile(&dir).is_err());
+        assert!(extra(Some("off"), None).is_err());
+        assert_eq!(std::fs::read(dir.join("profile.json")).unwrap(), b"{ not json");
+        let _ = std::fs::remove_dir_all(data);
     }
 
     #[test]
@@ -5640,6 +5749,7 @@ mod record_tests {
             media_dir: dir.join("media"),
             opened: Default::default(),
             said: Default::default(),
+            _lock: lock_profile(&dir).unwrap(),
         };
         (node, dir)
     }
