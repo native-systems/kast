@@ -386,9 +386,10 @@ branch and a release build of the app for x86-64 on the emulator.
 | Invite made in the app, accepted by the Linux client, a message each way | Joined; both messages arrived; the client was confirmed as the invited side |
 | Invite made by the Linux client, typed into the app, a message each way | Joined; both messages arrived |
 | The emulator's existing profile, made with 1.0.0-beta.1, opened by this build | Its conversations were listed as before |
+| Group made by the Linux client, joined in the app, a message each way | Both arrived; the client stored a count from the app's header, whose sealed part vouches for its open part |
 
-Not tested: a forged or replayed header on the network, and an announcement
-made without the invite's secret (only the reading of each is covered by
+Not tested: a forged or replayed header on the network, a group header whose
+open part was changed, and an announcement made without the invite's secret (only the reading of each is covered by
 unit tests); a conversation started with 1.0.0-beta.1 exchanging messages
 after one side or both update; either kind through a personal relay; a
 restore from a backup of a conversation with two records; the losing side of
