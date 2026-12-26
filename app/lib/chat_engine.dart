@@ -1519,6 +1519,18 @@ class AppPackage {
   final bool single;
 }
 
+/// How the profile is kept on the phone
+enum ProfileKept {
+  /// Sealed with a key in the phone's key store
+  encrypted,
+
+  /// Written as it is, because sealing failed and nothing sealed existed
+  plain,
+
+  /// Not written: sealing failed, and the sealed file was left as it was
+  unsaved,
+}
+
 class ChatEngine extends ChangeNotifier {
   /// Record an error that nothing else caught. Only its kind and message are
   /// kept, never a message's text.
@@ -1720,6 +1732,36 @@ class ChatEngine extends ChangeNotifier {
   /// Whether what was saved has been read, so that [welcomed] means something
   bool profileLoaded = false;
   bool _sealedNoted = false;
+  bool _sealFailed = false;
+
+  /// How the last save of the profile went
+  ProfileKept profileKept = ProfileKept.encrypted;
+
+  /// What the user must be told about how the profile is kept, or null
+  /// when it is encrypted with the phone's key as promised
+  String? get profileWarning => switch (profileKept) {
+    ProfileKept.encrypted => null,
+    ProfileKept.plain =>
+      'Your conversations and keys are stored on this phone without '
+          'encryption: the phone\'s key store could not be used. They are '
+          'still private to this app, but not protected if the phone\'s '
+          'storage is read directly.',
+    ProfileKept.unsaved =>
+      'The latest changes could not be saved: the phone\'s key store is '
+          'not answering. What was saved before is kept; anything newer is '
+          'lost if the app stops now.',
+  };
+
+  void _kept(ProfileKept how) {
+    if (profileKept == how) return;
+    profileKept = how;
+    _log(switch (how) {
+      ProfileKept.encrypted => 'profile stored encrypted again',
+      ProfileKept.plain => 'profile stored WITHOUT encryption',
+      ProfileKept.unsaved => 'profile NOT saved: it could not be encrypted',
+    });
+    notifyListeners();
+  }
 
   /// Whether to keep contacts from seeing when we are connected: no route is
   /// published, so they cannot deliver directly, and read confirmations wait
@@ -1906,8 +1948,10 @@ class ChatEngine extends ChangeNotifier {
         throw StateError('The saved conversations could not be unlocked: $e');
       }
     } else if (_profileFile.existsSync()) {
-      // From before profiles were encrypted; the next save converts it
+      // From before profiles were encrypted, or from a phone whose key
+      // store failed; the next save converts it if it can
       text = await _profileFile.readAsString();
+      profileKept = ProfileKept.plain;
     } else {
       return;
     }
@@ -2005,7 +2049,11 @@ class ChatEngine extends ChangeNotifier {
         'data': bytes,
       });
     } on Object catch (e) {
-      debugPrint('[kast] profile not encrypted: $e');
+      // To the system log only when that is asked for, like every line
+      if (!_sealFailed) {
+        _sealFailed = true;
+        _log('profile not encrypted: $e');
+      }
     }
     await _storeProfile(bytes, sealed);
   }
@@ -2052,16 +2100,21 @@ class ChatEngine extends ChangeNotifier {
       if (_sealedFile.existsSync()) {
         // An unencrypted copy beside the encrypted one would be ignored at
         // the next start: better to keep the last good state
+        _kept(ProfileKept.unsaved);
         return;
       }
       final tmp = File('${_profileFile.path}.tmp');
       await tmp.writeAsBytes(bytes, flush: true);
       await tmp.rename(_profileFile.path);
+      // Usable, and said plainly in Settings
+      _kept(ProfileKept.plain);
       return;
     }
     final tmp = File('${_sealedFile.path}.tmp');
     await tmp.writeAsBytes(sealed, flush: true);
     await tmp.rename(_sealedFile.path);
+    _sealFailed = false;
+    _kept(ProfileKept.encrypted);
     if (!_sealedNoted) {
       _sealedNoted = true;
       _log('profile stored encrypted (${sealed.length} bytes)');
@@ -2491,6 +2544,8 @@ class ChatEngine extends ChangeNotifier {
   Future<void> _logNodeInfo() async {
     for (var round = 0; ; round++) {
       await Future<void>.delayed(Duration(seconds: round == 0 ? 20 : 300));
+      // Addresses and peers: for the system log only when it is asked for
+      if (!(debugLog || kDebugMode)) continue;
       try {
         final info = await Veilid.instance.debug('nodeinfo');
         debugPrint('[nodeinfo] ===== round $round');
@@ -7291,6 +7346,17 @@ class ChatEngine extends ChangeNotifier {
     await _checkAvatars();
     await _checkHeldPictures();
   }
+
+  /// For tests: where the profile is kept
+  @visibleForTesting
+  set profileDirectory(Directory dir) {
+    _profileFile = File('${dir.path}/kast_profile_v3.json');
+    _sealedFile = File('${dir.path}/kast_profile_v4.bin');
+  }
+
+  /// For tests: save the profile now
+  @visibleForTesting
+  Future<void> writeProfile() => _writeProfile();
 
   /// For tests: where pictures and files are kept
   @visibleForTesting

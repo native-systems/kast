@@ -2919,6 +2919,21 @@ class SettingsPage extends StatelessWidget {
                 ),
               ),
               _section(context, 'Privacy and security'),
+              // Said plainly when the profile is not kept as promised
+              if (engine.profileWarning case final warning?)
+                ListTile(
+                  contentPadding: pad,
+                  leading: Icon(
+                    Icons.warning_amber_rounded,
+                    color: Theme.of(context).colorScheme.error,
+                  ),
+                  title: Text(
+                    engine.profileKept == ProfileKept.plain
+                        ? 'Stored without encryption'
+                        : 'Changes are not being saved',
+                  ),
+                  subtitle: Text(warning),
+                ),
               SwitchListTile(
                 contentPadding: pad,
                 secondary: const Icon(Icons.notifications_off_outlined),
