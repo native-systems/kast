@@ -34,22 +34,31 @@
 //! An account works like a channel: `Authorization: Bearer <secret>`, whose
 //! SHA-256 names it.
 //!
-//! It speaks plain HTTP: put it behind a reverse proxy for HTTPS.
+//! It speaks plain HTTP: put it behind a reverse proxy for HTTPS. What the
+//! server allows of any client, before a request is looked at, is in
+//! `http.rs`.
 
 // The node's futures are deeply nested
 #![recursion_limit = "256"]
 
 use clap::Parser;
+use hyper::Method;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
-use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+use tokio::sync::Semaphore;
+
+use http::{Answer, Content, Request, Response, Upgrade};
 
 mod call;
+mod http;
+#[cfg(test)]
+mod http_tests;
 mod node;
 mod onion;
 mod via;
@@ -83,9 +92,12 @@ struct Args {
     /// How many channels may exist
     #[arg(long, default_value_t = 1000)]
     max_channels: usize,
-    /// Worker threads
+    /// Requests handled at once
     #[arg(long, default_value_t = 8)]
     threads: usize,
+    /// Connections open at once, of every kind
+    #[arg(long, default_value_t = 512)]
+    max_connections: usize,
 
     /// Voice calls that can run at once; 0 turns calls off
     #[arg(long, default_value_t = 16)]
@@ -125,8 +137,12 @@ struct Relay {
     max_accounts: usize,
     node: Arc<node::Node>,
     private_relays: bool,
-    /// Connections being passed on to other relays
-    passing: Arc<AtomicU64>,
+    /// Call connections being passed on to other relays
+    passing: Arc<Limit>,
+    /// Places for what each account asks of the node and of other relays
+    lanes: Mutex<HashMap<String, Lanes>>,
+    /// Places for uploads being received
+    uploads: Arc<Semaphore>,
 }
 
 /// The largest request to the node: a value, in base64, and its envelope
@@ -134,10 +150,101 @@ const MAX_NODE_REQUEST: u64 = 2 * MIB;
 
 const MIB: u64 = 1024 * 1024;
 
+/// Uploads received at once. An upload waits for its client, so uploads are
+/// counted apart from the handlers and cannot hold them up.
+const UPLOADS: usize = 16;
+/// Requests one account may have on their way to other relays at once. They
+/// wait for the other relay: counted for each account, so that a relay that
+/// does not answer holds up nobody but the account that asked for it.
+const LANE: usize = 4;
+/// Operations one account may have the node doing at once, counted from
+/// when their request is read: the app asks for three at a time. Each can be
+/// `MAX_NODE_REQUEST` large, so this is also what bounds the memory they
+/// take.
+const OPS: usize = 8;
+/// Call connections one account may have passed on at once: two for a call,
+/// and two that may linger from the call before
+const PASSING_EACH: usize = 4;
+/// How long a phone may take nothing of what its listening connection says
+const LISTEN_WRITE: Duration = Duration::from_secs(30);
+
 /// Lock, also after a thread panicked while it held the lock: what one
 /// request broke must not stop all that come after it
 pub fn hold<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// An account's places: for its requests on their way to other relays, and
+/// for what it asks of the node
+#[derive(Clone)]
+struct Lanes {
+    passing: Arc<Semaphore>,
+    asking: Arc<Semaphore>,
+}
+
+/// Places that are limited in all and for each holder (a channel, an
+/// account), so that one holder cannot take them all
+pub struct Limit {
+    all: usize,
+    each: usize,
+    taken: Mutex<HashMap<String, usize>>,
+}
+
+/// A place taken from a `Limit`, given back when dropped
+pub struct Place {
+    limit: Arc<Limit>,
+    holder: String,
+}
+
+impl Limit {
+    pub fn new(all: usize, each: usize) -> Arc<Self> {
+        Arc::new(Self { all, each, taken: Mutex::default() })
+    }
+
+    pub fn take(self: &Arc<Self>, holder: &str) -> Option<Place> {
+        let mut taken = hold(&self.taken);
+        let held = taken.get(holder).copied().unwrap_or(0);
+        if held >= self.each || taken.values().sum::<usize>() >= self.all {
+            return None;
+        }
+        taken.insert(holder.to_owned(), held + 1);
+        Some(Place { limit: self.clone(), holder: holder.to_owned() })
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut taken = hold(&self.limit.taken);
+        if let Some(held) = taken.get_mut(&self.holder) {
+            *held -= 1;
+            if *held == 0 {
+                taken.remove(&self.holder);
+            }
+        }
+    }
+}
+
+/// A space taken from the relay's quota for an upload, given back unless
+/// the upload was kept
+struct Reserved {
+    relay: Arc<Relay>,
+    len: u64,
+    kept: bool,
+}
+
+impl Reserved {
+    /// The upload is there: the space stays taken
+    fn keep(mut self) {
+        self.kept = true;
+    }
+}
+
+impl Drop for Reserved {
+    fn drop(&mut self) {
+        if !self.kept {
+            self.relay.used.fetch_sub(self.len, Ordering::Relaxed);
+        }
+    }
 }
 
 fn is_hex(s: &str, len: usize) -> bool {
@@ -170,13 +277,6 @@ fn new_id() -> std::io::Result<String> {
     let mut raw = [0u8; 16];
     getrandom::getrandom(&mut raw).map_err(|e| std::io::Error::other(e.to_string()))?;
     Ok(hex(&raw))
-}
-
-fn header_value(req: &Request, name: &str) -> Option<String> {
-    req.headers()
-        .iter()
-        .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
-        .map(|h| h.value.as_str().to_owned())
 }
 
 fn dir_size(dir: &Path) -> u64 {
@@ -247,10 +347,11 @@ impl Relay {
 
     /// The channel's directory, if the request proves it holds the secret.
     fn authorized(&self, req: &Request, channel: &str) -> Result<PathBuf, Reply> {
-        let secret = header_value(req, "Authorization")
-            .and_then(|v| v.strip_prefix("Bearer ").map(|s| s.trim().to_owned()))
+        let secret = req
+            .header("Authorization")
+            .and_then(|v| v.strip_prefix("Bearer ").map(str::trim))
             .ok_or((401, "channel secret required".to_owned()))?;
-        match channel_of(&secret) {
+        match channel_of(secret) {
             Some(opened) if same(&opened, channel) => Ok(self.dir.join(channel)),
             _ => Err((403, "wrong channel secret".into())),
         }
@@ -264,7 +365,7 @@ impl Relay {
         if dir.is_dir() {
             return (200, "exists".into());
         }
-        if self.setup_key.is_some() && !self.setup_given(req) && !self.account_given(req) {
+        if self.setup_key.is_some() && !self.account_given(req) && !self.setup_given(req) {
             return (403, "this relay needs its setup key to create a channel".into());
         }
         let count = fs::read_dir(&self.dir)
@@ -284,14 +385,14 @@ impl Relay {
         let Some(key) = &self.setup_key else {
             return false;
         };
-        let given = header_value(req, "X-Kast-Setup").unwrap_or_default();
-        same(&hex(&Sha256::digest(given.trim())), &hex(&Sha256::digest(key)))
+        let given = req.header("X-Kast-Setup").unwrap_or_default().trim();
+        same(&hex(&Sha256::digest(given)), &hex(&Sha256::digest(key)))
     }
 
     /// Whether the request carries the secret of an account on this relay.
     /// An account holder may open channels without the setup key.
     fn account_given(&self, req: &Request) -> bool {
-        header_value(req, "X-Kast-Account")
+        req.header("X-Kast-Account")
             .and_then(|secret| channel_of(secret.trim()))
             .is_some_and(|id| self.accounts().join(id).is_dir())
     }
@@ -303,10 +404,11 @@ impl Relay {
     /// The account's directory, if the request proves it holds the secret.
     /// An account is named, like a channel, by the hash of its secret.
     fn account(&self, req: &Request, id: &str) -> Result<PathBuf, Reply> {
-        let secret = header_value(req, "Authorization")
-            .and_then(|v| v.strip_prefix("Bearer ").map(|s| s.trim().to_owned()))
+        let secret = req
+            .header("Authorization")
+            .and_then(|v| v.strip_prefix("Bearer ").map(str::trim))
             .ok_or((401, "account secret required".to_owned()))?;
-        match channel_of(&secret) {
+        match channel_of(secret) {
             Some(opened) if same(&opened, id) => Ok(self.accounts().join(id)),
             _ => Err((403, "wrong account secret".into())),
         }
@@ -352,6 +454,7 @@ impl Relay {
         }
         let (forgetting, gone) = (self.node.clone(), id.to_owned());
         self.node.spawn(async move { forgetting.forget(&gone).await });
+        hold(&self.lanes).remove(id);
         match fs::remove_dir_all(self.accounts().join(id)) {
             Ok(()) => (204, String::new()),
             Err(e) => (500, format!("could not remove the account: {}", e.kind())),
@@ -377,38 +480,73 @@ impl Relay {
         }
     }
 
-    fn put(&self, req: &mut Request, channel: &str) -> Reply {
-        let dir = match self.authorized(req, channel) {
+    fn put(self: &Arc<Self>, mut req: Request, channel: &str) -> Answer {
+        let dir = match self.authorized(&req, channel) {
             Ok(dir) => dir,
-            Err(reply) => return reply,
+            Err(reply) => return text(reply),
         };
         if !dir.is_dir() {
-            return (404, "no such channel".into());
+            return text((404, "no such channel".into()));
         }
-        let Some(len) = req.body_length().map(|l| l as u64) else {
-            return (411, "length required".into());
+        let Some(len) = req.length else {
+            return text((411, "length required".into()));
         };
         if len == 0 {
-            return (400, "empty".into());
+            return text((400, "empty".into()));
         }
         if len > self.max {
-            return (413, "too large".into());
+            return text((413, "too large".into()));
         }
         if dir_size(&dir) + len > self.per_channel {
-            return (507, "channel full".into());
+            return text((507, "channel full".into()));
         }
         // Reserved before writing, so parallel uploads cannot pass the quota
         if self.used.fetch_add(len, Ordering::Relaxed) + len > self.quota {
             self.used.fetch_sub(len, Ordering::Relaxed);
-            return (507, "relay full".into());
+            return text((507, "relay full".into()));
         }
-        match write(&dir, req, len) {
-            Ok(id) => (201, id),
-            Err(e) => {
-                self.used.fetch_sub(len, Ordering::Relaxed);
-                (400, format!("upload failed: {}", e.kind()))
+        let reserved = Reserved { relay: self.clone(), len, kept: false };
+        // Received apart from the handlers: it takes as long as the client
+        let receive = move |_turn| match write(&dir, &mut req.body, len) {
+            Ok(id) => {
+                reserved.keep();
+                text((201, id))
             }
+            Err(e) => {
+                drop(reserved);
+                text((400, format!("upload failed: {}", e.kind())))
+            }
+        };
+        Answer::Slow(self.uploads.clone(), Box::new(receive))
+    }
+
+    /// The largest body a request may carry, by what it asks for. Only an
+    /// upload and an operation for the node have one.
+    fn body_limit(&self, method: &Method, path: &str) -> u64 {
+        if method != Method::POST {
+            return 0;
         }
+        match account_target(path) {
+            Some(Account::Node(_)) => MAX_NODE_REQUEST,
+            Some(Account::Via(_, _, there)) => match target(there) {
+                Some(Target::Blobs(_)) => self.max,
+                _ => 0,
+            },
+            Some(_) => 0,
+            None => match target(path) {
+                Some(Target::Blobs(_)) => self.max,
+                _ => 0,
+            },
+        }
+    }
+
+    /// The places for what an account asks for
+    fn lanes(&self, account: &str) -> Lanes {
+        let new = || Lanes {
+            passing: Arc::new(Semaphore::new(LANE)),
+            asking: Arc::new(Semaphore::new(OPS)),
+        };
+        hold(&self.lanes).entry(account.to_owned()).or_insert_with(new).clone()
     }
 
     fn remove_blob(&self, req: &Request, channel: &str, id: &str) -> Reply {
@@ -433,12 +571,12 @@ impl Relay {
     }
 }
 
-fn write(dir: &Path, req: &mut Request, len: u64) -> std::io::Result<String> {
+fn write(dir: &Path, body: &mut impl Read, len: u64) -> std::io::Result<String> {
     let id = new_id()?;
     let part = dir.join(format!("{id}.part"));
     let result = (|| {
         let mut file = fs::File::create(&part)?;
-        let copied = std::io::copy(&mut req.as_reader().take(len), &mut file)?;
+        let copied = std::io::copy(&mut body.take(len), &mut file)?;
         if copied != len {
             return Err(std::io::ErrorKind::UnexpectedEof.into());
         }
@@ -451,12 +589,8 @@ fn write(dir: &Path, req: &mut Request, len: u64) -> std::io::Result<String> {
     result.map(|_| id)
 }
 
-fn header(name: &str, value: &str) -> Header {
-    Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("static header")
-}
-
-fn text((code, body): Reply) -> Response<std::io::Cursor<Vec<u8>>> {
-    Response::from_string(body).with_status_code(code)
+fn text((code, body): Reply) -> Answer {
+    Answer::Reply(Response::text(code, body))
 }
 
 /// What a path under /c/ names: a channel, its blobs, or one blob.
@@ -534,248 +668,269 @@ fn beat(query: &str) -> Duration {
     Duration::from_secs(asked.clamp(10, 600))
 }
 
-fn json(body: String) -> Response<std::io::Cursor<Vec<u8>>> {
-    Response::from_string(body).with_header(header("Content-Type", "application/json"))
-}
-
 /// Requests under /a/: an account, its node, and what it passes on
-fn handle_account(relay: &Relay, mut req: Request, target: Account, query: &str) {
-    let refuse = |req: Request, reply: Reply| {
-        let _ = req.respond(text(reply));
-    };
-    let method = req.method().clone();
+fn handle_account(relay: &Arc<Relay>, req: Request, target: Account) -> Answer {
     let id = match target {
         Account::Itself(id) => {
-            let reply = match method {
-                Method::Put => relay.create_account(&req, id),
-                Method::Delete => relay.remove_account(&req, id),
+            return text(match req.method {
+                Method::PUT => relay.create_account(&req, id),
+                Method::DELETE => relay.remove_account(&req, id),
                 _ => (405, "method not allowed".into()),
-            };
-            return refuse(req, reply);
+            });
         }
         Account::Node(id) | Account::Down(id) | Account::Via(id, _, _) => id,
     };
     if let Err(reply) = relay.account_holder(&req, id) {
-        return refuse(req, reply);
+        return text(reply);
     }
-    match (method, target) {
-        (Method::Post, Account::Node(id)) => {
-            let node = relay.node.clone();
-            let mut body = Vec::new();
-            let read = req.as_reader().take(MAX_NODE_REQUEST + 1).read_to_end(&mut body);
-            if read.is_err() || body.len() as u64 > MAX_NODE_REQUEST {
-                return refuse(req, (413, "too large".into()));
-            }
-            let Ok(request) = serde_json::from_slice::<serde_json::Value>(&body) else {
-                return refuse(req, (400, "not JSON".into()));
-            };
-            // Answered from the node's own threads: an operation can take a
-            // minute, and the workers are few
-            let (doing, id) = (node.clone(), id.to_owned());
-            node.spawn(async move {
-                let reply = match doing.op(&id, &request).await {
-                    Ok(value) => serde_json::json!({ "ok": value }),
-                    Err(e) => serde_json::json!({ "err": e }),
-                };
-                let _ = req.respond(json(reply.to_string()));
-            });
+    match (req.method.clone(), target) {
+        (Method::POST, Account::Node(id)) => {
+            // The request is read outside the handlers' threads, in one of
+            // the account's own places: it takes as long as the client
+            let (relay, id) = (relay.clone(), id.to_owned());
+            let places = relay.lanes(&id).asking;
+            Answer::Slow(places, Box::new(move |turn| ask_node(&relay, req, id, turn)))
         }
-        (Method::Get, Account::Down(id)) => {
-            let node = relay.node.clone();
-            let Some(key) = header_value(&req, "Sec-WebSocket-Key") else {
-                return refuse(req, (400, "a WebSocket connection is expected".into()));
+        (Method::GET, Account::Down(id)) => {
+            let Some(key) = req.header("Sec-WebSocket-Key") else {
+                return text((400, "a WebSocket connection is expected".into()));
             };
-            let mut stream = req.upgrade("websocket", upgrade(&key));
-            let (id, beat) = (id.to_owned(), beat(query));
-            let serve = move || {
+            let (node, id, beat) = (relay.node.clone(), id.to_owned(), beat(&req.query));
+            let serve = move |mut stream: http::Stream| {
+                // Nothing is read from it; a phone that takes nothing of
+                // what is written for this long is gone
+                stream.timeouts(None, Some(LISTEN_WRITE));
                 node.listen(&id, beat, &mut stream, |s, line| {
                     call::write_frame(s, call::TEXT, line.as_bytes())
                 });
                 let _ = call::write_frame(&mut stream, 0x8, b"");
             };
-            let _ = std::thread::Builder::new().stack_size(256 * 1024).spawn(serve);
+            Answer::Upgrade(Upgrade {
+                accept: call::accept_key(key),
+                stack: 256 * 1024,
+                serve: Box::new(serve),
+            })
         }
-        (method, Account::Via(_, origin, there)) => {
+        (_, Account::Via(id, origin, there)) => {
             let Some(origin) = via::Origin::parse(origin) else {
-                return refuse(req, (400, "not a relay's address".into()));
+                return text((400, "not a relay's address".into()));
             };
-            pass_on(relay, req, method, origin, there);
+            pass_on(relay, req, id, origin, there)
         }
-        _ => refuse(req, (405, "method not allowed".into())),
+        _ => text((405, "method not allowed".into())),
     }
 }
 
-fn upgrade(key: &str) -> Response<std::io::Empty> {
-    Response::empty(StatusCode(101))
-        .with_header(header("Upgrade", "websocket"))
-        .with_header(header("Connection", "Upgrade"))
-        .with_header(header("Sec-WebSocket-Accept", &call::accept_key(key)))
+/// One operation for the node, for an account. `turn` is the account's
+/// place for it, kept until the node is done.
+fn ask_node(relay: &Arc<Relay>, mut req: Request, id: String, turn: http::Turn) -> Answer {
+    let mut body = Vec::new();
+    match (&mut req.body).take(MAX_NODE_REQUEST + 1).read_to_end(&mut body) {
+        Ok(_) if body.len() as u64 <= MAX_NODE_REQUEST => {}
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+            return text((408, "the request took too long".into()));
+        }
+        _ => return text((413, "too large".into())),
+    }
+    let Ok(request) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return text((400, "not JSON".into()));
+    };
+    drop(body);
+    // Done on the node's own threads, and answered when it is done: an
+    // operation can take a minute, and no thread waits for it
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    let doing = relay.node.clone();
+    relay.node.spawn(async move {
+        let _turn = turn;
+        let reply = match doing.op(&id, &request).await {
+            Ok(value) => serde_json::json!({ "ok": value }),
+            Err(e) => serde_json::json!({ "err": e }),
+        };
+        let _ = answer.send(Response::json(reply.to_string()));
+    });
+    Answer::Later(answered)
 }
 
 /// Pass a request on to another relay and give its answer back. The
 /// channel's secret comes in X-Kast-Auth, because Authorization holds the
-/// account's.
-fn pass_on(relay: &Relay, mut req: Request, method: Method, origin: via::Origin, there: &str) {
-    let refuse = |req: Request, reply: Reply| {
-        let _ = req.respond(text(reply));
-    };
-    let authorization = header_value(&req, "X-Kast-Auth").unwrap_or_default();
+/// account's. The other relay is waited for outside the handlers' threads,
+/// in one of the account's own places.
+fn pass_on(
+    relay: &Arc<Relay>,
+    mut req: Request,
+    account: &str,
+    origin: via::Origin,
+    there: &str,
+) -> Answer {
+    let authorization = req.header("X-Kast-Auth").unwrap_or_default().to_owned();
     let private = relay.private_relays;
     if origin.is_onion() {
         // The app goes there itself, through its own Tor
-        return refuse(
-            req,
-            (502, "that relay is a Tor hidden service: the app reaches it itself".into()),
-        );
+        return text((502, "that relay is a Tor hidden service: the app reaches it itself".into()));
     }
-    if let Some(Target::Call(_, _, _, up)) = target(there) {
-        let Some(key) = header_value(&req, "Sec-WebSocket-Key") else {
-            return refuse(req, (400, "a WebSocket connection is expected".into()));
+    let there = there.to_owned();
+    if let Some(Target::Call(_, _, _, up)) = target(&there) {
+        let Some(key) = req.header("Sec-WebSocket-Key") else {
+            return text((400, "a WebSocket connection is expected".into()));
         };
-        if relay.passing.load(Ordering::Relaxed) >= relay.max_calls as u64 * 2 {
-            return refuse(req, (503, "too many calls on this relay right now".into()));
-        }
-        let (there, passing) = (there.to_owned(), relay.passing.clone());
-        passing.fetch_add(1, Ordering::Relaxed);
-        let serve = move || {
-            match via::websocket(&origin, &there, &authorization, private) {
-                Ok(mut far) => {
-                    let mut near = req.upgrade("websocket", upgrade(&key));
-                    // A call's connection carries frames one way only
+        let Some(passing) = relay.passing.take(account) else {
+            return text((503, "too many calls on this relay right now".into()));
+        };
+        let accept = call::accept_key(key);
+        let connect = move |_turn| match via::websocket(&origin, &there, &authorization, private) {
+            Ok(mut far) => {
+                let serve = move |mut near: http::Stream| {
+                    let _passing = passing;
+                    // A call's connection carries frames one way only. The
+                    // side that is read sends all the time while the call
+                    // lasts: the phone its sound, the other relay at least
+                    // a ping.
                     if up {
+                        near.timeouts(Some(call::SILENCE), Some(call::WRITE));
+                        far.timeouts(None, Some(call::WRITE));
                         via::pipe(&mut near, &mut far);
                     } else {
+                        near.timeouts(None, Some(call::WRITE));
+                        far.timeouts(Some(call::SILENCE), Some(call::WRITE));
                         via::pipe(&mut far, &mut near);
                     }
-                }
-                Err(e) => refuse(req, (502, format!("the other relay did not answer: {e}"))),
+                };
+                Answer::Upgrade(Upgrade { accept, stack: 256 * 1024, serve: Box::new(serve) })
             }
-            passing.fetch_sub(1, Ordering::Relaxed);
+            Err(e) => text((502, format!("the other relay did not answer: {e}"))),
         };
-        let _ = std::thread::Builder::new().stack_size(256 * 1024).spawn(serve);
-        return;
+        return Answer::Slow(relay.lanes(account).passing, Box::new(connect));
     }
-    let addresses = match origin.addresses(private) {
-        Ok(addresses) => addresses,
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-            return refuse(req, (403, "that address is not reachable through this relay".into()));
+    let most = relay.max;
+    let ask = move |_turn| {
+        let addresses = match origin.addresses(private) {
+            Ok(addresses) => addresses,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return text((403, "that address is not reachable through this relay".into()));
+            }
+            Err(_) => return text((502, "the other relay was not found".into())),
+        };
+        // The addresses that were checked are the ones connected to
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            .timeout(Duration::from_secs(300))
+            .redirects(0)
+            .resolver(move |_: &str| Ok(addresses.clone()))
+            .build();
+        let out = agent
+            .request(req.method.as_str(), &origin.url(&there))
+            .set("Authorization", &authorization);
+        let result = match (&req.method, req.length) {
+            (&Method::POST, Some(len)) if len <= most => {
+                out.set("Content-Length", &len.to_string()).send((&mut req.body).take(len))
+            }
+            (&Method::POST, _) => return text((413, "too large".into())),
+            _ => out.call(),
+        };
+        let answer = match result {
+            Ok(answer) | Err(ureq::Error::Status(_, answer)) => answer,
+            Err(_) => return text((502, "the other relay did not answer".into())),
+        };
+        let status = answer.status();
+        let length = answer.header("Content-Length").and_then(|l| l.parse::<u64>().ok());
+        if length.is_some_and(|l| l > most + 1024) {
+            return text((502, "the other relay's answer is too large".into()));
         }
-        Err(_) => return refuse(req, (502, "the other relay was not found".into())),
+        let kind = answer.content_type().to_owned();
+        Answer::Reply(Response {
+            status,
+            headers: vec![("Content-Type", kind)],
+            body: Content::Stream(Box::new(answer.into_reader().take(most + 1024)), length),
+        })
     };
-    // The addresses that were checked are the ones connected to
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(10))
-        .timeout(Duration::from_secs(300))
-        .redirects(0)
-        .resolver(move |_: &str| Ok(addresses.clone()))
-        .build();
-    let out =
-        agent.request(method.as_str(), &origin.url(there)).set("Authorization", &authorization);
-    let result = match (method, req.body_length()) {
-        (Method::Post, Some(len)) if len as u64 <= relay.max => {
-            out.set("Content-Length", &len.to_string()).send(req.as_reader().take(len as u64))
-        }
-        (Method::Post, _) => return refuse(req, (413, "too large".into())),
-        _ => out.call(),
-    };
-    let answer = match result {
-        Ok(answer) | Err(ureq::Error::Status(_, answer)) => answer,
-        Err(_) => return refuse(req, (502, "the other relay did not answer".into())),
-    };
-    let status = answer.status();
-    let length = answer.header("Content-Length").and_then(|l| l.parse::<usize>().ok());
-    let kind = answer.content_type().to_owned();
-    let _ = req.respond(Response::new(
-        StatusCode(status),
-        vec![header("Content-Type", &kind)],
-        answer.into_reader().take(relay.max + 1024),
-        length,
-        None,
-    ));
+    Answer::Slow(relay.lanes(account).passing, Box::new(ask))
 }
 
-fn handle(relay: &Relay, mut req: Request) {
-    let (url, query) = {
-        let (path, query) = req.url().split_once('?').unwrap_or((req.url(), ""));
-        (path.to_owned(), query.to_owned())
-    };
-    if let Some(account) = account_target(&url) {
-        return handle_account(relay, req, account, &query);
+fn handle(relay: &Arc<Relay>, req: Request) -> Answer {
+    let path = req.path.clone();
+    if let Some(account) = account_target(&path) {
+        return handle_account(relay, req, account);
     }
-    let method = req.method().clone();
-    let result = match (&method, target(&url)) {
-        (Method::Get, None) if url == "/" => req.respond(
-            text((200, relay.info())).with_header(header("Content-Type", "application/json")),
-        ),
-        (_, None) => req.respond(text((404, "not found".into()))),
-        (Method::Put, Some(Target::Channel(c))) => {
-            let reply = relay.create(&req, c);
-            req.respond(text(reply))
-        }
-        (Method::Delete, Some(Target::Channel(c))) => {
-            let reply = relay.remove_channel(&req, c);
-            req.respond(text(reply))
-        }
-        (Method::Post, Some(Target::Blobs(c))) => {
-            let reply = relay.put(&mut req, c);
-            req.respond(text(reply))
-        }
-        (Method::Delete, Some(Target::Blob(c, id))) => {
-            let reply = relay.remove_blob(&req, c, id);
-            req.respond(text(reply))
-        }
-        (Method::Get, Some(Target::Blob(c, id))) => match relay.authorized(&req, c) {
-            Err(reply) => req.respond(text(reply)),
-            Ok(dir) => match fs::File::open(dir.join(id)) {
-                Ok(file) => req.respond(
-                    // Sent with its length, so the client can tell how far along it is
-                    Response::from_file(file)
-                        .with_chunked_threshold(usize::MAX)
-                        .with_header(header("Content-Type", "application/octet-stream")),
-                ),
-                Err(_) => req.respond(text((404, "not found".into()))),
-            },
+    let reply = match (&req.method, target(&path)) {
+        (&Method::GET, None) if path == "/" => return Answer::Reply(Response::json(relay.info())),
+        (_, None) => (404, "not found".into()),
+        (&Method::PUT, Some(Target::Channel(c))) => relay.create(&req, c),
+        (&Method::DELETE, Some(Target::Channel(c))) => relay.remove_channel(&req, c),
+        (&Method::POST, Some(Target::Blobs(c))) => return relay.put(req, c),
+        (&Method::DELETE, Some(Target::Blob(c, id))) => relay.remove_blob(&req, c, id),
+        (&Method::GET, Some(Target::Blob(c, id))) => match relay.authorized(&req, c) {
+            Err(reply) => reply,
+            Ok(dir) => {
+                let file = fs::File::open(dir.join(id));
+                let Some((file, meta)) = file.ok().and_then(|f| f.metadata().ok().map(|m| (f, m)))
+                else {
+                    return text((404, "not found".into()));
+                };
+                // Sent with its length, so the client can tell how far along it is
+                return Answer::Reply(Response {
+                    status: 200,
+                    headers: vec![("Content-Type", "application/octet-stream".to_owned())],
+                    body: Content::Stream(Box::new(file), Some(meta.len())),
+                });
+            }
         },
-        (Method::Get, Some(Target::Call(c, id, side, up))) => {
-            return call(relay, req, c, id, side, up);
+        (&Method::GET, Some(Target::Call(c, id, side, up))) => {
+            return call(relay, &req, c, id, side, up);
         }
-        _ => req.respond(text((405, "method not allowed".into()))),
+        _ => (405, "method not allowed".into()),
     };
-    // A client that went away mid-reply is not worth a log line
-    let _ = result;
+    text(reply)
 }
 
 /// Take over a connection for one direction of a voice call. The frames are
-/// served on a thread of their own, so that calls do not use up the workers.
-fn call(relay: &Relay, req: Request, channel: &str, id: &str, side: u8, up: bool) {
-    let refuse = |req: Request, reply: Reply| {
-        let _ = req.respond(text(reply));
-    };
-    match relay.authorized(&req, channel) {
-        Err(reply) => return refuse(req, reply),
-        Ok(dir) if !dir.is_dir() => return refuse(req, (404, "no such channel".into())),
+/// served on a thread of their own, so that calls do not use up the
+/// handlers; how many there can be is limited for the relay and for each
+/// channel.
+fn call(relay: &Arc<Relay>, req: &Request, channel: &str, id: &str, side: u8, up: bool) -> Answer {
+    match relay.authorized(req, channel) {
+        Err(reply) => return text(reply),
+        Ok(dir) if !dir.is_dir() => return text((404, "no such channel".into())),
         Ok(_) => {}
     }
-    let Some(key) = header_value(&req, "Sec-WebSocket-Key") else {
-        return refuse(req, (400, "a WebSocket connection is expected".into()));
+    let Some(key) = req.header("Sec-WebSocket-Key") else {
+        return text((400, "a WebSocket connection is expected".into()));
     };
-    // Two connections listen in each call
-    if !up && relay.calls.open() >= relay.max_calls * 2 {
-        return refuse(req, (503, "too many calls on this relay right now".into()));
-    }
-    let mut stream = req.upgrade("websocket", upgrade(&key));
-    let calls = relay.calls.clone();
+    let full = || text((503, "too many calls on this relay right now".into()));
     let (channel, id) = (channel.to_owned(), id.to_owned());
-    let serve = move || {
-        if up {
-            calls.up((channel, id, 1 - side), &mut stream);
-        } else {
-            calls.down((channel, id, side), &mut stream);
-        }
+    let serve: Box<dyn FnOnce(http::Stream) + Send> = if up {
+        let Some(speaking) = relay.calls.speak(&channel) else {
+            return full();
+        };
+        Box::new(move |mut stream| {
+            // A phone in a call sends all the time, muted or not: one that
+            // has sent nothing for this long is gone
+            stream.timeouts(Some(call::SILENCE), Some(call::WRITE));
+            speaking.serve((channel, id, 1 - side), &mut stream);
+        })
+    } else {
+        let Some(listening) = relay.calls.listen((channel, id, side)) else {
+            return full();
+        };
+        Box::new(move |mut stream| {
+            stream.timeouts(None, Some(call::WRITE));
+            listening.serve(&mut stream);
+        })
     };
-    // Small stacks: a phone that vanishes without closing leaves its "up"
-    // thread waiting until the relay restarts
-    let _ = std::thread::Builder::new().stack_size(128 * 1024).spawn(serve);
+    // Small stacks: there are four of these threads to a call
+    Answer::Upgrade(Upgrade { accept: call::accept_key(key), stack: 128 * 1024, serve })
+}
+
+/// The relay, as the HTTP server sees it
+struct Service(Arc<Relay>);
+
+impl http::App for Service {
+    fn body_limit(&self, method: &Method, path: &str) -> u64 {
+        self.0.body_limit(method, path)
+    }
+
+    fn handle(&self, request: Request) -> Answer {
+        handle(&self.0, request)
+    }
 }
 
 fn run(args: Args) -> Result<(), String> {
@@ -803,18 +958,21 @@ fn run(args: Args) -> Result<(), String> {
         max_channels: args.max_channels,
         used: AtomicU64::new(0),
         max_calls: args.max_calls,
-        calls: Arc::default(),
+        calls: Arc::new(call::Calls::new(args.max_calls)),
         max_accounts: args.max_accounts,
         node,
         private_relays: args.allow_private_relays,
-        passing: Arc::default(),
+        // Two connections of a call are passed on for each side
+        passing: Limit::new(args.max_calls * 2, PASSING_EACH),
+        lanes: Mutex::default(),
+        uploads: Arc::new(Semaphore::new(UPLOADS)),
     });
     relay.sweep();
     // A hidden service is handed its connections on a port of this machine
     // that nothing outside it can reach, unless an address was asked for
     let listen = args.listen.clone().unwrap_or_else(|| listen_default(args.onion).into());
-    let server =
-        Arc::new(Server::http(&listen).map_err(|e| format!("cannot listen on {listen}: {e}"))?);
+    let cannot = |e: std::io::Error| format!("cannot listen on {listen}: {e}");
+    let listener = std::net::TcpListener::bind(&listen).map_err(cannot)?;
     println!(
         "kast-relay {} (blobs up to {} MiB, kept {} days, {} of {} MiB in use, {})",
         if args.onion && args.listen.is_none() {
@@ -832,19 +990,15 @@ fn run(args: Args) -> Result<(), String> {
             "anyone may create a channel"
         }
     );
+    let limits = http::Limits {
+        connections: args.max_connections.max(1),
+        handlers: args.threads.max(1),
+        ..Default::default()
+    };
+    let server =
+        http::Server::start(listener, Arc::new(Service(relay.clone())), limits).map_err(cannot)?;
     if args.onion {
-        match server.server_addr().to_ip() {
-            Some(listening) => onion::start(&onion_dir, listening)?,
-            None => return Err("a hidden service needs the relay to listen on a port".into()),
-        }
-    }
-    for _ in 0..args.threads.max(1) {
-        let (server, relay) = (server.clone(), relay.clone());
-        std::thread::spawn(move || {
-            while let Ok(req) = server.recv() {
-                handle(&relay, req);
-            }
-        });
+        onion::start(&onion_dir, server.addr())?;
     }
     loop {
         std::thread::sleep(Duration::from_secs(3600));
@@ -939,7 +1093,10 @@ mod tests {
         assert!(alone.ip().is_loopback());
         assert_eq!(args(&[]).listen, None);
         assert_eq!(args(&["--onion"]).listen, None);
-        assert_eq!(args(&["--onion", "--listen", "0.0.0.0:8787"]).listen.as_deref(), Some("0.0.0.0:8787"));
+        assert_eq!(
+            args(&["--onion", "--listen", "0.0.0.0:8787"]).listen.as_deref(),
+            Some("0.0.0.0:8787")
+        );
     }
 
     #[test]

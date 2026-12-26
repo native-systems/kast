@@ -13,9 +13,15 @@
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use data_encoding::BASE64URL_NOPAD;
+
+/// How long the other relay may take to accept a connection
+const CONNECT: Duration = Duration::from_secs(10);
+/// How long it may take over each step of agreeing to a WebSocket, and over
+/// all of them together
+const AGREE: Duration = Duration::from_secs(15);
 
 /// Another relay, as named in a request to pass on
 #[derive(Debug, PartialEq)]
@@ -73,13 +79,17 @@ impl Origin {
         Ok(found)
     }
 
-    /// A connection to the origin, with TLS if it asks for it
-    pub fn connect(&self, private: bool) -> io::Result<Box<dyn Stream>> {
+    /// A connection to the origin, with TLS if it asks for it. Reading from
+    /// it and writing to it give up after `AGREE`, until told otherwise.
+    fn connect(&self, private: bool) -> io::Result<Far> {
         let addresses = self.addresses(private)?;
-        let tcp = TcpStream::connect_timeout(&addresses[0], Duration::from_secs(10))?;
+        let tcp = TcpStream::connect_timeout(&addresses[0], CONNECT)?;
         tcp.set_nodelay(true)?;
+        tcp.set_read_timeout(Some(AGREE))?;
+        tcp.set_write_timeout(Some(AGREE))?;
+        let socket = tcp.try_clone()?;
         if !self.tls {
-            return Ok(Box::new(tcp));
+            return Ok(Far { stream: Box::new(tcp), socket });
         }
         let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
         // Named, so that it does not depend on what else in the program
@@ -96,12 +106,44 @@ impl Origin {
             .map_err(io::Error::other)?;
         let session =
             rustls::ClientConnection::new(Arc::new(config), name).map_err(io::Error::other)?;
-        Ok(Box::new(rustls::StreamOwned::new(session, tcp)))
+        Ok(Far { stream: Box::new(rustls::StreamOwned::new(session, tcp)), socket })
     }
 }
 
 pub trait Stream: Read + Write + Send {}
 impl<T: Read + Write + Send> Stream for T {}
+
+/// A connection to another relay
+pub struct Far {
+    stream: Box<dyn Stream>,
+    /// The connection underneath, to set its time limits
+    socket: TcpStream,
+}
+
+impl Far {
+    /// How long reading may wait for the other relay, and writing for it to
+    /// take what is written. `None` waits for ever.
+    pub fn timeouts(&self, read: Option<Duration>, write: Option<Duration>) {
+        let _ = self.socket.set_read_timeout(read);
+        let _ = self.socket.set_write_timeout(write);
+    }
+}
+
+impl Read for Far {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.stream.read(buf)
+    }
+}
+
+impl Write for Far {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
 
 /// Whether an address is one that only this machine or its own network
 /// reaches, or that leads nowhere a relay can be: what an account holder
@@ -172,7 +214,8 @@ pub fn websocket(
     path: &str,
     authorization: &str,
     private: bool,
-) -> io::Result<Box<dyn Stream>> {
+) -> io::Result<Far> {
+    let started = Instant::now();
     let mut stream = origin.connect(private)?;
     let mut key = [0u8; 16];
     getrandom::getrandom(&mut key).map_err(|e| io::Error::other(e.to_string()))?;
@@ -192,6 +235,10 @@ pub fn websocket(
         if head.len() > 8192 {
             return Err(io::Error::other("answer too long"));
         }
+        // A byte now and then is not an answer
+        if started.elapsed() > CONNECT + AGREE {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         stream.read_exact(&mut byte)?;
         head.push(byte[0]);
     }
@@ -205,10 +252,13 @@ pub fn websocket(
 }
 
 /// Copy what one side sends to the other until either is gone, sending on
-/// each piece at once: this carries sound.
+/// each piece at once: this carries sound. It ends as well when reading or
+/// writing fails, which on connections with time limits is what happens
+/// when a side stalls; and a call is cut after `MAX_CALL` here too.
 pub fn pipe(from: &mut impl Read, to: &mut impl Write) {
     let mut buffer = [0u8; 4096];
-    loop {
+    let started = Instant::now();
+    while started.elapsed() < crate::call::MAX_CALL {
         match from.read(&mut buffer) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
@@ -393,5 +443,34 @@ mod tests {
             );
             assert!(inside.addresses(true).is_ok());
         }
+    }
+
+    /// Reads what it was given and then fails, like a peer that stalled on a
+    /// connection with a time limit; keeps what is written to it
+    struct Stalling(io::Cursor<Vec<u8>>, Vec<u8>);
+    impl Read for Stalling {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.0.read(buf)? {
+                0 => Err(io::ErrorKind::WouldBlock.into()),
+                n => Ok(n),
+            }
+        }
+    }
+    impl Write for Stalling {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.1.write(buf)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_pipe_ends_when_a_side_stalls() {
+        let mut from = Stalling(io::Cursor::new(b"frames".to_vec()), vec![]);
+        let mut to = Stalling(io::Cursor::new(vec![]), vec![]);
+        // Returns: it would wait for ever on a side that never fails
+        pipe(&mut from, &mut to);
+        assert_eq!(to.1, b"frames");
     }
 }

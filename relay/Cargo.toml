@@ -5,7 +5,8 @@ edition = "2021"
 description = "Relay for Kast: holds encrypted pictures and files, carries calls, and runs the Veilid node for the people who have an account on it"
 
 [dependencies]
-tiny_http = "0.12"
+hyper = { version = "1.13", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", default-features = false, features = ["tokio"] }
 clap = { version = "4.5", features = ["derive", "env"] }
 getrandom = "0.2"
 sha2 = "0.10"
@@ -17,7 +18,7 @@ ureq = "2"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "0.26"
 veilid-core = { version = "0.6.0", features = ["json-camel-case"] }
-tokio = { version = "1.43", features = ["rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.43", features = ["rt-multi-thread", "sync", "time", "net"] }
 arti-client = { version = "0.49", default-features = false, features = ["tokio", "rustls", "compression", "onion-service-service", "vanguards"] }
 tor-hsservice = "0.49"
 tor-hsrproxy = "0.49"
