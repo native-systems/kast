@@ -11,7 +11,7 @@
 //! which hides the phone as well as this relay would.
 
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -103,26 +103,66 @@ impl Origin {
 pub trait Stream: Read + Write + Send {}
 impl<T: Read + Write + Send> Stream for T {}
 
+/// Whether an address is one that only this machine or its own network
+/// reaches, or that leads nowhere a relay can be: what an account holder
+/// must not be able to reach through the relay
 fn is_private(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-                // Carrier-grade NAT, 100.64.0.0/10
-                || (v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64)
-        }
-        IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || v6.is_unspecified()
-                // Unique local fc00::/7 and link local fe80::/10
-                || v6.segments()[0] & 0xfe00 == 0xfc00
-                || v6.segments()[0] & 0xffc0 == 0xfe80
-                || v6.to_ipv4_mapped().is_some_and(|v4| is_private(IpAddr::V4(v4)))
-        }
+        IpAddr::V4(v4) => private_v4(v4),
+        IpAddr::V6(v6) => private_v6(v6),
     }
+}
+
+fn private_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    // 127.0.0.0/8; 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16; 169.254.0.0/16
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        // "This network", 0.0.0.0/8
+        || a == 0
+        // Carrier-grade NAT, 100.64.0.0/10
+        || (a == 100 && b & 0xc0 == 64)
+        // Protocol assignments, 192.0.0.0/24
+        || (a == 192 && b == 0 && c == 0)
+        // Documentation: 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24
+        || (a == 192 && b == 0 && c == 2)
+        || (a == 198 && b == 51 && c == 100)
+        || (a == 203 && b == 0 && c == 113)
+        // Benchmarking, 198.18.0.0/15
+        || (a == 198 && b & 0xfe == 18)
+        // Multicast 224.0.0.0/4, reserved 240.0.0.0/4, broadcast
+        || a >= 224
+}
+
+fn private_v6(ip: Ipv6Addr) -> bool {
+    let s = ip.segments();
+    let o = ip.octets();
+    let v4 = |at: [usize; 4]| Ipv4Addr::new(o[at[0]], o[at[1]], o[at[2]], o[at[3]]);
+    // ::1, ::, and the addresses that were IPv4 ones written as IPv6, ::/96
+    s[..6] == [0; 6]
+        || ip.is_multicast()
+        // Unique local fc00::/7 and link local fe80::/10
+        || s[0] & 0xfe00 == 0xfc00
+        || s[0] & 0xffc0 == 0xfe80
+        // An IPv4 address in IPv6 form, ::ffff:0:0/96: judged as that address
+        || ip.to_ipv4_mapped().is_some_and(private_v4)
+        // NAT64, 64:ff9b::/96: leads to the IPv4 address in its last 32 bits
+        || (s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] && private_v4(v4([12, 13, 14, 15])))
+        // NAT64 of a network's own, 64:ff9b:1::/48: the address is in the
+        // last 32 bits as a rule, and after 48, 56 or 64 bits if the network
+        // set it up so (RFC 6052). Refused if any of these is an address
+        // that would be; in the three unusual places zeros are no address
+        // (0.0.0.0/8 leads nowhere), as they are what is there as a rule.
+        || (s[..3] == [0x64, 0xff9b, 1]
+            && (private_v4(v4([12, 13, 14, 15]))
+                || [[6, 7, 9, 10], [7, 9, 10, 11], [9, 10, 11, 12]]
+                    .into_iter()
+                    .any(|at| o[at[0]] != 0 && private_v4(v4(at)))))
+        // 6to4, 2002::/16: leads to the IPv4 address that follows
+        || (s[0] == 0x2002 && private_v4(v4([2, 3, 4, 5])))
+        // Teredo, 2001::/32, and documentation, 2001:db8::/32
+        || (s[0] == 0x2001 && (s[1] == 0 || s[1] == 0xdb8))
 }
 
 /// Ask the origin to take a WebSocket connection on `path`. Returns the
@@ -227,8 +267,131 @@ mod tests {
         for ip in ["::1", "fc00::1", "fe80::1", "::ffff:10.0.0.1"] {
             assert!(is_private(ip.parse().unwrap()), "{ip}");
         }
-        for ip in ["8.8.8.8", "100.128.0.1", "2001:db8::1"] {
+        for ip in ["8.8.8.8", "100.128.0.1", "2606:4700:4700::1111"] {
             assert!(!is_private(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    #[test]
+    fn reserved_addresses_are_refused() {
+        let inside = [
+            // "This network"
+            "0.0.0.0",
+            "0.1.2.3",
+            "0.255.255.255",
+            // Loopback, private, link local, carrier-grade NAT
+            "127.0.0.1",
+            "127.255.255.254",
+            "10.0.0.0",
+            "172.31.255.255",
+            "192.168.0.1",
+            "169.254.169.254",
+            "100.64.0.0",
+            "100.127.255.255",
+            // Protocol assignments
+            "192.0.0.0",
+            "192.0.0.8",
+            "192.0.0.255",
+            // Documentation
+            "192.0.2.1",
+            "198.51.100.7",
+            "203.0.113.255",
+            // Benchmarking
+            "198.18.0.1",
+            "198.19.255.255",
+            // Multicast, reserved, broadcast
+            "224.0.0.1",
+            "239.255.255.255",
+            "240.0.0.1",
+            "255.255.255.254",
+            "255.255.255.255",
+            // IPv6: unspecified, loopback, IPv4 written as IPv6
+            "::",
+            "::1",
+            "::10.0.0.1",
+            "::8.8.8.8",
+            // Multicast, unique local, link local
+            "ff02::1",
+            "ff0e::1",
+            "fd12:3456::1",
+            "febf::1",
+            // An IPv4 address inside: mapped, NAT64, 6to4
+            "::ffff:127.0.0.1",
+            "::ffff:192.0.2.1",
+            "64:ff9b::10.0.0.1",
+            "64:ff9b::7f00:1",
+            "64:ff9b::169.254.169.254",
+            "2002:a00:1::1",
+            "2002:7f00:1::",
+            "2002:c0a8:101:1::5",
+            "2002:e000::1",
+            // NAT64 of a network's own, with the address in each place it
+            // can be: after 48, 56, 64 and 96 bits (10.0.0.1), and with a
+            // public address at the end to hide the one that counts
+            "64:ff9b:1:a00:0:100::",
+            "64:ff9b:1:a:0:1::",
+            "64:ff9b:1:0:a:0:100:0",
+            "64:ff9b:1::10.0.0.1",
+            "64:ff9b:1:abcd::192.168.1.1",
+            "64:ff9b:1:7f00:0:100:808:808",
+            "64:ff9b:1:a9:fe:a9fe:808:808",
+            // Teredo, documentation
+            "2001::1",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+            "2001:db8::1",
+            "2001:db8:ffff::1",
+        ];
+        for ip in inside {
+            assert!(is_private(ip.parse().unwrap()), "{ip} should be refused");
+        }
+        let outside = [
+            "1.1.1.1",
+            "8.8.8.8",
+            "100.63.255.255",
+            "100.128.0.1",
+            "172.15.255.255",
+            "172.32.0.1",
+            "192.0.1.1",
+            "192.0.3.1",
+            "192.88.99.1",
+            "198.17.255.255",
+            "198.20.0.1",
+            "198.51.99.1",
+            "203.0.112.1",
+            "223.255.255.255",
+            "2606:4700:4700::1111",
+            "2a01:4f8::1",
+            "2001:4860:4860::8888",
+            "2001:1::1",
+            "2001:db9::1",
+            "2003::1",
+            "fbff::1",
+            "fec0::1",
+            // An IPv4 address inside that is a public one
+            "::ffff:8.8.8.8",
+            "64:ff9b::8.8.8.8",
+            "64:ff9b:1::8.8.8.8",
+            "64:ff9b:1:abcd::8.8.8.8",
+            "2002:808:808::1",
+            // Not NAT64: the prefix is longer than it looks
+            "64:ff9b:2::10.0.0.1",
+        ];
+        for ip in outside {
+            assert!(!is_private(ip.parse().unwrap()), "{ip} should be allowed");
+        }
+    }
+
+    #[test]
+    fn the_machines_own_network_is_reached_only_when_allowed() {
+        for inside in
+            ["http://127.0.0.1:1", "http://[::1]:1", "http://0.0.0.0:1", "http://10.1.2.3"]
+        {
+            let inside = origin(inside).unwrap();
+            assert_eq!(
+                inside.addresses(false).unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+            assert!(inside.addresses(true).is_ok());
         }
     }
 }
