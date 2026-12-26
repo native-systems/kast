@@ -2,7 +2,6 @@
 // to notice a screen that no longer builds or that lost an essential control.
 
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -1028,6 +1027,74 @@ void main() {
     await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
+    await _close(tester);
+  });
+
+  testWidgets('an invite is copied as a secret, to be cleared again', (
+    tester,
+  ) async {
+    final engine = _engine();
+    final noor = Conversation(
+      name: 'Noor',
+      id: 'conv-noor',
+      record: '$_a:$_b',
+      writer: 'VLD0:$_c:$_b',
+      side: 0,
+      identity: 'VLD0:$_c:$_b',
+      slots: 128,
+      invite: 'kast:invite-code-for-noor',
+    )..open = true;
+    engine.conversations.add(noor);
+    await _show(tester, engine, InvitePage(engine: engine, conversation: noor));
+    final calls = <MethodCall>[];
+    final plain = <MethodCall>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('kast/native'),
+      (call) async {
+        calls.add(call);
+        return call.method == 'copySecret' ? true : null;
+      },
+    );
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') plain.add(call);
+        return null;
+      },
+    );
+    final copy = find.widgetWithText(OutlinedButton, 'Copy invite code');
+    await tester.ensureVisible(copy);
+    await tester.tap(copy);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    // Through the app's own channel, which marks and later clears it, and
+    // not a second time the plain way
+    final secret = calls.where((c) => c.method == 'copySecret').single;
+    expect((secret.arguments as Map)['text'], 'kast:invite-code-for-noor');
+    expect(plain, isEmpty);
+    expect(find.textContaining('cleared in a minute'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+
+    // Where that cannot be done, it is still copied, and nothing is
+    // promised
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('kast/native'),
+      (call) async => null,
+    );
+    await tester.tap(copy);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(plain, hasLength(1));
+    expect(
+      (plain.single.arguments as Map)['text'],
+      'kast:invite-code-for-noor',
+    );
+    expect(find.text('Invite code copied'), findsOneWidget);
+    expect(find.textContaining('cleared in a minute'), findsNothing);
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      null,
+    );
     await _close(tester);
   });
 

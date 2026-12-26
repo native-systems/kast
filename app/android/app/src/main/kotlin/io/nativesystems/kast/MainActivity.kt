@@ -102,6 +102,65 @@ class MainActivity : FlutterActivity() {
             return androidx.core.graphics.drawable.IconCompat.createWithBitmap(out)
         }
 
+        // A secret on the clipboard, an invite above all, carries this
+        // label: by it the app knows its own copy again
+        private const val SECRET_LABEL = "Kast invite"
+        private const val SECRET_MILLIS = 60_000L
+
+        // When the secret last copied is to be off the clipboard, on the
+        // clock that also runs while the phone sleeps; 0 when none is there
+        private var secretDue = 0L
+        private var secretTimer: Runnable? = null
+
+        /**
+         * Put a secret on the clipboard. It is marked as one, so that
+         * Android 13 and later do not show it in the preview that follows a
+         * copy, and it is taken off again a minute later: see [clearSecret].
+         */
+        private fun copySecret(app: Context, text: String): Boolean = try {
+            val clipboard = app.getSystemService(android.content.ClipboardManager::class.java)
+            val clip = android.content.ClipData.newPlainText(SECRET_LABEL, text)
+            val extras = android.os.PersistableBundle()
+            extras.putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+            clip.description.extras = extras
+            clipboard.setPrimaryClip(clip)
+            secretDue = android.os.SystemClock.elapsedRealtime() + SECRET_MILLIS
+            val main = Handler(Looper.getMainLooper())
+            secretTimer?.let { main.removeCallbacks(it) }
+            val timer = Runnable { clearSecret(app) }
+            secretTimer = timer
+            main.postDelayed(timer, SECRET_MILLIS)
+            true
+        } catch (e: Exception) {
+            false
+        }
+
+        /**
+         * Take the secret off the clipboard once its minute is over. Where
+         * the clipboard can be seen, it is cleared only if it still holds
+         * the secret. Android 10 and later show it to an app only while that
+         * app is on the screen: unseen, it is cleared all the same, since it
+         * most likely still holds the secret, and clearing is allowed.
+         */
+        private fun clearSecret(app: Context) {
+            if (secretDue == 0L || android.os.SystemClock.elapsedRealtime() < secretDue) return
+            secretDue = 0L
+            secretTimer = null
+            try {
+                val clipboard = app.getSystemService(android.content.ClipboardManager::class.java)
+                // Null when the clipboard is empty, and when it is not shown
+                val held = clipboard.primaryClipDescription
+                if (held != null && held.label?.toString() != SECRET_LABEL) return
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    clipboard.clearPrimaryClip()
+                } else {
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("", ""))
+                }
+            } catch (e: Exception) {
+                // Nothing more can be done about it
+            }
+        }
+
         // The Dart call waiting for the user to choose a file
         private var pendingPick: MethodChannel.Result? = null
 
@@ -387,6 +446,12 @@ class MainActivity : FlutterActivity() {
                                     }
                                 }.start()
                             }
+                        }
+                        // Copy something that is a secret for now, such as
+                        // an invite nobody has used yet
+                        "copySecret" -> {
+                            val text = call.argument<String>("text")
+                            result.success(text != null && copySecret(app, text))
                         }
                         // Open a web address from a message in the browser
                         "openUrl" -> {

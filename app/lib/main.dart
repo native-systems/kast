@@ -2090,6 +2090,25 @@ class _EmptyState extends StatelessWidget {
 // ----------------------------------------------------------------- invites
 
 /// Shows an invite as a QR code and turns into the chat once it is accepted.
+/// Copy something that is a secret for now: an invite, until it is used.
+/// Android is told that it is one, and from version 13 does not show it in
+/// the preview that follows a copy; a minute later the app takes it off the
+/// clipboard again. True if that was arranged. Where it cannot be, the text
+/// is copied like any other and false comes back.
+Future<bool> copySecret(String text) async {
+  try {
+    final timed = await const MethodChannel('kast/native')
+        .invokeMethod<bool>('copySecret', {'text': text});
+    if (timed ?? false) return true;
+  } on PlatformException {
+    // Copied the plain way below
+  } on MissingPluginException {
+    // Not on Android
+  }
+  await Clipboard.setData(ClipboardData(text: text));
+  return false;
+}
+
 class InvitePage extends StatefulWidget {
   const InvitePage({
     required this.engine,
@@ -2188,10 +2207,18 @@ class _InvitePageState extends State<InvitePage> {
               child: OutlinedButton.icon(
                 icon: const Icon(Icons.copy, size: 18),
                 label: const Text('Copy invite code'),
-                onPressed: () {
-                  unawaited(Clipboard.setData(ClipboardData(text: code)));
+                onPressed: () async {
+                  final timed = await copySecret(code);
+                  if (!context.mounted) return;
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Invite code copied')),
+                    SnackBar(
+                      content: Text(
+                        timed
+                            ? 'Invite code copied. The clipboard is cleared '
+                                  'in a minute.'
+                            : 'Invite code copied',
+                      ),
+                    ),
                   );
                 },
               ),
