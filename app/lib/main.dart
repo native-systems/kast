@@ -7,6 +7,7 @@ import 'dart:ui' show PlatformDispatcher;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:qr_code_scanner_plus/qr_code_scanner_plus.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -289,7 +290,16 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
   Widget _app(String theme, String language) => MaterialApp(
     title: 'Kast',
     locale: resolveLanguage(language),
-    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    // Not AppLocalizations.localizationsDelegates: those are made for the
+    // material_ui package, and this app draws with Flutter's own Material,
+    // whose texts (dates, tooltips) would then be missing in every language
+    // but English.
+    localizationsDelegates: const [
+      AppLocalizations.delegate,
+      GlobalMaterialLocalizations.delegate,
+      GlobalCupertinoLocalizations.delegate,
+      GlobalWidgetsLocalizations.delegate,
+    ],
     supportedLocales: AppLocalizations.supportedLocales,
     navigatorKey: _navigator,
     debugShowCheckedModeBanner: false,
