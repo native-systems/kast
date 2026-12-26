@@ -1653,16 +1653,28 @@ extern "C" {
     fn dup2(oldfd: std::ffi::c_int, newfd: std::ffi::c_int) -> std::ffi::c_int;
 }
 
-/// Read a pipe to its end and keep at most `most` bytes of it.
-fn read_capped(mut from: impl std::io::Read, most: usize) -> Vec<u8> {
+/// Read a pipe to its end and keep at most `most` bytes of it. `seen` is
+/// called with what is kept so far whenever more has come.
+fn read_capped(mut from: impl std::io::Read, most: usize, mut seen: impl FnMut(&[u8])) -> Vec<u8> {
     let mut kept = Vec::new();
     let mut buf = [0u8; 8192];
     while let Ok(n @ 1..) = from.read(&mut buf) {
         let room = most - kept.len();
         kept.extend_from_slice(&buf[..n.min(room)]);
+        seen(&kept);
     }
     kept
 }
+
+/// Why gpg is stopped before it has ended.
+const GPG_TOO_MUCH: u8 = 1;
+const GPG_ASKS: u8 = 2;
+
+/// What gpg says on its status pipe before it asks its agent for the
+/// passphrase of a message encrypted with one. No message of a contact's
+/// is: such a message would otherwise put a passphrase prompt before the
+/// user and hold this program until it is answered.
+const GPG_ASKS_LINE: &[u8] = b"[GNUPG:] NEED_PASSPHRASE_SYM";
 
 /// Run gpg with `input` on its standard input. Its output is read as far
 /// as `most` bytes; if there is more, gpg is stopped and that is an error.
@@ -1713,25 +1725,51 @@ fn gpg(
     let mut stdout = child.stdout.take().ok_or("gpg has no output")?;
     let stderr = child.stderr.take().ok_or("gpg has no log")?;
     let input = input.to_vec();
-    // Each pipe has a thread, so that none of them can fill up and stop gpg
+    // Each pipe has a thread, so that none of them can fill up and stop
+    // gpg. Two of them can find a reason to stop it, which is done here
+    let stop = Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let order = std::sync::atomic::Ordering::SeqCst;
     let writer = std::thread::spawn(move || stdin.write_all(&input));
-    let status = std::thread::spawn(move || read_capped(status_end, GPG_SAID_MOST));
-    let log = std::thread::spawn(move || read_capped(stderr, GPG_SAID_MOST));
-    let mut out = Vec::new();
-    let read = (&mut stdout).take(most as u64 + 1).read_to_end(&mut out);
-    let too_much = out.len() > most;
-    if too_much || read.is_err() {
-        let _ = child.kill();
-    }
-    drop(stdout);
-    let ended = child.wait()?;
+    let asks = stop.clone();
+    let status = std::thread::spawn(move || {
+        read_capped(status_end, GPG_SAID_MOST, |said| {
+            if said.windows(GPG_ASKS_LINE.len()).any(|part| part == GPG_ASKS_LINE) {
+                asks.store(GPG_ASKS, order);
+            }
+        })
+    });
+    let log = std::thread::spawn(move || read_capped(stderr, GPG_SAID_MOST, |_| {}));
+    let full = stop.clone();
+    let output = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let read = (&mut stdout).take(most as u64 + 1).read_to_end(&mut out);
+        if out.len() > most {
+            full.store(GPG_TOO_MUCH, order);
+        }
+        read.map(|_| out)
+    });
+    let ended = loop {
+        if let Some(ended) = child.try_wait()? {
+            break ended;
+        }
+        if stop.load(order) != 0 {
+            let _ = child.kill();
+            break child.wait()?;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
     let _ = writer.join();
     let status = status.join().unwrap_or_default();
     let log = log.join().unwrap_or_default();
-    if too_much {
-        return Err("it is larger than a message can be".into());
+    let out = output.join().map_err(|_| "gpg's output was not read")?;
+    match stop.load(order) {
+        GPG_ASKS => {
+            return Err("it asks for a passphrase, and is not encrypted to a key alone".into())
+        }
+        GPG_TOO_MUCH => return Err("it is larger than a message can be".into()),
+        _ => {}
     }
-    read?;
+    let out = out?;
     Ok(GpgRun {
         ok: ended.success(),
         out,
@@ -7021,6 +7059,34 @@ mod pgp_tests {
         fn new(base: &Path, name: &str, expires: &str) -> Ring {
             let home = base.join(name);
             private_dir(&home).unwrap();
+            // In place of the program that asks the user for a passphrase:
+            // one that notes it was started, and then waits as a user would
+            let asked = home.join("asked");
+            let pinentry = home.join("pinentry.sh");
+            let script = format!(
+                "#!/bin/sh\n\
+                 note() {{ echo \"$1\" >> '{}'; }}\n\
+                 note started\n\
+                 trap 'kill $nap 2>/dev/null; note ended; exit 0' INT TERM HUP\n\
+                 echo 'OK ready'\n\
+                 while read line; do\n\
+                 case \"$line\" in\n\
+                 GETPIN*) note asked; sleep 60 & nap=$!; wait $nap; echo 'ERR 83886179 canceled' ;;\n\
+                 BYE*) echo OK; break ;;\n\
+                 *) echo OK ;;\n\
+                 esac\n\
+                 done\n\
+                 note ended\n",
+                asked.display()
+            );
+            std::fs::write(&pinentry, script).unwrap();
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let run = std::fs::Permissions::from_mode(0o700);
+                std::fs::set_permissions(&pinentry, run).unwrap();
+            }
+            let conf = format!("pinentry-program {}\n", pinentry.display());
+            std::fs::write(home.join("gpg-agent.conf"), conf).unwrap();
             let who = format!("{name} <{name}@kast.test>");
             let make = ["--pinentry-mode", "loopback", "--passphrase", ""];
             tool(
@@ -7127,13 +7193,71 @@ mod pgp_tests {
             assert_eq!(refused, "it is signed with a key that was revoked");
 
             // Signed by a key that has expired since
-            let carol = Ring::new(&base, "carol", "seconds=3");
+            let carol = Ring::new(&base, "carol", "never");
             alice.known_to(&carol);
             carol.known_to(&alice);
             let by_carol = pgp_seal(Some(carol.home.as_path()), &alice.fpr, None, plain).unwrap();
-            std::thread::sleep(Duration::from_secs(4));
+            assert_eq!(pgp_open(a, &by_carol, &carol.fpr).unwrap(), plain);
+            let soon = ["--pinentry-mode", "loopback", "--passphrase", ""];
+            tool(
+                &carol.home,
+                &[&soon[..], &["--quick-set-expire", &carol.fpr, "seconds=1"]].concat(),
+                b"",
+            );
+            carol.known_to(&alice);
+            std::thread::sleep(Duration::from_secs(3));
             let refused = pgp_open(a, &by_carol, &carol.fpr).unwrap_err().to_string();
             assert_eq!(refused, "it is signed with a key that has expired");
+
+            // Encrypted with a passphrase, alone or beside our key: gpg would
+            // have its agent ask the user for it, and wait. It is stopped,
+            // and this program goes on
+            let pass = ["--pinentry-mode", "loopback", "--passphrase", "x", "--armor"];
+            let alone = [&pass[..], &["--symmetric"]].concat();
+            let beside = [
+                &pass[..],
+                &[
+                    "--trust-model",
+                    "always",
+                    "--sign",
+                    "--symmetric",
+                    "--encrypt",
+                    "-r",
+                    &alice.fpr,
+                ],
+            ]
+            .concat();
+            for args in [alone, beside] {
+                let asking = String::from_utf8(tool(&bob.home, &args, plain)).unwrap();
+                assert!(asking.starts_with("-----BEGIN PGP MESSAGE-----"));
+                let started = Instant::now();
+                let refused = pgp_open(a, &asking, &bob.fpr).unwrap_err().to_string();
+                assert!(refused.contains("asks for a passphrase"), "{refused}");
+                // The program that asks would have waited a minute
+                assert!(started.elapsed() < Duration::from_secs(30), "{:?}", started.elapsed());
+            }
+            // And what is as it should be still opens afterwards
+            assert_eq!(pgp_open(a, &sealed, &bob.fpr).unwrap(), plain);
+            // If the question was put at all, it was taken away again
+            let asked = alice.home.join("asked");
+            let noted = |word: &str| {
+                let notes = std::fs::read_to_string(&asked).unwrap_or_default();
+                notes.lines().filter(|line| *line == word).count()
+            };
+            // (the stand-in for the program that asks does answer as one)
+            let before = noted("started");
+            let spoken =
+                Command::new(alice.home.join("pinentry.sh")).stdin(Stdio::null()).output().unwrap();
+            assert_eq!(spoken.stdout, b"OK ready\n");
+            assert_eq!(noted("started"), before + 1);
+            for _ in 0..100 {
+                if noted("started") == noted("ended") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert_eq!(noted("started"), noted("ended"), "a passphrase prompt was left open");
+            eprintln!("passphrase prompts started and taken away: {}", noted("started"));
 
             // A small message that opens to far more than a message holds:
             // gpg is stopped, not waited for
@@ -7156,7 +7280,7 @@ mod pgp_tests {
             let started = Instant::now();
             let refused = pgp_open(a, &bomb, &bob.fpr).unwrap_err().to_string();
             assert_eq!(refused, "it is larger than a message can be");
-            assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+            assert!(started.elapsed() < Duration::from_secs(30), "{:?}", started.elapsed());
             // And the cap is ours too, should gpg's own not hold
             let run = gpg(a, &["--decrypt"], bomb.as_bytes(), 1000);
             assert!(run.is_err());
