@@ -138,6 +138,10 @@ and what to try.
 
 To build the app from this repository:
 
+A release build needs a signing key in `app/android/key.properties` and stops
+without one: see [docs/RELEASING.md](docs/RELEASING.md). For a trial build on
+your own phone, set `KAST_DEBUG_SIGNED=1` to sign it with the debug key.
+
 ```
 cd app
 flutter build apk --release --target-platform android-arm64 \
@@ -201,7 +205,8 @@ client in `src/` (Rust) and the relay in `relay/` (Rust).
 - **About 1,000 unread messages per contact are kept in the network.** Someone
   who stays away for more loses the oldest. How long the network keeps the
   records of a sender who stays offline has not been measured.
-- **Groups are simple.** Only the creator adds and removes members, a group
+- **Groups are simple.** An invitation waits until you join or decline it.
+  Only the creator adds and removes members, a group
   holds about 20 people, and delivery takes seconds because it goes through
   the DHT. Group messages are sealed with one key shared by the members,
   not signed one by one. When someone leaves or is removed the group moves
@@ -209,8 +214,11 @@ client in `src/` (Rust) and the relay in `relay/` (Rust).
   online. See
   [SECURITY.md](SECURITY.md#groups).
 - **Pictures and files over Veilid are slow**, and stay in the network until
-  it drops them. Whether location data inside a photo is always removed
-  before sending has not been checked.
+  it drops them. The app sends a picture as its pixels alone, without location
+  or camera data; this has not yet been verified on real camera output on a
+  device. Files sent as files, some shared or forwarded GIFs and images, and
+  pictures sent by the Linux client go unchanged. See
+  [SECURITY.md](SECURITY.md#pictures).
 - **A relay sees a lot.** One you share a channel on sees network addresses,
   sizes and times. Your personal relay sees who you talk to and when, though
   it cannot read your messages, pictures, files or calls, alone or in a

@@ -38,7 +38,9 @@ work on the network:
 - It **could** hold back, delay or drop what passes through it, write to
   your records (rubbish only: it cannot make a message your contacts' apps
   would accept, alone or in a group), and it knows when your phone is
-  connected.
+  connected. In a conversation started through it, it could also put its own
+  key in place of your contact's at first contact: comparing safety codes
+  rules that out.
 
 It writes none of this to its log, but whoever runs the machine could
 record it. A personal relay is meant to be a machine you run yourself. Use
@@ -126,8 +128,11 @@ relay page offers it to everyone, including contacts added later.
 - A contact **without a relay** is asked whether they accept, because their
   phone will connect to your server and show it their network address.
   Nothing goes through your relay with them until they do.
-- A contact **with a relay of their own** is not asked. Their phone never
-  connects to your relay: their relay does, in their place. What you send
+- A contact **with a relay of their own** is asked too, because their relay
+  would connect to yours and show it its address. Only if their phone reaches
+  your relay through Tor is it not asked. Once they accept, their phone does
+  not connect to your relay from its own address: their relay does, in its
+  place, or their phone through Tor. Through relays, what you send
   each other travels phone → relay → relay → phone, and each relay sees the
   other relay's address, never the other person's phone. If both of you
   offer at once, the relay of whoever sent the invite is used for the
@@ -247,9 +252,9 @@ and what the contact needs depends on what they use:
   The contact is asked whether they accept, and told that their address
   stays hidden. Older versions of the app cannot reach it: pictures and
   files with them keep going over Veilid, and calls fail.
-- A contact with a **personal relay of their own** is not asked, as with
-  any other relay. Their phone does not go through their relay for this,
-  as it otherwise would: it connects to your hidden service itself, through
+- A contact with a **personal relay of their own** is not asked, since your
+  relay sees no address of theirs. Their phone does not go through their
+  relay for this, as it otherwise would: it connects to your hidden service itself, through
   its own Tor, which hides it just as well. Their relay needs nothing. The
   same holds for any relay of a contact once "Reach relays through Tor" is
   on: what goes through Tor goes straight from the phone.
@@ -265,7 +270,8 @@ and what the contact needs depends on what they use:
 | `--channel-mb` | 256 | Storage per channel |
 | `--quota-mb` | 4096 | Storage in all |
 | `--max-channels` | 1000 | Channels in all |
-| `--threads` | 8 | Requests served at once |
+| `--threads` | 8 | Requests handled at once |
+| `--max-connections` | 512 | Connections open at once, of every kind |
 | `--max-calls` | 16 | Voice calls at once; 0 turns calls off |
 | `--node-dir` | `<dir>/node` | Where the node keeps its data |
 | `--max-accounts` | 4 | People who can use this as their personal relay |
@@ -273,8 +279,31 @@ and what the contact needs depends on what they use:
 | `--onion` | off | Be a Tor hidden service; see [Tor](#tor) |
 | `--onion-dir` | `<dir>/tor` | Where Tor keeps its data and the service's key |
 
-When a limit is reached the relay answers `507` and the app sends that
+When storage is full the relay answers `507` and the app sends that
 picture over Veilid instead.
+
+The relay also holds every request to these:
+
+- A request with a body must give its `Content-Length`. Any
+  `Transfer-Encoding` is refused (`411` for chunked), so a proxy that sends
+  bodies on chunked does not work. A body larger than its path allows is
+  answered `413`.
+- A head is limited to 16 KiB and 64 headers (`431`). A connection may be idle,
+  or take to send a head, for 150 seconds; a body may stall for 30 seconds.
+- A busy relay, or too many calls, answers `503`; a request to the node that
+  takes too long to arrive, `408`.
+- After ten wrong setup keys in a minute, counted for the whole relay, no setup
+  key is looked at until the minute is over (`429`, also for the right one).
+  Anyone who can reach the relay can therefore block new setups. Accounts and
+  channels that exist are not affected.
+- A call connection is closed after 60 seconds without a frame, and a frame is
+  at most 1200 bytes. A channel has at most four connections that speak and
+  four that listen, and an account four call connections passed on to other
+  relays.
+
+There is no limit per client: 512 idle connections can hold the relay for up to
+150 seconds. It has not been load-tested, and the hidden service and the
+Windows build have not been re-tested since these limits came in.
 
 ## Upgrading and backups
 
@@ -309,8 +338,12 @@ same way a channel is.
 
 - **Operations** carry what the phone's Veilid library would have been
   given, as JSON, and answer what it would have answered. The relay notes
-  which records and routes belong to which account, and one account cannot
-  read a record another opened.
+  which records and routes belong to which account. An account reaches only
+  records it opened itself, writes only with the writer key it gave, and
+  answers only calls passed to it. A record is held under one key by
+  everybody and closed when the last account lets go. One limit remains: an
+  account that knows a record's key can open it first under a wrong key, and
+  the others cannot open it until that account closes it.
 - **The listening connection** carries the updates Veilid gives an
   application: a value that changed, a message over a route, a route that
   died. When there is nothing to say the relay writes a heartbeat, every 30
@@ -326,7 +359,8 @@ same way a channel is.
   has fetched for each record a phone watches, because Veilid's own change
   notices are best-effort.
 - **Requests for another relay** are passed on only if they name a channel
-  on a Kast relay, never an address inside the relay's own network, and
+  on a Kast relay, never an address inside the relay's own network, a reserved
+  one or one that carries such an address inside it, and
   never a Tor hidden service, which the app reaches itself. The
   channel's secret travels in `X-Kast-Auth`.
 
@@ -363,7 +397,8 @@ purpose, because the size of variable ones gives away what is being said.
 
 A call uses about 5 kB per second in each direction, or 18 MB per hour each
 way. The relay keeps nothing of it. `--max-calls` (default 16) limits how
-many run at once; `--max-calls 0` turns calls off, and the app then says so.
+many run at once; `--max-calls 0` turns calls off in both directions, and the
+app then says so.
 
 Calls need the WebSocket upgrade to reach the relay. Caddy passes it without
 further settings. With nginx, add to the `location` that forwards to the

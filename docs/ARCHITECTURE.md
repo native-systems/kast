@@ -46,8 +46,11 @@ the reader is told that older messages are no longer available.
 out like one side of a conversation (header, ring, extra pages), and reads the
 heads of the others. The creator's header carries the member list. An
 invitation is a control message sent over the existing one-to-one conversation
-with a contact; the contact's app creates its head and replies with its key, and
-the creator adds it to the list, where the other members find it. Each header
+with a contact. It is kept there until the user answers; on Join the contact's
+app creates its head and replies with its key, and the creator adds it to the
+list, where the other members find it. Declining sends nothing. A member is
+identified by their head record; the names in the list are the creator's.
+A move is taken only from the conversation the invitation came through. Each header
 confirms how far its writer has read every other member, which is what lets
 pages be released. A head record can only be written by its owner and only be
 read by someone who has its key, which members receive through their encrypted
@@ -89,7 +92,10 @@ first time it is seen. Every message is signed with the sender's identity and
 encrypted with a key agreed between the two identities. A party who only
 intercepted the invite code therefore cannot read messages, and neither side can
 forge the other's. Both clients show a safety code; if the two people see the
-same code, nobody used an intercepted invite to sit between them.
+same code, nobody used an intercepted invite to sit between them. The headers
+are not signed: a holder of an old invite code can write the invitee's header,
+and so stall the conversation or hide new messages, though not read or forge
+them.
 
 **Delivery.** Two paths run side by side, and the receiver removes duplicates by
 sequence number:
@@ -112,6 +118,31 @@ reaction per message, so a new one replaces the last. With extra encryption,
 outside it is ignored. Nothing of the quoted message is sent: each app shows
 its own copy, and says so when it has none.
 
+## What is taken from others
+
+Everything a peer writes is JSON that may say anything, and is checked before
+it is used; the app does this in one place, `app/lib/wire.dart`, and the Linux
+client holds comparable limits.
+
+| What | Limit in the app |
+| --- | --- |
+| A value read as JSON | 64 KiB |
+| A message number | 1 to 2^40 (the Linux client: up to 2^53-1) |
+| A header's confirmation | no more than was sent, or the header is not used |
+| Extra pages in a header | 16, each a record key, none one of our own |
+| Numbers kept one by one ahead of a gap | 4096 |
+| Subkeys a side of a conversation / of a group record | 2 to 512 / 2 to 1024 |
+| Members in a group's list | 256 |
+| Invitations waiting from one contact | 8 |
+| Text of a message | 32768 UTF-16 units |
+| Names / member names / file names | 60 / 40 / 100 characters, one line, without hidden or direction-changing characters |
+| Picture or file / profile picture | 8 MiB / 250,000 bytes |
+| Picture shown | 8192 pixels a side and 2^24 in all; a profile picture 1024 and 2^20 |
+| A reaction | one emoji |
+
+A time stated more than ten minutes ahead of the phone's clock is replaced by
+the phone's.
+
 ## Pictures, files and relays
 
 A picture or file is encrypted with a fresh random key (Veilid's
@@ -127,7 +158,8 @@ Two contacts can make this faster by sharing a channel on a **relay**: a
 small server that one of them runs or trusts.
 
 ```
-cargo run --release -p kast-relay -- --listen 0.0.0.0:8787 --dir kast-relay-data --setup-key <a secret of yours>
+read -rs KAST_RELAY_SETUP_KEY; export KAST_RELAY_SETUP_KEY    # type a secret of yours
+cargo run --release -p kast-relay -- --listen 0.0.0.0:8787 --dir kast-relay-data
 ```
 
 One side proposes the relay; the other is asked and must accept before
@@ -146,6 +178,10 @@ present it, so only the two of them can leave, fetch or delete blobs there.
 | `DELETE /c/<channel>` | removes the channel and all it holds |
 
 All `/c/` requests carry `Authorization: Bearer <secret>`.
+
+A request with a body must give its `Content-Length`; one with
+`Transfer-Encoding` is refused. The limits on requests and connections are in
+[RELAY.md](RELAY.md#limits).
 
 The relay never sees a picture, a key or a Kast identity. It does see the
 network addresses of both sides, the sizes and the times, and it knows that
@@ -188,7 +224,9 @@ offer is the message `{"r": {"t": "offer", "u": <address>, "s": <secret>,
 "h": 1}}`, answered with `accept` or `decline` and ended with `off`; `h`
 marks a personal relay. The Linux client can propose any relay. A picture is scaled to at most 1600 pixels a side
 before sending. A received picture is fetched automatically from the DHT or
-from the relay both sides agreed on.
+from the relay both sides agreed on. A message from before relays may give an
+`http://` or `https://` address for its picture or file; neither client fetches
+it.
 A tap on a picture opens it full screen, where it can be zoomed and saved to
 the phone's gallery under Pictures/Kast.
 

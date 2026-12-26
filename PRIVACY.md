@@ -40,8 +40,11 @@ do so.
   the two parties are. Your internet provider can see that you use Veilid.
 - **A contact's relay**, if you accept one, sees your network address, the
   sizes of the pictures and files you exchange with that contact, and when.
-  It cannot read them. You are asked before your phone connects to a
-  contact's relay, and you can stop using it at any time.
+  It cannot read them. You are asked before your phone, or your personal relay
+  for it, connects to a contact's relay. The one exception: with a personal
+  relay of your own, a contact's relay that your phone reaches through Tor,
+  where it sees no address of yours, is used without asking. You can stop using
+  a relay at any time.
 - **Your personal relay**, if you set one up, is a server you chose. It does
   your phone's work on the Veilid network, so it sees which conversations
   you have, when you write and receive, and your phone's network address.
@@ -68,6 +71,8 @@ do so.
 | Microphone, audio settings | For voice calls, only during a call, and for voice messages, only while you record one. Asked the first time you call, answer or record |
 | Notifications | To tell you about new messages |
 | Foreground service, wake lock | If you choose to stay connected or to check for messages in the background, and to keep a call going when you leave the app |
+| Run at startup (`RECEIVE_BOOT_COMPLETED`) | Added by Android's WorkManager library, which runs the background checks and uses it to schedule them again after a restart |
+| Wi-Fi state (`ACCESS_WIFI_STATE`) | Declared by the Veilid library's Android plugin |
 
 ## Questions and reports
 

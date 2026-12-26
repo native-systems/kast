@@ -111,17 +111,22 @@ Kast is also in the share sheet of other apps. Choose Kast and then a
 conversation, or choose one of the contacts the sheet offers directly: the
 four conversations you last wrote in. Text is put in the message field for
 you to send; pictures and files are shown first and sent when you confirm.
-A picture is scaled down as one chosen in the app would be, a file can be up
-to 8 MB, and ten can be shared at a time. Sharing from Kast to Kast forwards
-a message to someone else. Settings → **Suggest contacts when sharing** turns
+A picture is scaled down and stripped of location and camera data as one
+chosen in the app would be (a GIF, or an image Android cannot decode, is sent
+as the file it is), a file can be up to 8 MB, and ten can be shared at a time.
+Kast refuses what comes from its own storage, so sharing from Kast to Kast
+through Android's share sheet does not work: use **Forward**. Settings → **Suggest contacts when sharing** turns
 the direct offers off; while it is on, Android's system holds the names and
 pictures of those four contacts, and shows them too when the Kast icon is
 pressed long.
 
 A **web address** in a message (starting with `http://`, `https://` or
-`www.`) is underlined. A tap on it shows the whole address and asks before
-opening it in the browser, since the site then sees the phone's network
-address; the same question offers to copy it. With Settings → **Open links
+`www.`) is underlined. A tap on it names the site the address leads to, shows
+the whole address and asks before opening it in your browser, or in another
+app that takes such addresses, since the site then sees the phone's network
+address; the same question offers to copy it. An address with a name and `@`
+before the site, or with hidden or direction-changing characters, is not made
+a link. With Settings → **Open links
 with a tap** off, addresses are plain text and the message's menu has an
 **Open link** entry for each, which asks the same question.
 
@@ -131,11 +136,15 @@ message, ignores a reaction in a conversation, and shows an empty message for
 a reaction in a group or under extra encryption.
 
 Public keys for extra encryption and invitations to groups appear as centred
-notices, not as messages. Pictures keep their own proportions, within a maximum
+notices, not as messages. An invitation has **Join** and **Decline** in the
+inviter's conversation: nothing of the group is made until you join, and
+declining tells nobody. Pictures keep their own proportions, within a maximum
 width and height.
 
 The paperclip beside the message field sends a photo taken on the spot
 (**Camera**), a **picture** or a **file**. A
+picture goes as its pixels alone, without location or camera data (not yet
+verified on real camera output); a file goes unchanged. A
 file of up to 8 MB travels like a picture, encrypted under a key of its own, and
 is shown with its name and size; tapping a received file saves it to
 Downloads/Kast.
@@ -156,6 +165,10 @@ Settings → **Your profile** sets the name and picture your contacts see. They
 are sent to each contact inside the encrypted conversation; a contact keeps the
 name they gave you unless they choose yours from the contact details.
 
+The members of a group are shown under names its creator gives them, which
+nothing checks, and the details say so. Only a member shown with a contact's
+picture or colours is known to be that contact.
+
 In a group's details, the creator can **remove a member**. The removed person
 keeps what they already received; the group then moves to new keys that they
 are not given, so they can read nothing that follows. The same happens when
@@ -173,15 +186,21 @@ contact: a shared secret, post-quantum keys (ML-KEM-768) or OpenPGP keys. The
 page shows your public key and its fingerprint, sends or copies it, and takes
 the contact's key from a message they sent or from the clipboard. Messages
 protected by the layer carry a small lock beside their time; one that arrives
-without it is marked "Not protected by the extra encryption", and the message
-field stays disabled until the layer is fully set up. Your OpenPGP key is
+without it is marked "Not protected by the extra encryption" (a message that
+is itself a public key excepted), and the message field stays disabled until
+the layer is fully set up. Replacing a key that is set, or turning the layer
+off or changing its kind, asks first. Your OpenPGP key is
 created or imported under Settings → **OpenPGP key**.
 
 Settings → **Privacy and security** also offers **Hide message text in
 notifications**, **Suggest contacts when sharing** and **Block
-screenshots**. Conversations and keys are stored
+screenshots**. With message text hidden, a group's notification is titled
+"Group". Conversations and keys are stored
 encrypted with a key held by the Android Keystore, and the app is left out of
-Android backups and device transfers. Settings → **Write a debug log** (off by
+Android backups and device transfers. If the Keystore fails, so that the
+profile is stored unencrypted or cannot be saved, Settings says so. A copied
+invite code is marked as sensitive and cleared from the clipboard after a
+minute. Settings → **Write a debug log** (off by
 default) copies the activity log to the system log.
 
 ## Metered networks
@@ -209,8 +228,8 @@ connecting, so a change that happened while the app was asleep is not missed.
 Settings → **Backup** saves everything on the phone into one encrypted file,
 and restores such a file.
 
-- **Save a backup** asks for a passphrase, twice, of eight characters or
-  more, and writes `kast-<date>-<time>.kastbackup` into Downloads, in the
+- **Save a backup** asks for a passphrase, twice, of twelve characters or
+  more (an older backup with a shorter one still opens), and writes `kast-<date>-<time>.kastbackup` into Downloads, in the
   folder Kast. Copy it off the phone. With **Include pictures and files** off
   the file holds conversations, contacts, keys, settings and profile pictures
   only; the page says how large it will be either way.
@@ -315,14 +334,19 @@ to run one.
 Your relay can also carry pictures, files and calls with a contact, once
 you offer it to them: Contact details → **Relay** → **Offer your relay**.
 The same page shows where that stands, lets you answer a contact's offer,
-and stop using a relay with them. An offer tells the contact your relay's
-address, so it is not made for you; **Offer it to every contact** on the
+and stop using a relay with them. A contact's offer is answered there, also
+with a personal relay of your own, unless your phone reaches their relay
+through Tor. Over plain HTTP to an address outside the local network, setting
+up a relay asks before the setup key is sent. An offer tells the contact your
+relay's address, so it is not made for you; **Offer it to every contact** on the
 Personal relay page does it for all present and future contacts at once.
 
 Some builds of the app carry the relay program itself, for Windows or Linux.
 The Personal relay page then ends with **Get the relay program**: each one
 listed is saved to Downloads, in the folder Kast, to copy to the computer
-that will run it; its instructions are inside. A build that carries none
+that will run it; its instructions are inside. Under each is its SHA-256, with
+a button to copy it, and the page says which command prints the same number on
+the computer. A build that carries none
 does not show this.
 
 ## Voice calls

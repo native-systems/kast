@@ -24,8 +24,12 @@ cd app
 flutter pub get
 flutter analyze
 flutter test
-flutter build apk --release --target-platform android-arm64
+KAST_DEBUG_SIGNED=1 flutter build apk --release --target-platform android-arm64
 ```
+
+`KAST_DEBUG_SIGNED=1` signs a trial build with the debug key; without it, and
+without `app/android/key.properties`, a release build stops. See
+[docs/RELEASING.md](docs/RELEASING.md).
 
 The app needs Flutter 3.50 or later and JDK 21. The first build compiles
 Veilid for Android and takes several minutes.
@@ -35,7 +39,8 @@ Veilid for Android and takes several minutes.
 - `cargo fmt`, `cargo clippy --workspace` and `dart format app/lib app/test`
   leave nothing to change.
 - `cargo test --workspace`, `flutter analyze` and `flutter test` pass. CI
-  runs the same commands.
+  runs the same commands, and `tool/audit.sh`, which looks the Rust
+  dependencies up in the RustSec advisories.
 - Anything that touches encryption, keys or what an observer can see comes
   with an update to [SECURITY.md](SECURITY.md). If a limit is introduced or
   removed, the list of known gaps there changes too.

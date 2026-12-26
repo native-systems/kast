@@ -29,9 +29,11 @@ anything that matters.
   hold only encrypted values and cannot read or alter messages without being
   noticed.
 - **Someone who learns a conversation's record key** but not the
-  participants' secret keys, for example from an old invite. They can fetch
-  the stored values but not decrypt the messages, and cannot write to the
-  record.
+  participants' secret keys. They can fetch the stored values but not decrypt
+  the messages, and cannot write to the record. An old invite code is more
+  than a record key: it also holds the invitee's writer key. Its holder
+  cannot read or forge messages, but can write to the invitee's side of the
+  record, see [Identities and the invitation](#identities-and-the-invitation).
 - **Someone who swaps keys during the invitation**, if the two people compare
   the safety code.
 - **A lost phone that is locked**, to the extent that Android's file
@@ -54,7 +56,7 @@ of these itself.
 | Key agreement | X25519, on keys converted from the Ed25519 keys; the result is hashed with BLAKE3 and a domain string |
 | Message encryption | XChaCha20-Poly1305, 192-bit random nonce |
 | Hashing | BLAKE3 |
-| Key from a passphrase | Argon2id, Veilid's default parameters |
+| Key from a passphrase | Argon2id, Veilid's default parameters (19 MiB of memory, 2 passes) |
 | Random numbers | The operating system's generator, through Veilid |
 
 The second layer adds, when turned on:
@@ -77,12 +79,19 @@ the invitee an invite code: the conversation's id, the record's key with its
 encryption key, and the secret key of the invitee's writer. The invite code
 is a secret until it is used. Anyone who obtains it first can join in the
 invitee's place, and anyone who obtains it later can read the stored values,
-though not the messages inside them.
+though not the messages inside them. A later holder can also write the
+invitee's side of the record. They cannot forge a message, but the header
+there is checked and not signed, so one that passes the checks can, for
+example, hide new messages or stall the conversation. Signing headers needs a
+later change of the protocol.
 
 Each side publishes its public key in a header in the record. This is the
 weak moment of the design: whoever can write to the record during the
 invitation could publish their own key. The **safety code** exists to detect
-that.
+that. A [personal relay](#personal-relay) is given what it needs to write
+there, so for a conversation started through one it can put its own key in
+place of the contact's at first contact, unless the safety codes are
+compared.
 
 ### Safety code
 
@@ -124,11 +133,34 @@ then reuses the space. A message that could never be read (damaged, or
 protected by a layer the reader does not have) is counted as read, so that it
 does not block the ones after it; the reader sees a placeholder.
 
+### What others write
+
+A header, a message, a group's member list and an invite code are written by
+someone else. Both clients check them for type and range before anything acts
+on them, so that a number, a list or a name of any size a writer chooses does
+not exhaust the phone or lead it into its own records; the app's checks and
+limits are in `app/lib/wire.dart`, and
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#what-is-taken-from-others) lists
+them. Checking is not authentication: **conversation headers are not
+signed**.
+
 ## Groups
 
 A group has no shared record. Each member owns a record that the others read,
 and the list of members' records travels to each member through their
 encrypted one-to-one conversations.
+
+**Joining.** An invitation makes nothing by itself: it waits, in the inviter's
+conversation, until the user answers it (Join or Decline in the app, `kast
+group-join` or `kast group-decline` in the Linux client), and declining sends
+nothing. At most eight per contact are kept.
+
+**Names.** A member is identified by their head record, not by a name. The
+names are given by the group's creator, and nothing checks them; the app's
+group details say so. The app publishes for each member the name that member
+chose for themselves when it knows it, shows names that are unique in the
+group and never "You", and gives a member a contact's picture only where this
+phone recorded that they are that contact, not because the names match.
 
 **The group key.** The creator makes a random 256-bit key for the group and
 sends it to each member inside the invitation, which is an ordinary
@@ -180,10 +212,11 @@ when the creator removes someone, or sees that someone left, the group
 2. The creator makes a new group key and sends it, with the new record's
    key, to each remaining member through their one-to-one conversation,
    signed and encrypted like any message.
-3. A member's app acts on it only if the creator's old record carries the
-   matching `moved` value. A contact who is not the creator cannot write
-   that value, so cannot lead a member away to records of their own. The app
-   then makes a new head record for itself and sends its key back to the
+3. A member's app acts on it only if it came over the conversation with the
+   creator, through which the invitation arrived, and the creator's old record
+   carries the matching `moved` value. Word of a move from anyone else is
+   ignored, so no other contact can lead a member away to records of their
+   own. The app then makes a new head record for itself and sends its key back to the
    creator the same way.
 4. The creator lists the new records in the new header. Each entry carries a
    16-character tag, the start of the SHA-256 of the member's old record
@@ -224,8 +257,11 @@ stored either:
 - **on a relay**, if the two contacts share a channel on one. One side
   offers a relay: in the app, its owner's [personal relay](#personal-relay);
   from the Linux client, any relay. The other is shown its address and must
-  accept, unless they reach it through a personal relay of their own, which
-  keeps their address from it. The
+  accept: the other relay would otherwise see their address, or with a
+  personal relay of their own the address of that relay, which at home is the
+  address of the house. It is taken into use without asking only by a phone
+  with a personal relay that reaches it through Tor, and asked about after all
+  if that setting is turned off. The
   one who offers creates a channel named by the SHA-256 of a random 32-byte secret
   and sends the secret inside the conversation, signed and encrypted like any
   message. Each request to the channel presents the secret, which the relay
@@ -239,16 +275,32 @@ stored either:
   relay therefore means trusting the contact's choice of server with your
   address. Messages never go through a relay, and groups do not use one.
 
-The app re-encodes pictures before sending, which removes most metadata.
-Whether location data is always removed has not been verified.
+The app makes a picture or a profile picture it sends from the pixels alone:
+it is decoded on the phone, drawn onto an empty bitmap and encoded anew, and
+the new file is looked through before it is used, so that location, camera and
+other metadata do not go with it. This has not yet been verified on real
+camera output on a device. Some things go unchanged, with whatever they
+carry: files sent as files, GIFs forwarded or shared in from another app, and
+shared-in images that Android cannot decode, which are sent as files. The
+Linux client sends pictures as they are.
 
 Files are sent the same way, unchanged, with their name inside the message.
-The receiving side never uses that name as a path: the app keeps the file
-under a name of its own and applies the sender's name, stripped of
-directories, only when the user saves it to Downloads; the Linux client
-reduces it to a plain file name inside its media directory. A file is not
-opened or scanned by Kast. Treat a received file as you would an email
-attachment.
+The receiving side never uses that name as a path. The app keeps every picture
+and file it fetches under a name of its own, and applies the sender's name,
+cleaned of directories and of hidden or direction-changing characters, only
+when the user shares the file or saves it to Downloads. The Linux client saves
+under a random name of its own, followed for a file by its reduced name, and
+never writes over a file. A file is not opened or scanned by Kast. Treat a
+received file as you would an email attachment.
+
+An attachment at an `http://` or `https://` address, a form from before
+relays in which the sender chose the server, is never fetched, by the app or
+the Linux client.
+
+Before decoding a received picture, the app reads the size its header states.
+It shows pictures of at most 8192 pixels a side and 2^24 pixels in all, and
+profile pictures of at most 1024 a side and 2^20 pixels; a larger one is not
+kept.
 
 ## Voice calls
 
@@ -322,6 +374,7 @@ address at which your contacts reach you directly.
 | Conversation headers | can read: message counters, read confirmations, routes, public identity keys, the keys of extra pages |
 | Who you talk to, when, how much | sees all of it, for every conversation, and your phone's address |
 | Forging a one-to-one message from you | cannot: it lacks your identity key |
+| Putting its own key in place of a contact's | can, at first contact, for a conversation started through it, unless the safety codes are compared |
 | Posting in a group as you, or removing members | cannot: it lacks the group key, and the app accepts nothing unsealed |
 | Withholding, delaying, dropping | can, in both directions, without either side being able to tell at once |
 | Damaging your records | can: it could overwrite a header or a message with rubbish; your contact's app would reject it, and the conversation would stall |
@@ -338,8 +391,11 @@ the app does not keep. Every request after that presents the secret, which
 the relay hashes and compares in constant time. Whoever learns the secret
 can act as the phone towards the relay: read every header, and receive what
 arrives, still sealed. Over plain HTTP anyone on the path can learn it, so a
-personal relay must be reached over HTTPS; the app warns about an `http://`
-address but does not refuse it. The secret is kept in the app's encrypted
+personal relay must be reached over HTTPS; the app does not refuse an
+`http://` address, but before setting up a relay over plain HTTP, other than at
+a numeric local-network address or a hidden service, it asks whether to send
+the setup key and the account's secret unprotected. The setup key is hidden as
+it is typed. The secret is kept in the app's encrypted
 profile.
 
 **Through Tor.** With "Reach relays through Tor" on, or for a relay whose
@@ -369,11 +425,15 @@ the relay is, since its Veilid node joins that network from the machine's
 own address.
 
 **Several accounts on one relay** share its Veilid node. An account can only
-read or write a record it opened itself with the full key, and writes carry
-the account's own writer key, so two people on one relay who share a
-conversation do not get in each other's way. They are separated by the
-relay's bookkeeping, not by anything cryptographic: the relay's operator
-sees everything every account holds.
+read or write a record it opened itself. A write needs the writer key that
+account gave, a record is held under one encryption key by all who opened it,
+closing or deleting it takes effect when the last of them lets go, and a call
+over a route is answered only by the account it was passed to. So two people
+on one relay who share a conversation do not get in each other's way. One limit
+remains: another account that knows a record's key can open it first under a
+wrong encryption key, and the others cannot open it until that account closes
+it. The accounts are separated by the relay's bookkeeping, not by anything
+cryptographic: the relay's operator sees everything every account holds.
 
 **While the phone is away** the relay answers a message sent over your route
 with `held`, and the sender's app shows it as held by your relay, not as
@@ -390,10 +450,20 @@ service, or when "Reach relays through Tor" is on. Otherwise its own relay
 does, when asked for a channel there, so the
 contact's relay sees a server's address and not the phone's. The relay
 passes on only requests for a Kast relay's channels, with the secret of
-that channel, and refuses addresses inside its own network, so that an
-account cannot be used to reach what only the relay's machine can. Between
-two people who both have a relay, pictures, files and calls travel phone →
+that channel, and refuses addresses inside its own network, reserved ranges
+and IPv6 forms that carry such an IPv4 address, so that an account cannot be
+used to reach what only the relay's machine can. (`--allow-private-relays`,
+for testing, lifts this.) Before a phone uses a contact's relay at all, its
+user is asked, as under [Pictures](#pictures). Between two people who both have a relay, pictures, files and calls travel phone →
 relay → relay → phone, still sealed end to end.
+
+**What the relay holds out against.** It limits the size of a request's head
+and body and the time each may take, the number of connections, what each
+account and channel can take, and guesses at the setup key: after ten wrong
+keys in a minute, counted for the whole relay, no setup key is looked at for
+the rest of that minute, so anyone who can reach the relay can also block new
+setups. There is no limit per client address: 512 idle connections can hold
+the relay for up to 150 seconds. It has not been load-tested.
 
 **If the relay is down** nothing is sent or received, and the app says so
 and keeps trying. It does not join Veilid by itself in the meantime.
@@ -466,9 +536,16 @@ leaves room for roughly 900 characters of text.
   empty placeholder is sent in its place and the message is shown as not
   sent.
 - A message that arrives without the layer while one is set is shown with a
-  warning that it was not protected. The one exception is a public key for
-  the layer, which is public by nature and must be able to arrive before the
-  layer works.
+  warning that it was not protected. The one exception is a message that is
+  shown as a key, which is public by nature and must be able to arrive before
+  the layer works: the prefixed ML-KEM key with nothing else, or exactly one
+  armored OpenPGP public key block, with no attachment. A call or a reaction
+  that arrives outside the layer is ignored.
+- Some things travel outside the layer, under the base encryption only:
+  requests to delete, relay offers and answers, group control messages
+  (invitations, replies, moves) and your profile.
+- The app asks before it replaces a key that is set, or switches the layer off
+  or to another kind.
 - A message that cannot be opened is never shown as text.
 - Messages in transit when the setting changes cannot be read afterwards.
 
@@ -489,6 +566,10 @@ leaves room for roughly 900 characters of text.
   times fail to verify in the app; that has not been observed or measured.
   Nothing forged is accepted because of it. The Linux client uses `gpg` and
   is not affected.
+- The Linux client accepts an OpenPGP message only if it is encrypted to a key
+  of yours and signed by the contact's pinned fingerprint. It refuses expired
+  or revoked keys and passphrase-encrypted messages, contacts no key server,
+  and takes at most 64 KiB of text from 256 KiB of armor.
 - An imported OpenPGP private key is stored on the phone with its passphrase,
   protected like the rest of the profile. Hardware tokens are not supported
   in the app. On Linux, `gpg` keeps the keys and can use a token.
@@ -511,7 +592,13 @@ leaves room for roughly 900 characters of text.
 - **Screenshots** can be blocked in Settings, which also blanks the preview in
   the list of recent apps.
 - **Notifications** show the message text unless "Hide message text in
-  notifications" is on.
+  notifications" is on; with it on, a group's notification is titled
+  "Group".
+- **If the profile cannot be encrypted**, because the Keystore fails, it is
+  stored unencrypted the first time, or not saved when an encrypted one
+  already exists. Settings shows a warning in either case.
+- **The invite code** is copied to the clipboard marked as sensitive, and
+  taken off it after a minute.
 - **Logs.** The app writes to the system log only when "Write a debug log" is
   on. The app's own lines contain the names of contacts and timings, not
   message text or keys; Veilid's warnings are copied as Veilid writes them.
@@ -527,7 +614,7 @@ passphrase if there is one, relay secrets) and settings, and optionally the
 pictures and files of conversations.
 
 - **Encryption.** A key is derived from the passphrase with Argon2id
-  (Veilid's default parameters) and a random 16-byte salt. The content is cut
+  (Veilid's default parameters: 19 MiB of memory, 2 passes) and a random 16-byte salt. The content is cut
   into pieces of at most 1 MiB, each sealed with XChaCha20-Poly1305 under a
   nonce made of 16 random bytes chosen per backup and the piece's number.
   The last piece is marked as such in its associated data, so a file that
@@ -535,8 +622,9 @@ pictures and files of conversations.
   The format is described at the top of `app/lib/backup.dart`.
 - **The passphrase is the only protection.** Whoever has the file and
   guesses the passphrase reads every conversation in it and can write as
-  you from then on, without your contacts noticing. The app asks for eight
-  characters at least and checks nothing else about it. Argon2id slows down
+  you from then on, without your contacts noticing. For a new backup the app
+  asks for twelve characters at least and checks nothing else about it; a
+  backup made with a shorter passphrase still opens. Argon2id slows down
   guessing; it does not save a short or common passphrase.
 - **Where it goes.** The file is written to the phone's Downloads folder,
   where other apps with access to files can copy it, and from where you can
@@ -560,7 +648,8 @@ pictures and files of conversations.
 ### Linux
 
 The profile, with its secret keys, is a plain JSON file readable only by its
-owner (mode 0600, in a directory of mode 0700). Veilid's keys are stored
+owner (mode 0600, in a directory of mode 0700). Received pictures and files
+are stored beside it, also mode 0600. Veilid's keys are stored
 without the system keyring. Treat the data directory as you would an SSH
 private key, and use disk encryption.
 
@@ -608,14 +697,18 @@ roughly in order of weight.
 3. **Groups are weaker** than one-to-one conversations: one key shared by
    all members, no signature per message, no forward secrecy between two
    moves.
-4. **There is no official signed release.** A build made without a signing
-   key of your own is signed with Android's debug key, and anyone can make an
+4. **There is no official signed release.** A release build without a signing
+   key stops; it is signed with Android's debug key only when
+   `KAST_DEBUG_SIGNED=1` asks for that, and anyone who has that key can make an
    update that Android accepts in its place. Builds meant for other people
    need a private key kept by whoever publishes them: see
    [docs/RELEASING.md](docs/RELEASING.md).
 5. **Keys are verified by hand.** Nothing tells you if a contact's key
    changes, because it never does; but nothing protects an invitation whose
-   safety code was not compared.
+   safety code was not compared, from a holder of the invite code or from a
+   personal relay the conversation was started through. Headers are not
+   signed, so a holder of an old invite code, or a relay that holds your
+   writer keys, can write one that hides messages or stalls a conversation.
 6. **Traffic analysis** is possible for whoever knows a record key or watches
    enough of the network.
 7. **One device per person.** There is no way to link devices. A
@@ -627,14 +720,15 @@ roughly in order of weight.
    stays offline has not been measured.
 9. **No app lock**, and pictures are stored unencrypted on the device.
 10. **The relay speaks plain HTTP** unless it is put behind a proxy
-    that adds HTTPS, and the app does not refuse an `http://` address.
+    that adds HTTPS, and the app does not refuse an `http://` address. A
+    relay can withhold, replay or drop what it carries.
 11. **Group keys are new and little tried**: see
     [docs/TESTING.md](docs/TESTING.md#group-keys). A group made before
     them stays readable to a personal relay until it has moved.
 12. **The personal relay has been tried only briefly**: see
     [docs/TESTING.md](docs/TESTING.md#personal-relay). The relay's HTTPS
     side was never exercised, and neither was a relay under load or one
-    serving several people.
+    serving several people on a real network.
 13. **The QR scanner is an older camera stack**: ZXing through the
     `qr_code_scanner_plus` plugin, chosen because it contains no Google
     services. It has been tried only briefly.
@@ -650,7 +744,15 @@ numbering and nonces, which requests a relay passes on and to where, the binding
 second layer to its message, ML-KEM round trips, the agreement of both
 clients on an ML-KEM key's fingerprint, and OpenPGP sealing, signing and
 rejection of a wrong signer or recipient (`cargo test`, and `flutter test` in
-`app/`).
+`app/`). There are 302 tests of the app, among them tests that give
+`wire.dart` hostile input, 51 of the Linux client and 58 of the relay, which
+include a suite that attacks its HTTP server running in the test process.
+
+After the security changes of December 2026 the Linux client held a
+conversation end to end on the public network. The changes to the app's
+Android platform code, and the app against the new relay, have not yet been
+exercised on a device beyond the app starting. The relay's onion service and
+its Windows build have not been re-tested since.
 
 [docs/TESTING.md](docs/TESTING.md) lists what was tried by hand between real
 devices. None of this is a substitute for a review.

@@ -12,6 +12,8 @@ Build it with `cargo build`, then:
 ./target/debug/kast -p bob send alice "hello"  # send one message and exit
 ./target/debug/kast -p alice contacts
 ./target/debug/kast -p alice group-create team bob carol   # invite contacts to a new group
+./target/debug/kast -p bob invitations                     # group invitations waiting for an answer
+./target/debug/kast -p bob group-join alice team           # or group-decline alice team
 ./target/debug/kast -p alice chat team         # groups are opened by name, like contacts
 ./target/debug/kast -p alice group-remove team carol       # take carol out; the group moves to new keys
 ./target/debug/kast -p alice send bob --picture cat.jpg   # over Veilid, or through the relay shared with bob
@@ -22,14 +24,34 @@ Build it with `cargo build`, then:
 ./target/debug/kast -p alice profile bob --as Alice --picture me.jpg   # tell bob your name and picture
 ```
 
-Received pictures are saved under `.kast/<profile>/media/`.
+Received pictures and files are saved under `<data-dir>/<profile>/media/`
+(`.kast/<profile>/media/` by default) under random names, readable by you only
+(mode 0600), and nothing is written over. A picture you send goes as the file
+it is, with whatever metadata it holds. An attachment held by a web server the
+sender chose is not fetched.
 
 The Linux client does not make voice calls. While `chat` is running it
-declines a call that comes in and says so.
+declines a call that comes in and says so. With extra encryption set, a call or
+a reaction that arrives outside it is ignored.
 
-A profile handles one conversation at a time, so a group invitation is taken up
-when the invited profile next runs `chat` with the inviter, and the creator
-learns of it when it next runs `chat` with that contact.
+A profile handles one conversation at a time, so a group invitation arrives
+when the invited profile next runs `chat` with the inviter. No group is joined
+until you say so: `invitations` lists what waits, under names made of letters,
+digits, `-`, `_` and `.`, which `group-join` and `group-decline` take.
+Declining tells nobody. The creator learns of a join when it next runs `chat`
+with that contact.
+
+Commands that change a profile run one at a time (`profile.lock`): while
+`chat` is open, `send` and other such commands on the same profile are refused.
+
+A relay's address must be `http://` or `https://` with a host and no user name,
+query or fragment. A relay a contact proposes waits for your `accept` or
+`decline` beside the one in use; `relay <contact> off` stops the one in use,
+and with only a proposal waiting declines it without contacting that server.
+
+Text that a contact chose is printed with control and direction characters
+written out as numbers. The directories the client makes for profiles are
+closed to other users.
 
 `-p` selects a profile. Each profile is a separate identity and Veilid node,
 stored under `.kast/<profile>/`.
@@ -52,6 +74,21 @@ kast -p alice extra bob off
 
 With `pgp`, the client calls your own `gpg` to sign and encrypt each message, so
 your keys stay in your keyring (`--signer` picks the signing key). The contact's
-public key must be in the keyring, and is named by its full fingerprint.
+public key must be in the keyring, and is named by its full fingerprint. A
+message is accepted only if it is encrypted to a key of yours and signed by
+that fingerprint; expired or revoked keys and passphrase-encrypted messages are
+refused, no key server is contacted, and at most 64 KiB of text (256 KiB
+armored) is read.
+
+A secret on a command line can be read by every user of the machine while the
+command runs. Give `-` in its place, and it is read from standard input, or use
+the environment:
+
+| Secret | On the command line | Environment |
+| --- | --- | --- |
+| Invite code (`accept <name>`) | `-`, or left out | `KAST_INVITE` |
+| Shared secret or other value of `extra` | `-` | `KAST_EXTRA_VALUE` |
+| ML-KEM seed | `--seed -` | `KAST_MLKEM_SEED` |
+| Relay setup key | `--setup-key -` | `KAST_RELAY_SETUP_KEY` |
 
 `cargo test` runs the client's unit tests.

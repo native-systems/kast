@@ -40,7 +40,7 @@ Single runs, Linux profiles on one machine and a Pixel on Wi-Fi.
 | 70 messages into a 31-message ring, phone offline | 2 extra records; phone read all 70 in order after reconnecting |
 | 40 messages from the phone, Linux offline | 2 extra records; Linux read all 40 in order |
 | Group of three Linux profiles | Every member received the others' messages; members found each other through the creator's list |
-| Group created on Linux, phone invited | Phone joined by itself; messages exchanged both ways |
+| Group created on Linux, phone invited | Phone joined by itself (an invitation now waits for Join); messages exchanged both ways |
 | Group created on the phone with two Linux contacts | Both joined; all three exchanged messages |
 | Group delivery delay | 5 to 30 seconds: change notifications are not always delivered, and polling runs every 20 seconds |
 | Hide when I'm online | Linux contact saw no route; its message reached the phone through the DHT in about 5 seconds |
@@ -178,7 +178,7 @@ contact with a relay of its own.
 | The same with "Stay connected" | Notified on the emulator within seconds while the app was closed |
 | Relay stopped, then started again | Red "Relay not reachable" and the banner within a minute; "Connected via your relay" again 22 s after the restart, conversations reopened |
 | Offer to one contact, accepted on the phone | A 270 kB file went through the relay; a call rang, was answered, and ran for a minute and a half |
-| A contact on Linux proposes a channel on its own relay | Accepted without asking; a 200 kB file arrived through both relays (the emulator had no other path to the second one) |
+| A contact on Linux proposes a channel on its own relay | Accepted without asking (the app now asks); a 200 kB file arrived through both relays (the emulator had no other path to the second one) |
 | A new contact joined from a pasted invite while on the relay | Joined; the safety code appeared on the Linux side |
 | "Stop using it" | Back on Veilid in about 15 s; the account was gone from the relay; the phone showed "Emu stopped using the private relay" and lost its call button |
 
@@ -236,7 +236,7 @@ changed byte, a wrong key); these runs are of the app as a whole.
 
 | Scenario | Result |
 |---|---|
-| A passphrase of five characters | Refused: "At least 8 characters" |
+| A passphrase of five characters | Refused: "At least 8 characters" (the minimum is now 12) |
 | Save a backup with pictures and files, two conversations | A 592 kB file in Downloads/Kast, beginning with `KASTBAK1` and with no readable name, key or text in it |
 | One message each way after the backup, then the app's data cleared | The welcome appeared on the next start |
 | "Restore from a backup" on the welcome, wrong passphrase | Nothing changed; the welcome stayed |
