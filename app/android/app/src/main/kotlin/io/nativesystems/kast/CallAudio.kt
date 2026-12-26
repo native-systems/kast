@@ -86,7 +86,7 @@ object CallAudio {
     /** Start capturing and playing. Returns what went wrong, or null. */
     fun start(app: Context, channel: MethodChannel): String? {
         if (running) return null
-        if (Build.VERSION.SDK_INT < 29) return "Calls need Android 10 or later"
+        if (Build.VERSION.SDK_INT < 29) return Texts.get(app, R.string.call_needs_android_10)
         val audio = app.getSystemService(AudioManager::class.java)
         val encoder: MediaCodec
         val decoder: MediaCodec
@@ -103,7 +103,7 @@ object CallAudio {
             try {
                 encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             } catch (e: Exception) {
-                return "This phone cannot encode calls at a constant rate"
+                return Texts.get(app, R.string.call_no_constant_rate)
             }
             decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
             val head = ByteBuffer.allocate(19).order(ByteOrder.LITTLE_ENDIAN)
@@ -126,12 +126,12 @@ object CallAudio {
                 maxOf(min, FRAME_BYTES * 4),
             )
             if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-                return "The microphone is not available"
+                return Texts.get(app, R.string.microphone_unavailable)
             }
         } catch (e: SecurityException) {
-            return "Kast is not allowed to use the microphone"
+            return Texts.get(app, R.string.microphone_denied)
         } catch (e: Exception) {
-            return "This phone cannot make calls: ${e.message}"
+            return Texts.get(app, R.string.call_cannot, e.message ?: "")
         }
         // The phone's own echo canceller and noise filter, where it has them
         val session = recorder.audioSessionId

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="channel_connection">接続</string>
+    <string name="connected_title">Kast は接続されています</string>
+    <string name="connected_text">メッセージを待機しています</string>
+    <string name="call_with">%1$sとの通話</string>
+    <string name="call_a_contact">連絡先</string>
+    <string name="call_return">タップして通話に戻ります</string>
+    <string name="channel_metered">従量制ネットワーク</string>
+    <string name="metered_title">従量制ネットワークのため Kast を一時停止しています</string>
+    <string name="metered_text">このネットワークを使用してメッセージの受信を続けますか？</string>
+    <string name="metered_use">このネットワークを使用</string>
+    <string name="metered_stay">一時停止のままにする</string>
+    <string name="call_needs_android_10">通話には Android 10 以降が必要です</string>
+    <string name="call_no_constant_rate">このスマートフォンは通話を固定ビットレートでエンコードできません</string>
+    <string name="microphone_unavailable">マイクを使用できません</string>
+    <string name="microphone_denied">Kast にはマイクの使用が許可されていません</string>
+    <string name="call_cannot">このスマートフォンでは通話できません: %1$s</string>
+    <string name="voice_not_in_call">通話中は使用できません</string>
+    <string name="voice_already">すでに録音中です</string>
+    <string name="microphone_failed">マイクを使用できませんでした</string>
+    <string name="file_too_large">ファイルが大きすぎます。上限は 8 MB です</string>
+    <string name="file_unreadable">ファイルを読み込めませんでした</string>
+</resources>

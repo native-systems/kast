@@ -1784,8 +1784,18 @@ class ChatEngine extends ChangeNotifier {
   Future<void> setLanguage(String value) async {
     useLanguage(value);
     language.value = value;
+    await _tellLanguage();
     await _saveProfile();
     notifyListeners();
+  }
+
+  /// The Android side has texts of its own, in notifications mostly
+  Future<void> _tellLanguage() async {
+    try {
+      await _native.invokeMethod<void>('setLanguage', {
+        'code': language.value == 'system' ? null : language.value,
+      });
+    } on Object catch (_) {}
   }
 
   /// Whether a new message brings an archived conversation back to the main list
@@ -2254,6 +2264,7 @@ class ChatEngine extends ChangeNotifier {
       await _loadProfile();
       profileLoaded = true;
       _pushShortcuts();
+      await _tellLanguage();
       if (blockScreenshots) {
         try {
           await _native.invokeMethod<void>('setSecure', {'on': true});

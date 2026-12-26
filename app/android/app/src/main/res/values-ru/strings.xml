@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="channel_connection">Подключение</string>
+    <string name="connected_title">Kast подключен</string>
+    <string name="connected_text">Ожидание сообщений</string>
+    <string name="call_with">Звонок: %1$s</string>
+    <string name="call_a_contact">контакт</string>
+    <string name="call_return">Нажмите, чтобы вернуться к звонку</string>
+    <string name="channel_metered">Сети с тарификацией трафика</string>
+    <string name="metered_title">Kast приостановлен в сети с тарификацией трафика</string>
+    <string name="metered_text">Использовать эту сеть, чтобы продолжать получать сообщения?</string>
+    <string name="metered_use">Использовать эту сеть</string>
+    <string name="metered_stay">Оставить на паузе</string>
+    <string name="call_needs_android_10">Для звонков нужен Android 10 или новее</string>
+    <string name="call_no_constant_rate">Этот телефон не может кодировать звонки с постоянным битрейтом</string>
+    <string name="microphone_unavailable">Микрофон недоступен</string>
+    <string name="microphone_denied">Приложению Kast запрещено использовать микрофон</string>
+    <string name="call_cannot">С этого телефона нельзя звонить: %1$s</string>
+    <string name="voice_not_in_call">Недоступно во время звонка</string>
+    <string name="voice_already">Запись уже идет</string>
+    <string name="microphone_failed">Не удалось использовать микрофон</string>
+    <string name="file_too_large">Файл слишком большой: не более 8 MB</string>
+    <string name="file_unreadable">Не удалось прочитать файл</string>
+</resources>

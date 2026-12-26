@@ -19,16 +19,23 @@ for k in keys:
     if not isinstance(tr[k], str) or not tr[k].strip() and en[k].strip():
         bad.append(f"{k}: empty")
         continue
-    names = lambda s: set(re.findall(r"\{(\w+)[,}]", s))
-    if names(en[k]) != names(tr[k]):
-        bad.append(f"{k}: placeholders {sorted(names(tr[k]))} but English has {sorted(names(en[k]))}")
+    # The names English has; a one-word plural form in braces is not one
+    names = set(re.findall(r"\{([A-Za-z]\w*)[,}]", en[k]))
+    lost = [n for n in names if not re.search(r"\{" + n + r"[,}]", tr[k])]
+    if lost:
+        bad.append(f"{k}: placeholders {sorted(lost)} are missing")
+    extra = set(re.findall(r"\{([A-Za-z]\w*)[,}]", tr[k])) - names
+    if extra:
+        bad.append(f"{k}: placeholders {sorted(extra)} are not in English")
     if "plural," in en[k] and "other{" not in tr[k].replace(" ", ""):
         bad.append(f"{k}: plural without an 'other' form")
     if tr[k].count("{") != tr[k].count("}"):
         bad.append(f"{k}: unbalanced braces")
     if "Tor" in en[k] and "Tor" not in tr[k]:
         bad.append(f"{k}: must keep the word Tor in Latin letters")
-    if en[k].startswith(" ") != tr[k].startswith(" ") or en[k].endswith(" ") != tr[k].endswith(" "):
+    # After a full-width colon no space is written
+    wide = tr[k].endswith("：")
+    if en[k].startswith(" ") != tr[k].startswith(" ") or (en[k].endswith(" ") != tr[k].endswith(" ") and not wide):
         bad.append(f"{k}: leading or trailing space differs from English")
 for k in tr:
     if not k.startswith("@") and k not in en:

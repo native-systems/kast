@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="channel_connection">连接</string>
+    <string name="connected_title">Kast 已连接</string>
+    <string name="connected_text">正在接收消息</string>
+    <string name="call_with">与%1$s通话</string>
+    <string name="call_a_contact">联系人</string>
+    <string name="call_return">点按即可返回通话</string>
+    <string name="channel_metered">按流量计费的网络</string>
+    <string name="metered_title">Kast 在按流量计费的网络上已暂停</string>
+    <string name="metered_text">要使用此网络继续接收消息吗？</string>
+    <string name="metered_use">使用此网络</string>
+    <string name="metered_stay">保持暂停</string>
+    <string name="call_needs_android_10">通话功能需要 Android 10 或更高版本</string>
+    <string name="call_no_constant_rate">此手机无法以恒定码率编码通话</string>
+    <string name="microphone_unavailable">麦克风无法使用</string>
+    <string name="microphone_denied">Kast 未获准使用麦克风</string>
+    <string name="call_cannot">此手机无法通话：%1$s</string>
+    <string name="voice_not_in_call">通话期间无法使用</string>
+    <string name="voice_already">已在录音</string>
+    <string name="microphone_failed">无法使用麦克风</string>
+    <string name="file_too_large">文件过大：最大 8 MB</string>
+    <string name="file_unreadable">无法读取该文件</string>
+</resources>

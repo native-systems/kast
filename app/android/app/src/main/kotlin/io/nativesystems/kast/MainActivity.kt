@@ -274,6 +274,11 @@ class MainActivity : FlutterActivity() {
                         } catch (e: Exception) {
                             result.error("open", e.toString(), null)
                         }
+                        // The language chosen in the settings, for the texts of this side
+                        "setLanguage" -> {
+                            Texts.setLanguage(app, call.argument<String>("code"))
+                            result.success(null)
+                        }
                         "setSecure" -> {
                             secure = call.argument<Boolean>("on") ?: false
                             current.get()?.applySecure()
@@ -602,7 +607,7 @@ class MainActivity : FlutterActivity() {
                         "askMetered" -> {
                             manager.createNotificationChannel(
                                 NotificationChannel(
-                                    NETWORK_CHANNEL, "Metered networks",
+                                    NETWORK_CHANNEL, Texts.get(app, R.string.channel_metered),
                                     NotificationManager.IMPORTANCE_DEFAULT
                                 )
                             )
@@ -621,12 +626,12 @@ class MainActivity : FlutterActivity() {
                                 ASK_ID,
                                 NotificationCompat.Builder(app, NETWORK_CHANNEL)
                                     .setSmallIcon(R.drawable.ic_notification)
-                                    .setContentTitle("Kast is paused on a metered network")
-                                    .setContentText("Use this network to keep receiving messages?")
+                                    .setContentTitle(Texts.get(app, R.string.metered_title))
+                                    .setContentText(Texts.get(app, R.string.metered_text))
                                     .setContentIntent(open)
                                     .setAutoCancel(true)
-                                    .addAction(0, "Use this network", button(MeteredReceiver.ALLOW, 1))
-                                    .addAction(0, "Stay paused", button(MeteredReceiver.DENY, 2))
+                                    .addAction(0, Texts.get(app, R.string.metered_use), button(MeteredReceiver.ALLOW, 1))
+                                    .addAction(0, Texts.get(app, R.string.metered_stay), button(MeteredReceiver.DENY, 2))
                                     .build()
                             )
                             result.success(null)
@@ -683,7 +688,7 @@ class MainActivity : FlutterActivity() {
                         }
                         // Voice messages
                         "voiceStart" -> result.success(
-                            if (CallAudio.active()) "Not during a call" else VoiceNote.start(app)
+                            if (CallAudio.active()) Texts.get(app, R.string.voice_not_in_call) else VoiceNote.start(app)
                         )
                         "voiceLevel" -> result.success(VoiceNote.level())
                         "voiceStop" -> result.success(VoiceNote.stop())
@@ -820,12 +825,12 @@ class MainActivity : FlutterActivity() {
                 }
                 if (tooLarge) {
                     copy.delete()
-                    mapOf("error" to "That file is too large: 8 MB at most")
+                    mapOf("error" to Texts.get(applicationContext, R.string.file_too_large))
                 } else {
                     mapOf("path" to copy.path, "name" to name)
                 }
             } catch (e: Exception) {
-                mapOf("error" to "That file could not be read")
+                mapOf("error" to Texts.get(applicationContext, R.string.file_unreadable))
             }
             Handler(Looper.getMainLooper()).post { result.success(answer) }
         }.start()
