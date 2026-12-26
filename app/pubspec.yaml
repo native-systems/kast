@@ -30,6 +30,9 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  intl: ^0.20.3
   material_ui: ^1.1.0
 
   # The following adds the Cupertino Icons font to your application.
@@ -68,6 +71,8 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+  # The texts in lib/l10n/*.arb become lib/l10n/gen/ at every build
+  generate: true
   assets:
     - assets/welcome/network.jpg
     # Relay programs handed to the user; see assets/relay/README.md

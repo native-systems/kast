@@ -37,6 +37,7 @@ import 'backup.dart';
 import 'call.dart';
 import 'extra_layer.dart';
 import 'group_move.dart';
+import 'l10n.dart';
 import 'relay.dart';
 import 'relay_net.dart';
 import 'tor.dart';
@@ -1776,6 +1777,17 @@ class ChatEngine extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The setting: a language code such as 'fr', or 'system' to follow the
+  /// phone. On its own so that changing it redraws the whole app.
+  final language = ValueNotifier<String>('system');
+
+  Future<void> setLanguage(String value) async {
+    useLanguage(value);
+    language.value = value;
+    await _saveProfile();
+    notifyListeners();
+  }
+
   /// Whether a new message brings an archived conversation back to the main list
   bool unarchiveOnMessage = true;
 
@@ -2076,6 +2088,10 @@ class ChatEngine extends ChangeNotifier {
       'dark' => 'dark',
       _ => 'system',
     };
+    language.value = languages.contains(j['language'])
+        ? j['language'] as String
+        : 'system';
+    useLanguage(language.value);
     hidePresence = (j['hide_presence'] as bool?) ?? false;
     if (j['home_relay'] case final Map<String, dynamic> home) {
       homeRelayUrl = home['url'] as String?;
@@ -2165,6 +2181,7 @@ class ChatEngine extends ChangeNotifier {
     'share_contacts': shareContacts,
     'tap_links': tapLinks,
     'theme': theme.value,
+    'language': language.value,
     'hide_presence': hidePresence,
     'unarchive_on_message': unarchiveOnMessage,
     if (relaysOverTor) 'relays_over_tor': true,

@@ -16,6 +16,7 @@ import 'backup_page.dart';
 import 'call.dart';
 import 'chat_engine.dart';
 import 'extra_pages.dart';
+import 'l10n.dart';
 import 'links.dart';
 import 'logo.dart';
 import 'picture_clean.dart';
@@ -278,11 +279,17 @@ class _KastAppState extends State<KastApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
     valueListenable: engine.theme,
-    builder: (context, theme, _) => _app(theme),
+    builder: (context, theme, _) => ValueListenableBuilder(
+      valueListenable: engine.language,
+      builder: (context, language, _) => _app(theme, language),
+    ),
   );
 
-  Widget _app(String theme) => MaterialApp(
+  Widget _app(String theme, String language) => MaterialApp(
     title: 'Kast',
+    locale: resolveLanguage(language),
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
     navigatorKey: _navigator,
     debugShowCheckedModeBanner: false,
     theme: _theme(Brightness.light),
@@ -2460,10 +2467,59 @@ class SettingsPage extends StatelessWidget {
   String _meteredLabel() => _policyLabel(engine.meteredPolicy);
 
   static String _themeLabel(String theme) => switch (theme) {
-    'light' => 'Light',
-    'dark' => 'Dark',
-    _ => 'Same as the phone',
+    'light' => tr.themeLight,
+    'dark' => tr.themeDark,
+    _ => tr.themeSystem,
   };
+
+  static String _languageLabel(String language) =>
+      languageNames[language] ?? tr.languageSystem;
+
+  Future<void> _chooseLanguage(BuildContext context) async {
+    final scheme = Theme.of(context).colorScheme;
+    // Every page that is open, not this one alone
+    final root = Navigator.of(context, rootNavigator: true).context;
+    Widget option(BuildContext context, String value) {
+      final selected = engine.language.value == value;
+      return ListTile(
+        leading: Icon(
+          selected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+          color: selected ? scheme.primary : null,
+        ),
+        title: Text(_languageLabel(value)),
+        onTap: () => Navigator.of(context).pop(value),
+      );
+    }
+
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (context) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+                child: Text(
+                  tr.settingsLanguage,
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+              ),
+              option(context, 'system'),
+              for (final l in languages) option(context, l),
+              const SizedBox(height: 8),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (choice == null) return;
+    await engine.setLanguage(choice);
+    if (root.mounted) redrawAll(root);
+  }
 
   Future<void> _chooseTheme(BuildContext context) async {
     final scheme = Theme.of(context).colorScheme;
@@ -2491,7 +2547,7 @@ class SettingsPage extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
               child: Text(
-                'Theme',
+                tr.settingsTheme,
                 style: Theme.of(context).textTheme.titleLarge,
               ),
             ),
@@ -2999,10 +3055,18 @@ class SettingsPage extends StatelessWidget {
               ListTile(
                 contentPadding: pad,
                 leading: const Icon(Icons.palette_outlined),
-                title: const Text('Theme'),
+                title: Text(tr.settingsTheme),
                 subtitle: Text(_themeLabel(engine.theme.value)),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => _chooseTheme(context),
+              ),
+              ListTile(
+                contentPadding: pad,
+                leading: const Icon(Icons.language_outlined),
+                title: Text(tr.settingsLanguage),
+                subtitle: Text(_languageLabel(engine.language.value)),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _chooseLanguage(context),
               ),
               _section(context, 'Conversations'),
               SwitchListTile(
