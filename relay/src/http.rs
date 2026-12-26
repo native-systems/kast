@@ -279,6 +279,25 @@ impl Stream {
         let _ = self.tcp.set_read_timeout(read);
         let _ = self.tcp.set_write_timeout(write);
     }
+
+    /// Give the connection up when the client acknowledges nothing of what
+    /// was written to it for this long: see `gone_after`
+    pub fn gone_after(&self, limit: Duration) {
+        gone_after(&self.tcp, limit);
+    }
+}
+
+/// Have the system give a connection up when what was written to it stays
+/// unacknowledged for `limit`. A time limit on writing does not do this: a
+/// few bytes written to a client that vanished go into the system's buffer
+/// at once, and the system itself tries for a quarter of an hour before it
+/// says so. Nothing is sent for it, so a phone that is there and idle is not
+/// woken. On Linux; elsewhere the system's own patience applies.
+pub fn gone_after(tcp: &TcpStream, limit: Duration) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let _ = socket2::SockRef::from(tcp).set_tcp_user_timeout(Some(limit));
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let _ = (tcp, limit);
 }
 
 impl Read for Stream {

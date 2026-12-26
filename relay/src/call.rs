@@ -42,6 +42,10 @@ const PER_CHANNEL: usize = 4;
 pub const SILENCE: Duration = Duration::from_secs(60);
 /// How long a client may take to accept a frame
 pub const WRITE: Duration = Duration::from_secs(10);
+/// How long a client may leave what was sent to it unacknowledged before it
+/// is taken for gone. The app itself ends a call that was silent for 25
+/// seconds.
+pub const GONE: Duration = Duration::from_secs(30);
 /// How often a listener that is sent nothing is sent a ping
 const PING_EVERY: Duration = Duration::from_secs(10);
 

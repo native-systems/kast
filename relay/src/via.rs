@@ -127,6 +127,12 @@ impl Far {
         let _ = self.socket.set_read_timeout(read);
         let _ = self.socket.set_write_timeout(write);
     }
+
+    /// Give the connection up when the other relay acknowledges nothing of
+    /// what was written to it for this long
+    pub fn gone_after(&self, limit: Duration) {
+        crate::http::gone_after(&self.socket, limit);
+    }
 }
 
 impl Read for Far {

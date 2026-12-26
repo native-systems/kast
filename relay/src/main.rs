@@ -172,6 +172,11 @@ const GUESSES: u32 = 10;
 const GUESS_WINDOW: Duration = Duration::from_secs(60);
 /// How long a phone may take nothing of what its listening connection says
 const LISTEN_WRITE: Duration = Duration::from_secs(30);
+/// How long a phone may leave what its listening connection said
+/// unacknowledged before it is taken for gone. Longer than for a call: a
+/// phone in a pocket is out of reach for a while now and then, and finds
+/// what it missed when it comes back.
+const LISTEN_GONE: Duration = Duration::from_secs(120);
 
 /// Lock, also after a thread panicked while it held the lock: what one
 /// request broke must not stop all that come after it
@@ -758,6 +763,7 @@ fn handle_account(relay: &Arc<Relay>, req: Request, target: Account) -> Answer {
                 // Nothing is read from it; a phone that takes nothing of
                 // what is written for this long is gone
                 stream.timeouts(None, Some(LISTEN_WRITE));
+                stream.gone_after(LISTEN_GONE);
                 node.listen(&id, beat, &mut stream, |s, line| {
                     call::write_frame(s, call::TEXT, line.as_bytes())
                 });
@@ -839,6 +845,8 @@ fn pass_on(
             Ok(mut far) => {
                 let serve = move |mut near: http::Stream| {
                     let _passing = passing;
+                    near.gone_after(call::GONE);
+                    far.gone_after(call::GONE);
                     // A call's connection carries frames one way only. The
                     // side that is read sends all the time while the call
                     // lasts: the phone its sound, the other relay at least
@@ -963,6 +971,7 @@ fn call(relay: &Arc<Relay>, req: &Request, channel: &str, id: &str, side: u8, up
             // A phone in a call sends all the time, muted or not: one that
             // has sent nothing for this long is gone
             stream.timeouts(Some(call::SILENCE), Some(call::WRITE));
+            stream.gone_after(call::GONE);
             speaking.serve((channel, id, 1 - side), &mut stream);
         })
     } else {
@@ -971,6 +980,7 @@ fn call(relay: &Arc<Relay>, req: &Request, channel: &str, id: &str, side: u8, up
         };
         Box::new(move |mut stream| {
             stream.timeouts(None, Some(call::WRITE));
+            stream.gone_after(call::GONE);
             listening.serve(&mut stream);
         })
     };

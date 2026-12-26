@@ -1667,6 +1667,18 @@ fn a_client_that_takes_nothing_is_dropped() {
     assert_eq!((got.status, got.body.len()), (200, 5_000_000));
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn a_connection_is_told_how_long_to_wait_for_a_client_that_vanished() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let unset = socket2::SockRef::from(&tcp).tcp_user_timeout().unwrap();
+    assert_eq!(unset, None);
+    http::gone_after(&tcp, call::GONE);
+    let set = socket2::SockRef::from(&tcp).tcp_user_timeout().unwrap();
+    assert_eq!(set, Some(call::GONE));
+}
+
 #[test]
 fn writing_that_stalls_is_given_up() {
     use tokio::io::AsyncWrite;
