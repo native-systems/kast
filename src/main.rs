@@ -2177,26 +2177,53 @@ async fn fetch_picture(node: &Node, m: &Media, relay: Option<&RelayConf>) -> Any
         [b'R', b'I', b'F', b'F', ..] => "webp",
         _ => "bin",
     };
-    // Named by us, never by the sender
-    let name: String =
-        m.u.rsplit(['/', ':', ','])
-            .find(|part| part.len() >= 16)
-            .unwrap_or("picture")
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .take(32)
-            .collect();
-    std::fs::create_dir_all(&node.media_dir)?;
-    let path = match (m.t.as_str(), &m.f) {
-        // A file keeps its name, after ours and stripped of anything that
-        // could place it elsewhere
-        ("file", Some(given)) => {
-            node.media_dir.join(format!("{}-{}", &name[..name.len().min(8)], safe_name(given)))
-        }
-        _ => node.media_dir.join(format!("{name}.{ext}")),
+    // A file keeps its name, after ours and stripped of anything that could
+    // place it elsewhere
+    let given = match (m.t.as_str(), &m.f) {
+        ("file", Some(given)) => Some(given.as_str()),
+        _ => None,
     };
-    std::fs::write(&path, plain)?;
-    Ok(path)
+    save_received(&node.media_dir, &plain, ext, given)
+}
+
+/// Keep what a contact sent as a new file in `dir`, readable by its owner
+/// only. The name is ours: random, so that nothing the sender chose decides
+/// which file is written, and a file that is there is never written over.
+/// A file sent under a name keeps it after ours, reduced by `safe_name`.
+fn save_received(
+    dir: &std::path::Path,
+    plain: &[u8],
+    ext: &str,
+    given: Option<&str>,
+) -> AnyResult<PathBuf> {
+    use std::io::Write;
+    private_dir(dir)?;
+    for _ in 0..8 {
+        let mut raw = [0u8; 8];
+        getrandom::getrandom(&mut raw).map_err(|e| e.to_string())?;
+        let ours = data_encoding::HEXLOWER.encode(&raw);
+        let path = dir.join(match given {
+            Some(given) => format!("{ours}-{}", safe_name(given)),
+            None => format!("{ours}.{ext}"),
+        });
+        let mut options = std::fs::OpenOptions::new();
+        // Only ever a new file: not one that is there, nor where a link points
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(mut file) => {
+                file.write_all(plain)?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", path.display()).into()),
+        }
+    }
+    Err("no free name was found for what was received".into())
 }
 
 /// What to print for a message: its text, and for a picture where it was saved.
@@ -5501,6 +5528,60 @@ mod tests {
         relay_heard(&mut c, "bob", &word("off")).unwrap();
         assert!(c.relay.is_none() && c.relay_asked.is_none());
         assert!(relay_heard(&mut c, "bob", &word("off")).is_none());
+    }
+
+    #[test]
+    fn what_is_received_is_kept_under_a_name_of_ours_and_over_nothing() {
+        let mut raw = [0u8; 8];
+        getrandom::getrandom(&mut raw).unwrap();
+        let base = std::env::temp_dir()
+            .join(format!("kast-test-media-{}", data_encoding::HEXLOWER.encode(&raw)));
+        let dir = base.join("media");
+        let names = |dir: &std::path::Path| -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        // The same picture twice: two files, neither over the other
+        let first = save_received(&dir, b"one", "jpg", None).unwrap();
+        let second = save_received(&dir, b"two", "jpg", None).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(&first).unwrap(), b"one");
+        assert_eq!(std::fs::read(&second).unwrap(), b"two");
+        for path in [&first, &second] {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let (stem, ext) = name.split_once('.').unwrap();
+            assert!(stem.len() == 16 && stem.bytes().all(|b| b.is_ascii_hexdigit()), "{name}");
+            assert_eq!(ext, "jpg");
+            assert_eq!(path.parent(), Some(dir.as_path()));
+        }
+        // A file's own name comes after ours, and stays in the directory
+        for given in ["../../.ssh/authorized_keys", "/etc/passwd", ".bashrc", "a\\b\u{202e}gpj.exe"]
+        {
+            let path = save_received(&dir, b"file", "bin", Some(given)).unwrap();
+            assert_eq!(path.parent(), Some(dir.as_path()), "{given}");
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let (ours, theirs) = name.split_once('-').unwrap();
+            assert!(ours.len() == 16 && ours.bytes().all(|b| b.is_ascii_hexdigit()), "{name}");
+            assert!(
+                !theirs.contains(['/', '\\', '\u{202e}']) && !theirs.starts_with('.'),
+                "{name}"
+            );
+        }
+        assert_eq!(names(&dir).len(), 6);
+        assert_eq!(names(&base), ["media"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode =
+                |path: &std::path::Path| path.metadata().unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&first), 0o600);
+            assert_eq!(mode(&dir), 0o700);
+        }
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]
