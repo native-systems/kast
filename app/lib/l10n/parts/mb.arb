@@ -1,0 +1,788 @@
+{
+  "mbYouSentPgpKey": "You sent your OpenPGP public key",
+  "mbYouSentPostQuantumKey": "You sent your post-quantum public key",
+  "mbSentYouPgpKey": "{name} sent you an OpenPGP public key",
+  "@mbSentYouPgpKey": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mbSentYouPostQuantumKey": "{name} sent you a post-quantum public key",
+  "@mbSentYouPostQuantumKey": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mbYouInvitedToGroup": "You invited {name} to the group “{group}”",
+  "@mbYouInvitedToGroup": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "group": {
+        "type": "String"
+      }
+    }
+  },
+  "mbAddedYouToGroup": "{name} added you to the group “{group}”",
+  "@mbAddedYouToGroup": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "group": {
+        "type": "String"
+      }
+    }
+  },
+  "mbInvitedYouToGroup": "{name} invited you to the group “{group}”",
+  "@mbInvitedYouToGroup": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "group": {
+        "type": "String"
+      }
+    }
+  },
+  "mbDeclineInvite": "Decline",
+  "@mbDeclineInvite": {
+    "description": "Button: turn down an invitation to a group"
+  },
+  "mbJoining": "Joining…",
+  "@mbJoining": {
+    "description": "Button label while a group is being joined"
+  },
+  "mbJoin": "Join",
+  "@mbJoin": {
+    "description": "Button: accept an invitation to a group"
+  },
+  "mbNotSentExtraFailed": "Not sent: the extra encryption could not be applied",
+  "mbExtraCannotOpen": "This message could not be opened with the extra encryption",
+  "mbExtraNotSetUp": "{name} sent this with extra encryption that is not set up on this phone. Finish it under their details → Extra encryption, then ask them to send it again.",
+  "@mbExtraNotSetUp": {
+    "description": "\"Extra encryption\" is the name of a row on the contact details page",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mbMessageUnreadable": "This message could not be read",
+  "mbNotProtectedByExtra": "Not protected by the extra encryption",
+  "mbAddressNotOpened": "Kast does not open this address",
+  "mbOpenThisLink": "Open this link?",
+  "mbCopyLink": "Copy",
+  "@mbCopyLink": {
+    "description": "Button: copy the address of a link"
+  },
+  "mbCancel": "Cancel",
+  "@mbCancel": {
+    "description": "Button in a dialog"
+  },
+  "mbOpenLinkButton": "Open",
+  "@mbOpenLinkButton": {
+    "description": "Button: open the link (a verb)"
+  },
+  "mbLinkCopied": "Link copied",
+  "mbNoAppForLink": "No app could open this link",
+  "mbItLeadsTo": "It leads to",
+  "@mbItLeadsTo": {
+    "description": "Heading above the site name a link goes to"
+  },
+  "mbLongSiteName": "A long name is read from its end: the last parts say whose site it is.",
+  "mbNotHttps": "Not encrypted (http): others on the network can read and change what goes to and from this site.",
+  "mbForeignLetters": "This name has letters from outside the plain Latin alphabet, or stands for some (xn--). Such letters can look like others: make sure it is the site you mean.",
+  "mbWholeAddress": "The whole address",
+  "@mbWholeAddress": {
+    "description": "Heading above a link’s full address"
+  },
+  "mbOpensOutside": "It opens outside Kast: in your browser, or in another app that takes such addresses. The site sees this phone’s network address.",
+  "mbLatestMessages": "Latest messages",
+  "@mbLatestMessages": {
+    "description": "Tooltip: scroll to the newest messages"
+  },
+  "mbProtectionDirect": "End-to-end: X25519 key agreement, XChaCha20-Poly1305, signed with Ed25519",
+  "mbProtectionRecordKeys": "By the keys of the group’s records alone (XChaCha20-Poly1305), which a personal relay holds too: this group has no key of its own yet. Not signed per message.",
+  "mbProtectionGroupKey": "Sealed with the group’s key, which only its members hold (XChaCha20-Poly1305). Not signed per message: that it comes from this member rests on their record, which only they can write.",
+  "mbProtectionGroupKeyPlainBefore": "Sealed with the group’s key, which only its members hold (XChaCha20-Poly1305). Not signed per message: that it comes from this member rests on their record, which only they can write. The group had no key before it last moved: what was sent before then, or by a member who had not followed yet, had the keys of the records alone.",
+  "@mbProtectionGroupKeyPlainBefore": {
+    "description": "\"moved\": the group changed over to new network records"
+  },
+  "mbYou": "You",
+  "@mbYou": {
+    "description": "The user themself, as the author of a message or a member of a group"
+  },
+  "mbMessageGone": "Message no longer on this phone",
+  "mbReplyingToYourself": "Replying to yourself",
+  "mbReplyingTo": "Replying to {name}",
+  "@mbReplyingTo": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mbCancelReply": "Cancel reply",
+  "mbPictureCannotBeShown": "This picture cannot be shown",
+  "mbFetchingPicture": "Fetching picture…",
+  "mbPictureFetchFailed": "Could not fetch the picture. Tap to try again.",
+  "mbPictureOnVeilid": "Picture on the Veilid network. Tap to fetch it.",
+  "mbPictureOnRelay": "Picture held by a private relay. Tap to fetch it.",
+  "mbPictureOnServer": "Picture held by the server {host}, which its sender chose. It cannot be fetched.",
+  "@mbPictureOnServer": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "mbSavedToPictures": "Saved to Pictures/Kast",
+  "@mbSavedToPictures": {
+    "description": "\"Pictures/Kast\" is a folder path"
+  },
+  "mbPictureNotSaved": "The picture could not be saved",
+  "mbSaveToPhone": "Save to phone",
+  "mbRemovedFromGroup": "You were removed from this group",
+  "mbMembers": "{count, plural, =1{1 member} other{{count} members}}",
+  "@mbMembers": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "mbMembersAndInvited": "{count, plural, =1{1 member} other{{count} members}} · {waiting} invited",
+  "@mbMembersAndInvited": {
+    "description": "\"invited\": people who have been invited and have not joined yet",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "waiting": {
+        "type": "int"
+      }
+    }
+  },
+  "mbIdentityChanged": "Identity changed · new messages are blocked",
+  "mbInviteTaken": "Invite used by someone else · ask for a new one",
+  "mbInviteNotAccepted": "Invite not accepted yet",
+  "mbWaitingForNetwork": "Waiting for network",
+  "mbAwayRelayKeeps": "Away · their relay keeps messages for them",
+  "mbOnline": "Online",
+  "@mbOnline": {
+    "description": "Status of a contact who is reachable now"
+  },
+  "mbAwayMessagesWait": "Away · messages will wait for them",
+  "mbSizeBytes": "{count} bytes",
+  "@mbSizeBytes": {
+    "description": "File size",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "mbSizeKilobytes": "{size} kB",
+  "@mbSizeKilobytes": {
+    "description": "File size in kilobytes",
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "mbSizeMegabytes": "{size} MB",
+  "@mbSizeMegabytes": {
+    "description": "File size in megabytes",
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "mbSharedSecret": "Shared secret",
+  "mbPostQuantumKeys": "Post-quantum keys (ML-KEM-768)",
+  "mbOpenPgpKeys": "OpenPGP keys",
+  "mbOff": "Off",
+  "@mbOff": {
+    "description": "Extra encryption is not switched on"
+  },
+  "mbDiscardRecording": "Discard the recording",
+  "mbSendVoiceMessage": "Send the voice message",
+  "mbFetching": "Fetching…",
+  "mbFetchFailed": "Could not fetch. Tap to try again.",
+  "mbDurationTapToFetch": "{duration} · Tap to fetch",
+  "@mbDurationTapToFetch": {
+    "description": "Under a voice message: its length, then what a tap does",
+    "placeholders": {
+      "duration": {
+        "type": "String"
+      }
+    }
+  },
+  "mbFetchVoiceMessage": "Fetch the voice message",
+  "mbPause": "Pause",
+  "@mbPause": {
+    "description": "Tooltip: pause a voice message"
+  },
+  "mbPlay": "Play",
+  "@mbPlay": {
+    "description": "Tooltip: play a voice message"
+  },
+  "mbSavedToDownloads": "Saved to Downloads/Kast",
+  "@mbSavedToDownloads": {
+    "description": "\"Downloads/Kast\" is a folder path"
+  },
+  "mbFileNotSaved": "The file could not be saved",
+  "mbFileSent": "Sent",
+  "@mbFileSent": {
+    "description": "Under a file the user sent"
+  },
+  "mbTapToSave": "Tap to save",
+  "mbTapToFetch": "Tap to fetch",
+  "mbFileOnServer": "Held by the server {host}. Cannot be fetched.",
+  "@mbFileOnServer": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "mbCouldNotForward": "This could not be forwarded",
+  "mbReply": "Reply",
+  "@mbReply": {
+    "description": "Menu item (a verb)"
+  },
+  "mbCopyMessage": "Copy",
+  "@mbCopyMessage": {
+    "description": "Menu item: copy the message’s text"
+  },
+  "mbOpenLink": "Open link",
+  "@mbOpenLink": {
+    "description": "Menu item (a verb)"
+  },
+  "mbOpenLinkNamed": "Open link {link}",
+  "@mbOpenLinkNamed": {
+    "description": "Menu item when a message has several links; {link} is a shortened address",
+    "placeholders": {
+      "link": {
+        "type": "String"
+      }
+    }
+  },
+  "mbSaveToDownloads": "Save to Downloads",
+  "mbSaveToGallery": "Save to gallery",
+  "mbForward": "Forward",
+  "@mbForward": {
+    "description": "Menu item: send the message on to another conversation"
+  },
+  "mbShare": "Share",
+  "@mbShare": {
+    "description": "Menu item (a verb)"
+  },
+  "mbDetails": "Details",
+  "@mbDetails": {
+    "description": "Menu item: show details of a message"
+  },
+  "mbDeleteForMe": "Delete for me",
+  "mbDeleteForEveryone": "Delete for everyone",
+  "mbMessageCopied": "Message copied",
+  "mbSavedTo": "Saved to {place}",
+  "@mbSavedTo": {
+    "description": "{place} is a folder path",
+    "placeholders": {
+      "place": {
+        "type": "String"
+      }
+    }
+  },
+  "mbCouldNotShare": "This could not be shared",
+  "mbDeleteForEveryoneQuestion": "Delete for everyone?",
+  "mbDeleteForEveryoneGroup": "The message is removed here, and a request to remove it is sent. The members may already have read or copied it, and an app that is not Kast, or an older Kast, may ignore the request.",
+  "mbDeleteForEveryoneContact": "The message is removed here, and a request to remove it is sent. {name} may already have read or copied it, and an app that is not Kast, or an older Kast, may ignore the request.",
+  "@mbDeleteForEveryoneContact": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mbDelete": "Delete",
+  "@mbDelete": {
+    "description": "Button that confirms a deletion"
+  },
+  "mbConnectToDelete": "Connect first to delete it for everyone",
+  "mbCloseMenu": "Close the menu",
+  "mbRemoveReaction": "Remove {emoji}",
+  "@mbRemoveReaction": {
+    "description": "Screen reader label: take back this emoji reaction",
+    "placeholders": {
+      "emoji": {
+        "type": "String"
+      }
+    }
+  },
+  "mbReact": "React {emoji}",
+  "@mbReact": {
+    "description": "Screen reader label: react with this emoji (a verb)",
+    "placeholders": {
+      "emoji": {
+        "type": "String"
+      }
+    }
+  },
+  "mbMoreReactions": "More reactions",
+  "mbDetailsSent": "Sent",
+  "@mbDetailsSent": {
+    "description": "Label above the date and time a message was sent"
+  },
+  "mbDetailsSentBy": "Sent by {name}",
+  "@mbDetailsSentBy": {
+    "description": "Label above the date and time a message was sent",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mbNumberInConversation": "Number in the conversation",
+  "@mbNumberInConversation": {
+    "description": "Label above the message’s sequence number"
+  },
+  "mbStatus": "Status",
+  "mbNotSent": "Not sent",
+  "mbReadByTheirApp": "Read by their app",
+  "mbStoredWaiting": "Stored on the network, waiting for them",
+  "mbBeingSent": "Being sent",
+  "mbHowItTravelled": "How it travelled",
+  "mbReactions": "Reactions",
+  "mbReactionYou": "{emoji} You",
+  "@mbReactionYou": {
+    "description": "In a list of reactions: the user’s own emoji",
+    "placeholders": {
+      "emoji": {
+        "type": "String"
+      }
+    }
+  },
+  "mbEncryption": "Encryption",
+  "@mbEncryption": {
+    "description": "Heading"
+  },
+  "mbExtraEncryption": "Extra encryption",
+  "mbNoneExpected": "None, although it was expected",
+  "@mbNoneExpected": {
+    "description": "Extra encryption of a message"
+  },
+  "mbFailed": "Failed",
+  "@mbFailed": {
+    "description": "Extra encryption of a message"
+  },
+  "mbUsedBySender": "Used by the sender, not set up on this phone",
+  "mbNone": "None",
+  "@mbNone": {
+    "description": "Extra encryption of a message"
+  },
+  "mbVoiceMessage": "Voice message",
+  "mbFile": "File",
+  "mbPicture": "Picture",
+  "mbHeld": "Held",
+  "@mbHeld": {
+    "description": "Label: where an attachment is stored"
+  },
+  "mbHeldOnVeilid": "On the Veilid network, encrypted with its own key",
+  "mbHeldByRelay": "By your private relay, encrypted with its own key",
+  "mbHeldByServer": "By {host}, encrypted with its own key",
+  "@mbHeldByServer": {
+    "description": "Where an attachment is held; {host} is a server",
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "mbMessageDetails": "Message details",
+  "mbDone": "Done",
+  "@mbDone": {
+    "description": "Button that closes a dialog"
+  },
+  "mbContactDeleted": "That contact was deleted",
+  "mbInvitationSentAgain": "Invitation sent again to {name}",
+  "@mbInvitationSentAgain": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mbAllContactsInGroup": "All your contacts are already in this group",
+  "mbAddMembers": "Add members",
+  "mbJoinNextTime": "They join the next time they are connected.",
+  "mbInvite": "Invite",
+  "@mbInvite": {
+    "description": "Button: invite the chosen contacts (a verb)"
+  },
+  "mbSafetyCode": "Safety code",
+  "mbAvailableOnceAccepted": "Available once {name} has accepted",
+  "@mbAvailableOnceAccepted": {
+    "description": "Shown in place of the safety code",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mbCompareCode": "Compare this with the code {name} sees, in person or on a call. If they match, nobody is sitting between you.",
+  "@mbCompareCode": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mbConversation": "Conversation",
+  "@mbConversation": {
+    "description": "Heading"
+  },
+  "mbNameTheyUse": "The name they use",
+  "mbUseIt": "Use it",
+  "@mbUseIt": {
+    "description": "Button: use the name the contact gives themself"
+  },
+  "mbAdded": "Added",
+  "@mbAdded": {
+    "description": "Label above the date a contact was added"
+  },
+  "mbBeforeRecorded": "Before this was recorded",
+  "@mbBeforeRecorded": {
+    "description": "Stands for a date that is not known"
+  },
+  "mbMessagesOnPhone": "Messages on this phone",
+  "mbSentReceived": "{sent} sent, {received} received",
+  "@mbSentReceived": {
+    "description": "Numbers of messages",
+    "placeholders": {
+      "sent": {
+        "type": "int"
+      },
+      "received": {
+        "type": "int"
+      }
+    }
+  },
+  "mbShowInvite": "Show invite",
+  "mbEndToEnd": "End-to-end encryption",
+  "mbEndToEndDetail": "X25519 key agreement, XChaCha20-Poly1305, each message signed with Ed25519",
+  "mbExtraNotFullySetUp": "{kind} · not fully set up",
+  "@mbExtraNotFullySetUp": {
+    "description": "{kind} is the kind of extra encryption, e.g. “Shared secret”",
+    "placeholders": {
+      "kind": {
+        "type": "String"
+      }
+    }
+  },
+  "mbRelay": "Relay",
+  "mbRelayInUseYours": "In use: your relay",
+  "mbRelayInUse": "In use: {host}",
+  "@mbRelayInUse": {
+    "description": "The relay in use",
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "mbRelayOffered": "Offered, waiting for {name}",
+  "@mbRelayOffered": {
+    "description": "A relay has been offered to the contact",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mbOfferTor": "{name} offers {address}. This phone would reach it through Tor.",
+  "@mbOfferTor": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "address": {
+        "type": "String"
+      }
+    }
+  },
+  "mbOfferPlainTor": "{name} offers {address}, which is not HTTPS. This phone would reach it through Tor.",
+  "@mbOfferPlainTor": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "address": {
+        "type": "String"
+      }
+    }
+  },
+  "mbOfferSeesRelay": "{name} offers {address}. That server would see your relay’s network address.",
+  "@mbOfferSeesRelay": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "address": {
+        "type": "String"
+      }
+    }
+  },
+  "mbOfferPlainSeesRelay": "{name} offers {address}, which is not HTTPS. That server would see your relay’s network address.",
+  "@mbOfferPlainSeesRelay": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "address": {
+        "type": "String"
+      }
+    }
+  },
+  "mbOfferSeesPhone": "{name} offers {address}. That server would see this phone’s network address.",
+  "@mbOfferSeesPhone": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "address": {
+        "type": "String"
+      }
+    }
+  },
+  "mbOfferPlainSeesPhone": "{name} offers {address}, which is not HTTPS. That server would see this phone’s network address.",
+  "@mbOfferPlainSeesPhone": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "address": {
+        "type": "String"
+      }
+    }
+  },
+  "mbNoRelay": "None: pictures and files go over Veilid, and no calls",
+  "mbAnswerOffer": "Answer",
+  "@mbAnswerOffer": {
+    "description": "Button: reply to a relay offer (a verb)"
+  },
+  "mbYourPublicKey": "Your public key in this conversation",
+  "mbYourPublicKeyCopied": "Your public key in this conversation copied",
+  "mbTheirPublicKey": "{name}’s public key",
+  "@mbTheirPublicKey": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mbTheirPublicKeyCopied": "{name}’s public key copied",
+  "@mbTheirPublicKeyCopied": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mbConversationRecord": "Conversation record",
+  "@mbConversationRecord": {
+    "description": "“record”: an entry on the network that holds the conversation"
+  },
+  "mbConversationRecordCopied": "Conversation record copied",
+  "mbRemoveMemberQuestion": "Remove {name}?",
+  "@mbRemoveMemberQuestion": {
+    "description": "Title: remove a member from a group",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mbRemoveMemberBody": "{name} keeps what they already received. The group then moves to new keys that {name} is not given, so they can read nothing that follows. Each member follows the next time they are connected; until then, their messages can still be read by {name}.",
+  "@mbRemoveMemberBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mbRemove": "Remove",
+  "@mbRemove": {
+    "description": "Button: remove a member from a group"
+  },
+  "mbConnectToRemove": "Connect first to remove a member",
+  "mbMembersHeading": "Members",
+  "@mbMembersHeading": {
+    "description": "Heading"
+  },
+  "mbCreatedTheGroup": "Created the group",
+  "@mbCreatedTheGroup": {
+    "description": "Under a member’s name: they made the group"
+  },
+  "mbLeftTheGroup": "Left the group",
+  "@mbLeftTheGroup": {
+    "description": "Under a member’s name"
+  },
+  "mbRemoveFromGroup": "Remove from the group",
+  "mbInvitedNotJoined": "Invited, not joined yet",
+  "mbSendAgain": "Send again",
+  "mbNamesYouHave": "The members see each other under the names you have for them as contacts.",
+  "mbNamesFromCreator": "The names of the members are given by the group’s creator, and nothing checks them. Only a member shown with a contact’s picture or colours is known to be that contact; a name alone does not make someone the person you know by it.",
+  "mbGroupHeading": "Group",
+  "@mbGroupHeading": {
+    "description": "Heading"
+  },
+  "mbCreated": "Created",
+  "@mbCreated": {
+    "description": "Label above the date the group was created"
+  },
+  "mbJoined": "Joined",
+  "@mbJoined": {
+    "description": "Label above the date the user joined the group"
+  },
+  "mbSealedWithGroupKey": "Sealed with the group’s key",
+  "mbSealedDetail": "Messages, pictures, files and the members’ names are sealed with a key only the members hold; a relay cannot read them. When someone leaves or is removed, the group moves to new records and a new key. Messages are not signed one by one, and extra encryption does not apply.",
+  "mbRecordKeysOnly": "Protected by record keys only",
+  "mbRecordKeysOnlyDetail": "This group was made before groups had a key of their own: whoever holds its records’ keys, such as a personal relay, can read it. It moves to new keys once its creator’s app opens it.",
+  "mbYourGroupRecord": "Your record in this group",
+  "@mbYourGroupRecord": {
+    "description": "“record”: the user’s own entry on the network"
+  },
+  "mbYourGroupRecordCopied": "Your record in this group copied",
+  "mbMemberRecord": "{name}’s record",
+  "@mbMemberRecord": {
+    "description": "“record”: the member’s entry on the network",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mbMemberRecordCopied": "{name}’s record copied",
+  "@mbMemberRecordCopied": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mbGroupDetails": "Group details",
+  "@mbGroupDetails": {
+    "description": "Page title"
+  },
+  "mbContactDetails": "Contact details",
+  "@mbContactDetails": {
+    "description": "Page title"
+  },
+  "mbChangePicture": "Change picture",
+  "mbRename": "Rename",
+  "@mbRename": {
+    "description": "Tooltip (a verb)"
+  },
+  "mbUnarchive": "Unarchive",
+  "@mbUnarchive": {
+    "description": "Verb: bring a conversation back from the archive"
+  },
+  "mbArchive": "Archive",
+  "@mbArchive": {
+    "description": "Verb: put a conversation in the archive"
+  },
+  "mbDeleteGroup": "Delete group",
+  "mbDeleteContact": "Delete contact",
+  "mbPictureChanged": "Picture changed. Your contacts receive it shortly.",
+  "mbPictureRemoved": "Picture removed",
+  "mbNameSaved": "Name saved",
+  "mbYourProfile": "Your profile",
+  "mbRemovePicture": "Remove picture",
+  "mbYourName": "Your name",
+  "@mbYourName": {
+    "description": "Label of the name field"
+  },
+  "mbSaveName": "Save name",
+  "mbProfileNote": "Your name and picture are sent to each of your contacts inside your encrypted conversations, and to nobody else. Contacts keep the name they gave you unless they choose yours. Group members see you under the name the group’s creator uses for you.",
+  "mbRinging": "Ringing…",
+  "@mbRinging": {
+    "description": "An outgoing call is ringing"
+  },
+  "mbIncomingCall": "Incoming call",
+  "mbConnecting": "Connecting…",
+  "mbReconnecting": "Reconnecting…",
+  "mbBackToConversations": "Back to conversations",
+  "mbCallEnded": "Call ended",
+  "mbCallEncryptedThrough": "Encrypted end to end · through {host}",
+  "@mbCallEncryptedThrough": {
+    "description": "{host} is the relay the call goes through",
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "mbDeclineCall": "Decline",
+  "@mbDeclineCall": {
+    "description": "Button: reject an incoming call"
+  },
+  "mbAnswerCall": "Answer",
+  "@mbAnswerCall": {
+    "description": "Button: pick up an incoming call"
+  },
+  "mbUnmute": "Unmute",
+  "@mbUnmute": {
+    "description": "Call button: switch the microphone back on"
+  },
+  "mbMute": "Mute",
+  "@mbMute": {
+    "description": "Call button: switch the microphone off"
+  },
+  "mbHangUp": "Hang up",
+  "mbSpeaker": "Speaker",
+  "@mbSpeaker": {
+    "description": "Call button: loudspeaker"
+  },
+  "mbCallingName": "Calling {name}…",
+  "@mbCallingName": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mbIncomingCallFrom": "Incoming call from {name}",
+  "@mbIncomingCallFrom": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mbConnectingTo": "Connecting to {name}…",
+  "@mbConnectingTo": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mbNameReconnecting": "{name} · reconnecting…",
+  "@mbNameReconnecting": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mbReturnToCall": "Return to call"
+}

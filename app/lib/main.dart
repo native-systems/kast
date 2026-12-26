@@ -4143,24 +4143,25 @@ String? _noticeOf(Conversation conv, ChatMessage m) {
   if (m.broken) return null;
   final key = m.keyLabel;
   if (key != null) {
-    final kind = key.startsWith('OpenPGP')
-        ? 'OpenPGP public key'
-        : 'post-quantum public key';
-    return m.mine
-        ? 'You sent your $kind'
-        : '${m.from ?? conv.name} sent you '
-              '${kind.startsWith('O') ? 'an' : 'a'} $kind';
+    final pgp = key.startsWith('OpenPGP');
+    if (m.mine) {
+      return pgp ? tr.mbYouSentPgpKey : tr.mbYouSentPostQuantumKey;
+    }
+    final sender = m.from ?? conv.name;
+    return pgp
+        ? tr.mbSentYouPgpKey(sender)
+        : tr.mbSentYouPostQuantumKey(sender);
   }
   // An invitation is told by the mark the engine puts on one, never by
   // what a message says: its text is then the group's name, one clean line
   final gid = m.invite;
   if (gid != null) {
     return m.mine
-        ? 'You invited ${conv.name} to the group “${m.text}”'
+        ? tr.mbYouInvitedToGroup(conv.name, m.text)
         // One from a version that joined at once has nothing left to answer
         : gid.isEmpty
-        ? '${conv.name} added you to the group “${m.text}”'
-        : '${conv.name} invited you to the group “${m.text}”';
+        ? tr.mbAddedYouToGroup(conv.name, m.text)
+        : tr.mbInvitedYouToGroup(conv.name, m.text);
   }
   return null;
 }
@@ -4207,12 +4208,12 @@ class _InviteAnswerState extends State<_InviteAnswer> {
           onPressed: _joining
               ? null
               : () => widget.engine.declineGroup(widget.conv, widget.gid),
-          child: const Text('Decline'),
+          child: Text(tr.mbDeclineInvite),
         ),
         const SizedBox(width: 8),
         FilledButton.tonal(
           onPressed: _joining ? null : _join,
-          child: Text(_joining ? 'Joining…' : 'Join'),
+          child: Text(_joining ? tr.mbJoining : tr.mbJoin),
         ),
       ],
     ),
@@ -4285,14 +4286,10 @@ class _Bubble extends StatelessWidget {
 
   /// The words in the bubble: the text, or what stands in for it
   String get _shown => switch (message.extra) {
-    'failed' when message.mine =>
-      'Not sent: the extra encryption could not be applied',
-    'failed' => 'This message could not be opened with the extra encryption',
-    'notset' =>
-      '${conv.name} sent this with extra encryption that is not set up on '
-          'this phone. Finish it under their details → Extra encryption, '
-          'then ask them to send it again.',
-    'unreadable' => 'This message could not be read',
+    'failed' when message.mine => tr.mbNotSentExtraFailed,
+    'failed' => tr.mbExtraCannotOpen,
+    'notset' => tr.mbExtraNotSetUp(conv.name),
+    'unreadable' => tr.mbMessageUnreadable,
     _ => message.keyLabel ?? message.text,
   };
 
@@ -4473,7 +4470,7 @@ class _Bubble extends StatelessWidget {
                 ),
                 const SizedBox(width: 4),
                 Text(
-                  'Not protected by the extra encryption',
+                  tr.mbNotProtectedByExtra,
                   style: text.labelSmall?.copyWith(color: scheme.error),
                 ),
               ],
@@ -4532,28 +4529,27 @@ Future<void> _openLink(
   final target = linkTarget(url);
   if (target == null) {
     // Not underlined in a message either: where it leads cannot be said
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Kast does not open this address')),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(tr.mbAddressNotOpened)));
     return;
   }
   final choice = await showDialog<String>(
     context: context,
     builder: (context) => AlertDialog(
-      title: const Text('Open this link?'),
+      title: Text(tr.mbOpenThisLink),
       content: _LinkQuestion(url: url, target: target),
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop('copy'),
-          child: const Text('Copy'),
+          child: Text(tr.mbCopyLink),
         ),
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
+          child: Text(tr.mbCancel),
         ),
         FilledButton(
           onPressed: () => Navigator.of(context).pop('open'),
-          child: const Text('Open'),
+          child: Text(tr.mbOpenLinkButton),
         ),
       ],
     ),
@@ -4562,13 +4558,12 @@ Future<void> _openLink(
     await Clipboard.setData(ClipboardData(text: url));
     if (context.mounted) {
       ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Link copied')));
+          .showSnackBar(SnackBar(content: Text(tr.mbLinkCopied)));
     }
   } else if (choice == 'open') {
     if (!await engine.openLink(url) && context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No app could open this link')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(tr.mbNoAppForLink)));
     }
   }
 }
@@ -4608,7 +4603,7 @@ class _LinkQuestionState extends State<_LinkQuestion> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('It leads to', style: faint),
+          Text(tr.mbItLeadsTo, style: faint),
           const SizedBox(height: 2),
           Text(
             target.hostAndPort,
@@ -4617,31 +4612,18 @@ class _LinkQuestionState extends State<_LinkQuestion> {
           ),
           if (target.host.length > 40) ...[
             const SizedBox(height: 4),
-            Text(
-              'A long name is read from its end: the last parts say whose '
-              'site it is.',
-              style: faint,
-            ),
+            Text(tr.mbLongSiteName, style: faint),
           ],
           if (!target.secure) ...[
             const SizedBox(height: 4),
-            Text(
-              'Not encrypted (http): others on the network can read and '
-              'change what goes to and from this site.',
-              style: warning,
-            ),
+            Text(tr.mbNotHttps, style: warning),
           ],
           if (target.foreign) ...[
             const SizedBox(height: 4),
-            Text(
-              'This name has letters from outside the plain Latin alphabet, '
-              'or stands for some (xn--). Such letters can look like '
-              'others: make sure it is the site you mean.',
-              style: warning,
-            ),
+            Text(tr.mbForeignLetters, style: warning),
           ],
           const SizedBox(height: 14),
-          Text('The whole address', style: faint),
+          Text(tr.mbWholeAddress, style: faint),
           const SizedBox(height: 2),
           ConstrainedBox(
             constraints: const BoxConstraints(maxHeight: 132),
@@ -4659,12 +4641,7 @@ class _LinkQuestionState extends State<_LinkQuestion> {
             ),
           ),
           const SizedBox(height: 14),
-          Text(
-            'It opens outside Kast: in your browser, or in another app that '
-            'takes such addresses. The site sees this phone’s network '
-            'address.',
-            style: faint,
-          ),
+          Text(tr.mbOpensOutside, style: faint),
         ],
       ),
     );
@@ -4981,7 +4958,7 @@ class _LatestButton extends StatelessWidget {
               elevation: 2,
               clipBehavior: Clip.antiAlias,
               child: IconButton(
-                tooltip: 'Latest messages',
+                tooltip: tr.mbLatestMessages,
                 icon: const Icon(Icons.keyboard_arrow_down_rounded),
                 onPressed: onTap,
               ),
@@ -5001,25 +4978,19 @@ class _LatestButton extends StatelessWidget {
 String messageProtection(Conversation conv) {
   final group = conv.group;
   if (group == null) {
-    return 'End-to-end: X25519 key agreement, XChaCha20-Poly1305, signed '
-        'with Ed25519';
+    return tr.mbProtectionDirect;
   }
   if (group.key == null) {
-    return 'By the keys of the group’s records alone (XChaCha20-Poly1305), '
-        'which a personal relay holds too: this group has no key of its own '
-        'yet. Not signed per message.';
+    return tr.mbProtectionRecordKeys;
   }
-  return 'Sealed with the group’s key, which only its members hold '
-      '(XChaCha20-Poly1305). Not signed per message: that it comes from '
-      'this member rests on their record, which only they can write.'
-      '${group.plainBefore ? ' The group had no key before it last moved: '
-                'what was sent before then, or by a member who had not '
-                'followed yet, had the keys of the records alone.' : ''}';
+  return group.plainBefore
+      ? tr.mbProtectionGroupKeyPlainBefore
+      : tr.mbProtectionGroupKey;
 }
 
 /// Whose message it is, in words
 String _author(Conversation conv, bool mine, String? from) => mine
-    ? 'You'
+    ? tr.mbYou
     : from != null
     ? memberLabel(from)
     : conv.name;
@@ -5085,7 +5056,7 @@ class _Quote extends StatelessWidget {
               ),
             ),
             Text(
-              target?.summary ?? 'Message no longer on this phone',
+              target?.summary ?? tr.mbMessageGone,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: text.bodySmall?.copyWith(
@@ -5128,8 +5099,8 @@ class _ReplyStrip extends StatelessWidget {
               children: [
                 Text(
                   message.mine
-                      ? 'Replying to yourself'
-                      : 'Replying to ${_author(conv, false, message.from)}',
+                      ? tr.mbReplyingToYourself
+                      : tr.mbReplyingTo(_author(conv, false, message.from)),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: text.labelMedium?.copyWith(
@@ -5149,7 +5120,7 @@ class _ReplyStrip extends StatelessWidget {
             ),
           ),
           IconButton(
-            tooltip: 'Cancel reply',
+            tooltip: tr.mbCancelReply,
             visualDensity: VisualDensity.compact,
             icon: const Icon(Icons.close),
             onPressed: onCancel,
@@ -5300,7 +5271,7 @@ class _Picture extends StatelessWidget {
           errorBuilder: (context, _, _) => _note(
             context,
             const Icon(Icons.broken_image_outlined),
-            'This picture cannot be shown',
+            tr.mbPictureCannotBeShown,
           ),
         ),
       );
@@ -5312,7 +5283,7 @@ class _Picture extends StatelessWidget {
           height: 22,
           child: CircularProgressIndicator(strokeWidth: 2.5),
         ),
-        'Fetching picture…',
+        tr.mbFetchingPicture,
       );
     } else {
       child = InkWell(
@@ -5321,13 +5292,12 @@ class _Picture extends StatelessWidget {
           context,
           Icon(message.fetchFailed ? Icons.refresh : Icons.download_outlined),
           message.fetchFailed
-              ? 'Could not fetch the picture. Tap to try again.'
+              ? tr.mbPictureFetchFailed
               : message.overVeilid
-              ? 'Picture on the Veilid network. Tap to fetch it.'
+              ? tr.mbPictureOnVeilid
               : message.overRelay
-              ? 'Picture held by a private relay. Tap to fetch it.'
-              : 'Picture held by the server ${message.mediaHost}, which its '
-                    'sender chose. It cannot be fetched.',
+              ? tr.mbPictureOnRelay
+              : tr.mbPictureOnServer(message.mediaHost),
         ),
       );
     }
@@ -5359,9 +5329,7 @@ class _PictureViewState extends State<_PictureView> {
     setState(() => _saving = false);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(
-          saved ? 'Saved to Pictures/Kast' : 'The picture could not be saved',
-        ),
+        content: Text(saved ? tr.mbSavedToPictures : tr.mbPictureNotSaved),
       ),
     );
   }
@@ -5379,7 +5347,7 @@ class _PictureViewState extends State<_PictureView> {
       scrolledUnderElevation: 0,
       actions: [
         IconButton(
-          tooltip: 'Save to phone',
+          tooltip: tr.mbSaveToPhone,
           icon: const Icon(Icons.download_outlined),
           onPressed: _saving ? null : _save,
         ),
@@ -5397,7 +5365,7 @@ class _PictureViewState extends State<_PictureView> {
 (String, bool) _presenceOf(ChatEngine engine, Conversation conv) {
   final group = conv.group;
   if (group != null) {
-    if (group.closed) return ('You were removed from this group', false);
+    if (group.closed) return (tr.mbRemovedFromGroup, false);
     final waiting = group.invited.length;
     // Members still on their way to the group's new records count too
     final count =
@@ -5405,35 +5373,34 @@ class _PictureViewState extends State<_PictureView> {
         group.old.length +
         1;
     return (
-      '$count ${count == 1 ? 'member' : 'members'}'
-          '${waiting > 0 ? ' · $waiting invited' : ''}',
+      waiting > 0
+          ? tr.mbMembersAndInvited(count, waiting)
+          : tr.mbMembers(count),
       false,
     );
   }
   if (conv.identityChanged) {
-    return ('Identity changed · new messages are blocked', false);
+    return (tr.mbIdentityChanged, false);
   }
   if (conv.inviteTaken) {
     // The inviter talks to whoever used the code first: nothing sent from
     // here would reach them
-    return ('Invite used by someone else · ask for a new one', false);
+    return (tr.mbInviteTaken, false);
   }
-  if (!conv.peerJoined) return ('Invite not accepted yet', false);
-  if (engine.link != Link.online) return ('Waiting for network', false);
+  if (!conv.peerJoined) return (tr.mbInviteNotAccepted, false);
+  if (engine.link != Link.online) return (tr.mbWaitingForNetwork, false);
   if (conv.peerRoute != null) {
     // A relay answers for a phone that is away, and says so
-    return conv.peerHeld
-        ? ('Away · their relay keeps messages for them', false)
-        : ('Online', true);
+    return conv.peerHeld ? (tr.mbAwayRelayKeeps, false) : (tr.mbOnline, true);
   }
-  return ('Away · messages will wait for them', false);
+  return (tr.mbAwayMessagesWait, false);
 }
 
 String _size(int bytes) => bytes < 1000
-    ? '$bytes bytes'
+    ? tr.mbSizeBytes(bytes)
     : bytes < 1000000
-    ? '${(bytes / 1000).toStringAsFixed(bytes < 10000 ? 1 : 0)} kB'
-    : '${(bytes / 1000000).toStringAsFixed(1)} MB';
+    ? tr.mbSizeKilobytes((bytes / 1000).toStringAsFixed(bytes < 10000 ? 1 : 0))
+    : tr.mbSizeMegabytes((bytes / 1000000).toStringAsFixed(1));
 
 /// A date and time to the second
 String _exactWhen(BuildContext context, int ts) {
@@ -5444,10 +5411,10 @@ String _exactWhen(BuildContext context, int ts) {
 }
 
 String _extraName(String? kind) => switch (kind) {
-  'psk' => 'Shared secret',
-  'mlkem' => 'Post-quantum keys (ML-KEM-768)',
-  'pgp' => 'OpenPGP keys',
-  _ => 'Off',
+  'psk' => tr.mbSharedSecret,
+  'mlkem' => tr.mbPostQuantumKeys,
+  'pgp' => tr.mbOpenPgpKeys,
+  _ => tr.mbOff,
 };
 
 /// A file sent or received: its name and size, fetched and saved on tap
@@ -5478,7 +5445,7 @@ class _RecordingBar extends StatelessWidget {
     return Row(
       children: [
         IconButton(
-          tooltip: 'Discard the recording',
+          tooltip: tr.mbDiscardRecording,
           icon: const Icon(Icons.delete_outline),
           onPressed: onCancel,
         ),
@@ -5513,7 +5480,7 @@ class _RecordingBar extends StatelessWidget {
         ),
         const SizedBox(width: 6),
         IconButton.filled(
-          tooltip: 'Send the voice message',
+          tooltip: tr.mbSendVoiceMessage,
           icon: const Icon(Icons.send_rounded),
           onPressed: onSend,
         ),
@@ -5557,10 +5524,10 @@ class _VoiceTile extends StatelessWidget {
             final note = message.file != null
                 ? _mmss(here ? now.posMs : total)
                 : message.fetching
-                ? 'Fetching…'
+                ? tr.mbFetching
                 : message.fetchFailed
-                ? 'Could not fetch. Tap to try again.'
-                : '${_mmss(total)} · Tap to fetch';
+                ? tr.mbFetchFailed
+                : tr.mbDurationTapToFetch(_mmss(total));
             return Row(
               children: [
                 message.fetching
@@ -5577,10 +5544,10 @@ class _VoiceTile extends StatelessWidget {
                       )
                     : IconButton(
                         tooltip: message.file == null
-                            ? 'Fetch the voice message'
+                            ? tr.mbFetchVoiceMessage
                             : here && now.playing
-                            ? 'Pause'
-                            : 'Play',
+                            ? tr.mbPause
+                            : tr.mbPlay,
                         icon: Icon(
                           message.file == null
                               ? Icons.download_outlined
@@ -5661,9 +5628,7 @@ class _FileTile extends StatelessWidget {
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(
-            saved ? 'Saved to Downloads/Kast' : 'The file could not be saved',
-          ),
+          content: Text(saved ? tr.mbSavedToDownloads : tr.mbFileNotSaved),
         ),
       );
     }
@@ -5676,14 +5641,14 @@ class _FileTile extends StatelessWidget {
     final mine = message.mine;
     final fg = mine ? scheme.onPrimary : scheme.onSurface;
     final state = message.file != null
-        ? (mine ? 'Sent' : 'Tap to save')
+        ? (mine ? tr.mbFileSent : tr.mbTapToSave)
         : message.fetching
-        ? 'Fetching…'
+        ? tr.mbFetching
         : message.fetchFailed
-        ? 'Could not fetch. Tap to try again.'
+        ? tr.mbFetchFailed
         : message.overVeilid || message.overRelay
-        ? 'Tap to fetch'
-        : 'Held by the server ${message.mediaHost}. Cannot be fetched.';
+        ? tr.mbTapToFetch
+        : tr.mbFileOnServer(message.mediaHost);
     return ClipRRect(
       borderRadius: shape,
       child: Material(
@@ -5768,9 +5733,7 @@ Future<void> _forward(
   final messenger = ScaffoldMessenger.of(context);
   final shared = await engine.forwardCopy(message);
   if (shared == null) {
-    messenger.showSnackBar(
-      const SnackBar(content: Text('This could not be forwarded')),
-    );
+    messenger.showSnackBar(SnackBar(content: Text(tr.mbCouldNotForward)));
     return;
   }
   final chosen = await navigator.push(
@@ -5817,32 +5780,34 @@ Future<void> _messageMenu(
     reaction: message.myReaction,
     reactions: said && onReply != null,
     actions: [
-      if (said && onReply != null) ('reply', Icons.reply, 'Reply'),
+      if (said && onReply != null) ('reply', Icons.reply, tr.mbReply),
       if (message.text.isNotEmpty && !message.broken)
-        ('copy', Icons.copy_outlined, 'Copy'),
+        ('copy', Icons.copy_outlined, tr.mbCopyMessage),
       for (final (i, url) in links.indexed)
         (
           '$_linkChoice$i',
           Icons.open_in_new,
-          links.length == 1 ? 'Open link' : 'Open link ${linkLabel(url)}',
+          links.length == 1
+              ? tr.mbOpenLink
+              : tr.mbOpenLinkNamed(linkLabel(url)),
         ),
       if (engine.hasAttachment(message))
         (
           'save',
           Icons.download_outlined,
-          message.isFile ? 'Save to Downloads' : 'Save to gallery',
+          message.isFile ? tr.mbSaveToDownloads : tr.mbSaveToGallery,
         ),
       if (said &&
           !message.isVoice &&
           (engine.hasAttachment(message) ||
               message.media == null && message.text.isNotEmpty))
-        ('forward', Icons.shortcut_rounded, 'Forward'),
+        ('forward', Icons.shortcut_rounded, tr.mbForward),
       if (said && (engine.hasAttachment(message) || message.text.isNotEmpty))
-        ('share', Icons.share_outlined, 'Share'),
-      ('details', Icons.info_outline, 'Details'),
-      ('local', Icons.delete_outline, 'Delete for me'),
+        ('share', Icons.share_outlined, tr.mbShare),
+      ('details', Icons.info_outline, tr.mbDetails),
+      ('local', Icons.delete_outline, tr.mbDeleteForMe),
       if (message.mine && message.extra != 'failed')
-        ('both', Icons.delete_sweep_outlined, 'Delete for everyone'),
+        ('both', Icons.delete_sweep_outlined, tr.mbDeleteForEveryone),
     ],
   );
   if (choice == null || !context.mounted) return;
@@ -5868,7 +5833,7 @@ Future<void> _messageMenu(
       await Clipboard.setData(ClipboardData(text: message.text));
       if (context.mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('Message copied')));
+            .showSnackBar(SnackBar(content: Text(tr.mbMessageCopied)));
       }
     case 'save':
       final where = await engine.saveAttachment(message);
@@ -5877,10 +5842,10 @@ Future<void> _messageMenu(
           SnackBar(
             content: Text(
               where != null
-                  ? 'Saved to $where'
+                  ? tr.mbSavedTo(where)
                   : message.isFile
-                  ? 'The file could not be saved'
-                  : 'The picture could not be saved',
+                  ? tr.mbFileNotSaved
+                  : tr.mbPictureNotSaved,
             ),
           ),
         );
@@ -5889,9 +5854,8 @@ Future<void> _messageMenu(
       await _forward(context, engine, message);
     case 'share':
       if (!await engine.share(message) && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('This could not be shared')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(tr.mbCouldNotShare)));
       }
     case 'details':
       await _messageDetails(context, engine, conv, message);
@@ -5901,21 +5865,20 @@ Future<void> _messageMenu(
       final sure = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: const Text('Delete for everyone?'),
+          title: Text(tr.mbDeleteForEveryoneQuestion),
           content: Text(
-            'The message is removed here, and a request to remove it is '
-            'sent. ${conv.isGroup ? 'The members' : conv.name} may already '
-            'have read or copied it, and an app that is not Kast, or an '
-            'older Kast, may ignore the request.',
+            conv.isGroup
+                ? tr.mbDeleteForEveryoneGroup
+                : tr.mbDeleteForEveryoneContact(conv.name),
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(context).pop(false),
-              child: const Text('Cancel'),
+              child: Text(tr.mbCancel),
             ),
             FilledButton(
               onPressed: () => Navigator.of(context).pop(true),
-              child: const Text('Delete'),
+              child: Text(tr.mbDelete),
             ),
           ],
         ),
@@ -5923,11 +5886,8 @@ Future<void> _messageMenu(
       if (sure ?? false) {
         if (engine.link != Link.online) {
           if (context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('Connect first to delete it for everyone'),
-              ),
-            );
+            ScaffoldMessenger.of(context)
+                .showSnackBar(SnackBar(content: Text(tr.mbConnectToDelete)));
           }
           return;
         }
@@ -6117,7 +6077,7 @@ class _BubbleMenuState extends State<_BubbleMenu> {
         fit: StackFit.expand,
         children: [
           Semantics(
-            label: 'Close the menu',
+            label: tr.mbCloseMenu,
             button: true,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
@@ -6150,7 +6110,7 @@ class _BubbleMenuState extends State<_BubbleMenu> {
   Widget _emoji(ColorScheme scheme, String emoji) {
     final chosen = emoji == widget.reaction;
     return Semantics(
-      label: chosen ? 'Remove $emoji' : 'React $emoji',
+      label: chosen ? tr.mbRemoveReaction(emoji) : tr.mbReact(emoji),
       button: true,
       child: InkResponse(
         radius: 22,
@@ -6197,7 +6157,7 @@ class _BubbleMenuState extends State<_BubbleMenu> {
                     when !_quickReactions.contains(r))
                   _emoji(scheme, r),
                 IconButton(
-                  tooltip: 'More reactions',
+                  tooltip: tr.mbMoreReactions,
                   icon: const Icon(Icons.add_reaction_outlined),
                   onPressed: () => setState(() => _more = true),
                 ),
@@ -6351,59 +6311,61 @@ Future<void> _messageDetails(
 ) {
   final rows = <(String, String)>[
     (
-      m.mine ? 'Sent' : 'Sent by ${_author(conv, false, m.from)}',
+      m.mine
+          ? tr.mbDetailsSent
+          : tr.mbDetailsSentBy(_author(conv, false, m.from)),
       _exactWhen(context, m.ts),
     ),
-    ('Number in the conversation', '#${m.seq}'),
+    (tr.mbNumberInConversation, '#${m.seq}'),
     if (m.mine)
       (
-        'Status',
+        tr.mbStatus,
         m.extra == 'failed'
-            ? 'Not sent'
+            ? tr.mbNotSent
             : conv.reached(m)
-            ? 'Read by their app'
+            ? tr.mbReadByTheirApp
             : m.stored
-            ? 'Stored on the network, waiting for them'
-            : 'Being sent',
+            ? tr.mbStoredWaiting
+            : tr.mbBeingSent,
       ),
-    if (m.info.isNotEmpty) ('How it travelled', m.info),
+    if (m.info.isNotEmpty) (tr.mbHowItTravelled, m.info),
     if (m.myReaction != null || m.reactions.isNotEmpty)
       (
-        'Reactions',
+        tr.mbReactions,
         [
-          if (m.myReaction case final mine?) '$mine You',
+          if (m.myReaction case final mine?) tr.mbReactionYou(mine),
           for (final MapEntry(key: who, value: emoji) in m.reactions.entries)
             '$emoji ${who.isEmpty ? conv.name : memberLabel(who)}',
         ].join('\n'),
       ),
-    ('Encryption', messageProtection(conv)),
+    (tr.mbEncryption, messageProtection(conv)),
     if (!conv.isGroup)
       (
-        'Extra encryption',
+        tr.mbExtraEncryption,
         switch (m.extra) {
           'psk' || 'mlkem' || 'pgp' => _extraName(m.extra),
-          'missing' => 'None, although it was expected',
-          'failed' => 'Failed',
-          'notset' => 'Used by the sender, not set up on this phone',
-          _ => 'None',
+          'missing' => tr.mbNoneExpected,
+          'failed' => tr.mbFailed,
+          'notset' => tr.mbUsedBySender,
+          _ => tr.mbNone,
         },
       ),
     if (m.media != null) ...[
       (
         m.isVoice
-            ? 'Voice message'
+            ? tr.mbVoiceMessage
             : m.isFile
-            ? 'File'
-            : 'Picture',
+            ? tr.mbFile
+            : tr.mbPicture,
         '${m.isFile ? '${m.fileName}, ' : ''}${_size(m.mediaSize)}',
       ),
       (
-        'Held',
+        tr.mbHeld,
         m.overVeilid
-            ? 'On the Veilid network, encrypted with its own key'
+            ? tr.mbHeldOnVeilid
             : m.overRelay
-            ? 'By your private relay, encrypted with its own key'
-            : 'By ${m.mediaHost}, encrypted with its own key',
+            ? tr.mbHeldByRelay
+            : tr.mbHeldByServer(m.mediaHost),
       ),
     ],
   ];
@@ -6412,7 +6374,7 @@ Future<void> _messageDetails(
   return showDialog<void>(
     context: context,
     builder: (context) => AlertDialog(
-      title: const Text('Message details'),
+      title: Text(tr.mbMessageDetails),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -6429,7 +6391,7 @@ Future<void> _messageDetails(
       actions: [
         FilledButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Done'),
+          child: Text(tr.mbDone),
         ),
       ],
     ),
@@ -6455,10 +6417,9 @@ class _DetailsPageState extends State<DetailsPage> {
 
   static const _pad = EdgeInsets.symmetric(horizontal: 20);
 
-  void _copy(String value, String what) {
+  void _copy(String value, String done) {
     unawaited(Clipboard.setData(ClipboardData(text: value)));
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text('$what copied')));
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(done)));
   }
 
   Widget _section(String title) => Padding(
@@ -6486,7 +6447,7 @@ class _DetailsPageState extends State<DetailsPage> {
       );
 
   /// A key or an identifier: shown whole, copied on tap
-  Widget _key(String label, String value) => ListTile(
+  Widget _key(String label, String value, String copied) => ListTile(
     contentPadding: _pad,
     leading: const Icon(Icons.fingerprint),
     title: Text(label),
@@ -6495,7 +6456,7 @@ class _DetailsPageState extends State<DetailsPage> {
       style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
     ),
     trailing: const Icon(Icons.copy_outlined, size: 18),
-    onTap: () => _copy(value, label),
+    onTap: () => _copy(value, copied),
   );
 
   /// The public part of a record key: without the key that decrypts it
@@ -6505,13 +6466,13 @@ class _DetailsPageState extends State<DetailsPage> {
     final contact = engine.conversations.where((c) => c.id == id).firstOrNull;
     try {
       if (contact == null) {
-        throw const FormatException('That contact was deleted');
+        throw FormatException(tr.mbContactDeleted);
       }
       await engine.inviteToGroup(conv, contact);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Invitation sent again to $name')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(tr.mbInvitationSentAgain(name))));
       }
     } on Object catch (e) {
       if (mounted) _showError(context, e);
@@ -6531,20 +6492,17 @@ class _DetailsPageState extends State<DetailsPage> {
         )
         .toList();
     if (contacts.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('All your contacts are already in this group'),
-        ),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(tr.mbAllContactsInGroup)));
       return;
     }
     final result = await _showFormSheet<(String, List<Conversation>)>(
       context,
       _GroupSheet(
         contacts: contacts,
-        title: 'Add members',
-        hint: 'They join the next time they are connected.',
-        action: 'Invite',
+        title: tr.mbAddMembers,
+        hint: tr.mbJoinNextTime,
+        action: tr.mbInvite,
         askName: false,
       ),
     );
@@ -6556,6 +6514,28 @@ class _DetailsPageState extends State<DetailsPage> {
     } on Object catch (e) {
       if (mounted) _showError(context, e);
     }
+  }
+
+  /// What the other side's offer of a relay says
+  String _relayOfferText() {
+    final name = conv.name;
+    final address = shortOnion(
+      relayOrigin(conv.relayUrl) ?? showHidden(conv.relayUrl ?? ''),
+    );
+    final plain = relayUnprotected(conv.relayUrl);
+    if (engine.overTor(conv.relayUrl)) {
+      return plain
+          ? tr.mbOfferPlainTor(name, address)
+          : tr.mbOfferTor(name, address);
+    }
+    if (engine.hasHomeRelay) {
+      return plain
+          ? tr.mbOfferPlainSeesRelay(name, address)
+          : tr.mbOfferSeesRelay(name, address);
+    }
+    return plain
+        ? tr.mbOfferPlainSeesPhone(name, address)
+        : tr.mbOfferSeesPhone(name, address);
   }
 
   List<Widget> _contact() {
@@ -6570,7 +6550,7 @@ class _DetailsPageState extends State<DetailsPage> {
       ),
     );
     return [
-      _section('Safety code'),
+      _section(tr.mbSafetyCode),
       Padding(
         padding: _pad,
         child: Card.filled(
@@ -6584,7 +6564,7 @@ class _DetailsPageState extends State<DetailsPage> {
                         RegExp(r'^((?:\S+ ){3}\S+) '),
                         (m) => '${m[1]}\n',
                       ) ??
-                      'Available once ${conv.name} has accepted',
+                      tr.mbAvailableOnceAccepted(conv.name),
                   textAlign: TextAlign.center,
                   style: code == null
                       ? text.bodyMedium
@@ -6596,9 +6576,7 @@ class _DetailsPageState extends State<DetailsPage> {
                 if (code != null) ...[
                   const SizedBox(height: 12),
                   Text(
-                    'Compare this with the code ${conv.name} sees, in person '
-                    'or on a call. If they match, nobody is sitting between '
-                    'you.',
+                    tr.mbCompareCode(conv.name),
                     textAlign: TextAlign.center,
                     style: text.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
@@ -6610,12 +6588,12 @@ class _DetailsPageState extends State<DetailsPage> {
           ),
         ),
       ),
-      _section('Conversation'),
+      _section(tr.mbConversation),
       if (conv.peerName != null && conv.peerName != conv.name)
         ListTile(
           contentPadding: _pad,
           leading: const Icon(Icons.badge_outlined),
-          title: const Text('The name they use'),
+          title: Text(tr.mbNameTheyUse),
           subtitle: Text(conv.peerName!),
           trailing: TextButton(
             onPressed: () async {
@@ -6625,26 +6603,26 @@ class _DetailsPageState extends State<DetailsPage> {
                 if (mounted) _showError(context, e);
               }
             },
-            child: const Text('Use it'),
+            child: Text(tr.mbUseIt),
           ),
         ),
       _row(
         Icons.event_outlined,
-        'Added',
+        tr.mbAdded,
         conv.created == null
-            ? 'Before this was recorded'
+            ? tr.mbBeforeRecorded
             : _exactWhen(context, conv.created!),
       ),
       _row(
         Icons.forum_outlined,
-        'Messages on this phone',
-        '$sent sent, ${conv.messages.length - sent} received',
+        tr.mbMessagesOnPhone,
+        tr.mbSentReceived(sent, conv.messages.length - sent),
       ),
       if (conv.invite != null && !conv.peerJoined)
         ListTile(
           contentPadding: _pad,
           leading: const Icon(Icons.qr_code_2),
-          title: const Text('Show invite'),
+          title: Text(tr.mbShowInvite),
           trailing: const Icon(Icons.chevron_right),
           onTap: () => Navigator.of(context).push(
             MaterialPageRoute<void>(
@@ -6652,13 +6630,8 @@ class _DetailsPageState extends State<DetailsPage> {
             ),
           ),
         ),
-      _section('Encryption'),
-      _row(
-        Icons.lock_outline,
-        'End-to-end encryption',
-        'X25519 key agreement, XChaCha20-Poly1305, each message signed with '
-            'Ed25519',
-      ),
+      _section(tr.mbEncryption),
+      _row(Icons.lock_outline, tr.mbEndToEnd, tr.mbEndToEndDetail),
       ListTile(
         contentPadding: _pad,
         leading: Icon(
@@ -6671,12 +6644,13 @@ class _DetailsPageState extends State<DetailsPage> {
               ? _green
               : scheme.error,
         ),
-        title: const Text('Extra encryption'),
+        title: Text(tr.mbExtraEncryption),
         subtitle: Text(
           conv.extraKind == null
-              ? 'Off'
-              : '${_extraName(conv.extraKind)}'
-                    '${engine.extraReady(conv) ? '' : ' · not fully set up'}',
+              ? tr.mbOff
+              : engine.extraReady(conv)
+              ? _extraName(conv.extraKind)
+              : tr.mbExtraNotFullySetUp(_extraName(conv.extraKind)),
         ),
         trailing: const Icon(Icons.chevron_right),
         enabled: conv.peerJoined,
@@ -6692,40 +6666,40 @@ class _DetailsPageState extends State<DetailsPage> {
           Icons.dns_outlined,
           color: conv.relayState == 'asked' ? scheme.primary : null,
         ),
-        title: const Text('Relay'),
+        title: Text(tr.mbRelay),
         subtitle: Text(switch (conv.relayState) {
           'on' =>
             engine.hasHomeRelay && conv.relayUrl == engine.homeRelayUrl
-                ? 'In use: your relay'
-                : 'In use: ${conv.relayHost}',
-          'offered' => 'Offered, waiting for ${conv.name}',
+                ? tr.mbRelayInUseYours
+                : tr.mbRelayInUse(conv.relayHost),
+          'offered' => tr.mbRelayOffered(conv.name),
           // An offer is answered on the relay's own page, where the
           // address stands whole. Here: how it is reached, its name and
           // port, and who would be seen by it.
-          'asked' =>
-            '${conv.name} offers '
-                '${shortOnion(relayOrigin(conv.relayUrl) ?? showHidden(conv.relayUrl ?? ''))}'
-                '${relayUnprotected(conv.relayUrl) ? ', which is not HTTPS' : ''}. '
-                '${engine.overTor(conv.relayUrl)
-                    ? 'This phone would reach it through Tor.'
-                    : engine.hasHomeRelay
-                    ? 'That server would see your relay’s network address.'
-                    : 'That server would see this phone’s network address.'}',
-          _ => 'None: pictures and files go over Veilid, and no calls',
+          'asked' => _relayOfferText(),
+          _ => tr.mbNoRelay,
         }),
         trailing: conv.relayState == 'asked'
             ? FilledButton.tonal(
                 onPressed: openRelay,
-                child: const Text('Answer'),
+                child: Text(tr.mbAnswerOffer),
               )
             : const Icon(Icons.chevron_right),
         enabled: conv.peerJoined,
         onTap: openRelay,
       ),
-      _key('Your public key in this conversation', own),
+      _key(tr.mbYourPublicKey, own, tr.mbYourPublicKeyCopied),
       if (conv.peerIdentity != null)
-        _key('${conv.name}’s public key', conv.peerIdentity!),
-      _key('Conversation record', _public(conv.record)),
+        _key(
+          tr.mbTheirPublicKey(conv.name),
+          conv.peerIdentity!,
+          tr.mbTheirPublicKeyCopied(conv.name),
+        ),
+      _key(
+        tr.mbConversationRecord,
+        _public(conv.record),
+        tr.mbConversationRecordCopied,
+      ),
     ];
   }
 
@@ -6733,22 +6707,16 @@ class _DetailsPageState extends State<DetailsPage> {
     final sure = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('Remove ${m.name}?'),
-        content: Text(
-          '${m.name} keeps what they already received. The group then moves '
-          'to new keys that ${m.name} is not given, so they can read nothing '
-          'that follows. Each member follows the next time they are '
-          'connected; until then, their messages can still be read by '
-          '${m.name}.',
-        ),
+        title: Text(tr.mbRemoveMemberQuestion(m.name)),
+        content: Text(tr.mbRemoveMemberBody(m.name)),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
+            child: Text(tr.mbCancel),
           ),
           FilledButton(
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Remove'),
+            child: Text(tr.mbRemove),
           ),
         ],
       ),
@@ -6756,9 +6724,8 @@ class _DetailsPageState extends State<DetailsPage> {
     if (!(sure ?? false)) return;
     if (engine.link != Link.online) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Connect first to remove a member')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(tr.mbConnectToRemove)));
       }
       return;
     }
@@ -6770,15 +6737,15 @@ class _DetailsPageState extends State<DetailsPage> {
     final isAdmin = group.admin == conv.record;
     final sent = conv.messages.where((m) => m.mine).length;
     return [
-      _section('Members'),
+      _section(tr.mbMembersHeading),
       ListTile(
         contentPadding: _pad,
         leading: const CircleAvatar(
           radius: 18,
           child: Icon(Icons.person, size: 20),
         ),
-        title: const Text('You'),
-        subtitle: isAdmin ? const Text('Created the group') : null,
+        title: Text(tr.mbYou),
+        subtitle: isAdmin ? Text(tr.mbCreatedTheGroup) : null,
       ),
       for (final m in [...group.members.values, ...group.old.values])
         ListTile(
@@ -6786,13 +6753,13 @@ class _DetailsPageState extends State<DetailsPage> {
           leading: _MemberAvatar(engine, conv, m.name, member: m),
           title: Text(memberLabel(m.name)),
           subtitle: m.left
-              ? const Text('Left the group')
+              ? Text(tr.mbLeftTheGroup)
               : m.head == group.admin
-              ? const Text('Created the group')
+              ? Text(tr.mbCreatedTheGroup)
               : null,
           trailing: isAdmin
               ? IconButton(
-                  tooltip: 'Remove from the group',
+                  tooltip: tr.mbRemoveFromGroup,
                   icon: const Icon(Icons.person_remove_outlined),
                   onPressed: () => _removeMember(m),
                 )
@@ -6806,71 +6773,61 @@ class _DetailsPageState extends State<DetailsPage> {
             child: Icon(Icons.schedule, size: 20),
           ),
           title: Text(e.value),
-          subtitle: const Text('Invited, not joined yet'),
+          subtitle: Text(tr.mbInvitedNotJoined),
           trailing: TextButton(
             onPressed: () => _inviteAgain(e.key, e.value),
-            child: const Text('Send again'),
+            child: Text(tr.mbSendAgain),
           ),
         ),
       if (isAdmin)
         ListTile(
           contentPadding: _pad,
           leading: const Icon(Icons.person_add_alt_1_outlined),
-          title: const Text('Add members'),
+          title: Text(tr.mbAddMembers),
           onTap: _addMembers,
         ),
       Padding(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
         child: Text(
-          isAdmin
-              ? 'The members see each other under the names you have for '
-                    'them as contacts.'
-              : 'The names of the members are given by the group’s '
-                    'creator, and nothing checks them. Only a member shown '
-                    'with a contact’s picture or colours is known to be '
-                    'that contact; a name alone does not make someone the '
-                    'person you know by it.',
+          isAdmin ? tr.mbNamesYouHave : tr.mbNamesFromCreator,
           key: const ValueKey('member-names'),
           style: Theme.of(context).textTheme.bodySmall
               ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
       ),
-      _section('Group'),
+      _section(tr.mbGroupHeading),
       _row(
         Icons.event_outlined,
-        isAdmin ? 'Created' : 'Joined',
+        isAdmin ? tr.mbCreated : tr.mbJoined,
         conv.created == null
-            ? 'Before this was recorded'
+            ? tr.mbBeforeRecorded
             : _exactWhen(context, conv.created!),
       ),
       _row(
         Icons.forum_outlined,
-        'Messages on this phone',
-        '$sent sent, ${conv.messages.length - sent} received',
+        tr.mbMessagesOnPhone,
+        tr.mbSentReceived(sent, conv.messages.length - sent),
       ),
-      _section('Encryption'),
+      _section(tr.mbEncryption),
       if (conv.group?.key != null)
-        _row(
-          Icons.lock_outline,
-          'Sealed with the group’s key',
-          'Messages, pictures, files and the members’ names are sealed '
-              'with a key only the members hold; a relay cannot read them. '
-              'When someone leaves or is removed, the group moves to new '
-              'records and a new key. Messages are not signed one by one, '
-              'and extra encryption does not apply.',
-        )
+        _row(Icons.lock_outline, tr.mbSealedWithGroupKey, tr.mbSealedDetail)
       else
         _row(
           Icons.lock_open_outlined,
-          'Protected by record keys only',
-          'This group was made before groups had a key of their own: '
-              'whoever holds its records’ keys, such as a personal relay, '
-              'can read it. It moves to new keys once its creator’s app '
-              'opens it.',
+          tr.mbRecordKeysOnly,
+          tr.mbRecordKeysOnlyDetail,
         ),
-      _key('Your record in this group', _public(conv.record)),
+      _key(
+        tr.mbYourGroupRecord,
+        _public(conv.record),
+        tr.mbYourGroupRecordCopied,
+      ),
       for (final m in group.members.values)
-        _key('${memberLabel(m.name)}’s record', _public(m.head)),
+        _key(
+          tr.mbMemberRecord(memberLabel(m.name)),
+          _public(m.head),
+          tr.mbMemberRecordCopied(memberLabel(m.name)),
+        ),
     ];
   }
 
@@ -6883,7 +6840,7 @@ class _DetailsPageState extends State<DetailsPage> {
       final (presence, online) = _presenceOf(engine, conv);
       return Scaffold(
         appBar: AppBar(
-          title: Text(conv.isGroup ? 'Group details' : 'Contact details'),
+          title: Text(conv.isGroup ? tr.mbGroupDetails : tr.mbContactDetails),
         ),
         body: SafeArea(
           child: ListView(
@@ -6911,7 +6868,7 @@ class _DetailsPageState extends State<DetailsPage> {
                       right: -6,
                       bottom: -6,
                       child: IconButton.filledTonal(
-                        tooltip: 'Change picture',
+                        tooltip: tr.mbChangePicture,
                         visualDensity: VisualDensity.compact,
                         icon: const Icon(Icons.photo_camera_outlined, size: 18),
                         onPressed: () => _changePicture(context, engine, conv),
@@ -6941,7 +6898,7 @@ class _DetailsPageState extends State<DetailsPage> {
                     width: 36,
                     height: 36,
                     child: IconButton(
-                      tooltip: 'Rename',
+                      tooltip: tr.mbRename,
                       padding: EdgeInsets.zero,
                       iconSize: 18,
                       icon: const Icon(Icons.edit_outlined),
@@ -6968,14 +6925,14 @@ class _DetailsPageState extends State<DetailsPage> {
                       ? Icons.unarchive_outlined
                       : Icons.archive_outlined,
                 ),
-                title: Text(conv.archived ? 'Unarchive' : 'Archive'),
+                title: Text(conv.archived ? tr.mbUnarchive : tr.mbArchive),
                 onTap: () => engine.setArchived(conv, !conv.archived),
               ),
               ListTile(
                 contentPadding: _pad,
                 leading: Icon(Icons.delete_outline, color: scheme.error),
                 title: Text(
-                  conv.isGroup ? 'Delete group' : 'Delete contact',
+                  conv.isGroup ? tr.mbDeleteGroup : tr.mbDeleteContact,
                   style: TextStyle(color: scheme.error),
                 ),
                 onTap: () async {
@@ -7134,18 +7091,18 @@ class _ProfilePageState extends State<ProfilePage> {
     }
     if (!mounted) return;
     setState(() => _busy = false);
-    _say(error ?? 'Picture changed. Your contacts receive it shortly.');
+    _say(error ?? tr.mbPictureChanged);
   }
 
   Future<void> _remove() async {
     await engine.setMyPicture(null);
-    _say('Picture removed');
+    _say(tr.mbPictureRemoved);
   }
 
   Future<void> _saveName() async {
     FocusScope.of(context).unfocus();
     await engine.setMyName(_name.text);
-    _say('Name saved');
+    _say(tr.mbNameSaved);
   }
 
   @override
@@ -7156,7 +7113,7 @@ class _ProfilePageState extends State<ProfilePage> {
       final scheme = Theme.of(context).colorScheme;
       final changed = _name.text.trim() != engine.myName;
       return Scaffold(
-        appBar: AppBar(title: const Text('Your profile')),
+        appBar: AppBar(title: Text(tr.mbYourProfile)),
         body: SafeArea(
           child: ListView(
             padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
@@ -7169,7 +7126,7 @@ class _ProfilePageState extends State<ProfilePage> {
                       right: 0,
                       bottom: 0,
                       child: IconButton.filled(
-                        tooltip: 'Change picture',
+                        tooltip: tr.mbChangePicture,
                         icon: const Icon(Icons.photo_camera_outlined, size: 20),
                         onPressed: _busy ? null : _pick,
                       ),
@@ -7190,7 +7147,7 @@ class _ProfilePageState extends State<ProfilePage> {
                 Center(
                   child: TextButton(
                     onPressed: _remove,
-                    child: const Text('Remove picture'),
+                    child: Text(tr.mbRemovePicture),
                   ),
                 ),
               const SizedBox(height: 20),
@@ -7198,7 +7155,7 @@ class _ProfilePageState extends State<ProfilePage> {
                 controller: _name,
                 maxLength: 60,
                 textCapitalization: TextCapitalization.words,
-                decoration: _fieldDecoration(context, 'Your name'),
+                decoration: _fieldDecoration(context, tr.mbYourName),
                 onChanged: (_) => setState(() {}),
                 onSubmitted: (_) => _saveName(),
               ),
@@ -7208,15 +7165,11 @@ class _ProfilePageState extends State<ProfilePage> {
                   minimumSize: const Size.fromHeight(52),
                 ),
                 onPressed: changed ? _saveName : null,
-                child: const Text('Save name'),
+                child: Text(tr.mbSaveName),
               ),
               const SizedBox(height: 24),
               Text(
-                'Your name and picture are sent to each of your contacts '
-                'inside your encrypted conversations, and to nobody else. '
-                'Contacts keep the name they gave you unless they choose '
-                'yours. Group members see you under the name the group’s '
-                'creator uses for you.',
+                tr.mbProfileNote,
                 style: text.bodyMedium?.copyWith(
                   color: scheme.onSurfaceVariant,
                 ),
@@ -7289,12 +7242,12 @@ class _CallPageState extends State<CallPage> {
   }
 
   String _status(Call call) => switch (call.phase) {
-    CallPhase.outgoing => 'Ringing…',
-    CallPhase.incoming => 'Incoming call',
-    CallPhase.connecting => 'Connecting…',
+    CallPhase.outgoing => tr.mbRinging,
+    CallPhase.incoming => tr.mbIncomingCall,
+    CallPhase.connecting => tr.mbConnecting,
     CallPhase.active =>
       call.weak
-          ? 'Reconnecting…'
+          ? tr.mbReconnecting
           : callClock(DateTime.now().difference(call.answered!)),
   };
 
@@ -7322,7 +7275,7 @@ class _CallPageState extends State<CallPage> {
                   child: Transform.translate(
                     offset: const Offset(-12, 0),
                     child: IconButton(
-                      tooltip: 'Back to conversations',
+                      tooltip: tr.mbBackToConversations,
                       icon: const Icon(Icons.keyboard_arrow_down, size: 30),
                       onPressed: call == null ? null : _leave,
                     ),
@@ -7338,7 +7291,7 @@ class _CallPageState extends State<CallPage> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  call == null ? 'Call ended' : _status(call),
+                  call == null ? tr.mbCallEnded : _status(call),
                   style: text.titleMedium?.copyWith(
                     color: scheme.onSurfaceVariant,
                     fontFeatures: const [FontFeature.tabularFigures()],
@@ -7352,7 +7305,7 @@ class _CallPageState extends State<CallPage> {
                     const SizedBox(width: 6),
                     Flexible(
                       child: Text(
-                        'Encrypted end to end · through ${_conv.relayHost}',
+                        tr.mbCallEncryptedThrough(_conv.relayHost),
                         style: text.bodySmall?.copyWith(color: scheme.outline),
                         textAlign: TextAlign.center,
                       ),
@@ -7373,14 +7326,14 @@ class _CallPageState extends State<CallPage> {
                     mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                     children: [
                       _CallButton(
-                        label: 'Decline',
+                        label: tr.mbDeclineCall,
                         icon: Icons.call_end,
                         background: _red,
                         foreground: Colors.white,
                         onPressed: engine.declineCall,
                       ),
                       _CallButton(
-                        label: 'Answer',
+                        label: tr.mbAnswerCall,
                         icon: Icons.call,
                         background: _green,
                         foreground: Colors.white,
@@ -7393,7 +7346,7 @@ class _CallPageState extends State<CallPage> {
                     mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                     children: [
                       _CallButton(
-                        label: muted ? 'Unmute' : 'Mute',
+                        label: muted ? tr.mbUnmute : tr.mbMute,
                         icon: muted ? Icons.mic_off : Icons.mic,
                         selected: muted,
                         onPressed: active
@@ -7401,14 +7354,14 @@ class _CallPageState extends State<CallPage> {
                             : null,
                       ),
                       _CallButton(
-                        label: 'Hang up',
+                        label: tr.mbHangUp,
                         icon: Icons.call_end,
                         background: _red,
                         foreground: Colors.white,
                         onPressed: engine.hangUp,
                       ),
                       _CallButton(
-                        label: 'Speaker',
+                        label: tr.mbSpeaker,
                         icon: Icons.volume_up,
                         selected: call?.speaker ?? false,
                         onPressed: active
@@ -7457,11 +7410,13 @@ class _CallBarState extends State<_CallBar> {
     final call = widget.call;
     final name = call.conv.name;
     final label = switch (call.phase) {
-      CallPhase.outgoing => 'Calling $name…',
-      CallPhase.incoming => 'Incoming call from $name',
-      CallPhase.connecting => 'Connecting to $name…',
+      CallPhase.outgoing => tr.mbCallingName(name),
+      CallPhase.incoming => tr.mbIncomingCallFrom(name),
+      CallPhase.connecting => tr.mbConnectingTo(name),
       CallPhase.active =>
-        '$name · ${call.weak ? 'reconnecting…' : callClock(DateTime.now().difference(call.answered!))}',
+        call.weak
+            ? tr.mbNameReconnecting(name)
+            : '$name · ${callClock(DateTime.now().difference(call.answered!))}',
     };
     final style = Theme.of(context).textTheme.labelLarge?.copyWith(
       color: Colors.white,
@@ -7470,7 +7425,7 @@ class _CallBarState extends State<_CallBar> {
     return Semantics(
       container: true,
       button: true,
-      label: 'Return to call',
+      label: tr.mbReturnToCall,
       child: Material(
         color: _green,
         child: InkWell(
@@ -7494,7 +7449,7 @@ class _CallBarState extends State<_CallBar> {
                     style: style,
                   ),
                 ),
-                ExcludeSemantics(child: Text('Return to call', style: style)),
+                ExcludeSemantics(child: Text(tr.mbReturnToCall, style: style)),
               ],
             ),
           ),
