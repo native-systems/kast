@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kast_app/relay.dart';
 
@@ -132,6 +134,22 @@ void main() {
     );
     expect(relayOrigin('https://rеlay.example.org'), isNull);
     expect(relayOrigin(null), isNull);
+  });
+
+  test('the SHA-256 of a file is what sha256sum prints', () {
+    expect(
+      sha256Hex(Uint8List(0)),
+      'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    );
+    expect(
+      sha256Hex(Uint8List.fromList('abc'.codeUnits)),
+      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+    );
+    // Longer than one block, and not a whole number of them
+    expect(
+      sha256Hex(Uint8List.fromList(List.filled(1000, 0x61))),
+      '41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3',
+    );
   });
 
   test('blob ids are 32 hex characters', () {

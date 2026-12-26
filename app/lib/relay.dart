@@ -22,6 +22,11 @@ Uint8List? unhex(String s) {
   ]);
 }
 
+/// The SHA-256 of [bytes], in hex: what `sha256sum` prints for a file. A
+/// function of its own so that it can run apart from the screen, as a
+/// program of twenty megabytes takes a moment.
+String sha256Hex(Uint8List bytes) => hexOf(sha256(bytes));
+
 /// The channel a secret opens: the SHA-256 of its 32 bytes, in hex. The relay
 /// knows the channel and never the secret itself, except while it is being
 /// used.

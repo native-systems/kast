@@ -11,6 +11,7 @@ import 'package:kast_app/chat_engine.dart';
 import 'package:kast_app/extra_layer.dart';
 import 'package:kast_app/extra_pages.dart';
 import 'package:kast_app/main.dart';
+import 'package:kast_app/relay.dart' show sha256Hex;
 import 'package:kast_app/relay_page.dart';
 import 'package:kast_app/share_app_page.dart';
 import 'package:kast_app/welcome.dart';
@@ -1203,6 +1204,58 @@ void main() {
       messageProtection(_contact('Maya', 'conv-maya')),
       contains('signed with Ed25519'),
     );
+  });
+
+  testWidgets('a relay program is shown with its SHA-256', (tester) async {
+    final engine = _engine();
+    const name = 'kast-relay-linux-x86_64.tar.gz';
+    final copied = <MethodCall>[];
+    await _show(
+      tester,
+      engine,
+      Scaffold(
+        body: ListView(
+          children: [
+            RelayPrograms(
+              engine: engine,
+              here: Future.value({name: 3}),
+              read: (_) async => Uint8List.fromList('abc'.codeUnits),
+              hash: (bytes) async => sha256Hex(bytes),
+            ),
+          ],
+        ),
+      ),
+    );
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') copied.add(call);
+        return null;
+      },
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Linux (x86-64)'), findsOneWidget);
+    // The number sha256sum prints for the same bytes, in groups of four
+    const sum =
+        'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
+    final shown = tester.widget<Text>(
+      find.byKey(const ValueKey('sha256-$name')),
+    );
+    expect(shown.data!.replaceAll(' ', ''), sum);
+    expect(shown.data, startsWith('ba78 16bf 8f01 '));
+    expect(find.textContaining('sha256sum'), findsOneWidget);
+    expect(find.textContaining('certutil -hashfile'), findsOneWidget);
+    // Copied whole, without the spaces
+    await tester.tap(find.byTooltip('Copy the SHA-256'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect((copied.single.arguments as Map)['text'], sum);
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      null,
+    );
+    await _close(tester);
   });
 
   testWidgets('Share Kast shows the file and its numbers, and hands it on', (

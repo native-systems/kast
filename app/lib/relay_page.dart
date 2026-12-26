@@ -1,11 +1,16 @@
 // The screens for relays: the personal relay that carries this phone's
 // connection, and what goes through a relay with one contact.
 
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'chat_engine.dart';
 import 'links.dart' show showHidden;
 import 'relay.dart';
+import 'share_app_page.dart' show hexGroups;
 
 /// Settings → Personal relay: set one up, see how it is doing, or leave it.
 class HomeRelayPage extends StatefulWidget {
@@ -324,7 +329,7 @@ class _HomeRelayPageState extends State<HomeRelayPage> {
                   ),
                 ],
               ),
-            _RelayPrograms(engine: engine),
+            RelayPrograms(engine: engine),
           ],
         ),
       );
@@ -540,20 +545,72 @@ class _RelayPageState extends State<RelayPage> {
 }
 
 /// The relay programs this build carries, each with a button that saves it
-/// to Downloads: for someone who cannot fetch it from the internet
-class _RelayPrograms extends StatefulWidget {
-  const _RelayPrograms({required this.engine});
+/// to Downloads, for someone who cannot fetch it from the internet, and
+/// with its SHA-256: the file passes through a cable, a card or someone
+/// else's hands on its way to the computer, and the number shows there
+/// that it arrived as the app carries it.
+class RelayPrograms extends StatefulWidget {
+  const RelayPrograms({
+    required this.engine,
+    this.here,
+    this.read,
+    this.hash,
+    super.key,
+  });
 
   final ChatEngine engine;
 
+  /// The programs and their sizes, where not the engine's: for tests
+  final Future<Map<String, int?>>? here;
+
+  /// How a program's bytes are read, where not from the app's assets, and
+  /// how their SHA-256 is worked out, where not on another isolate: for
+  /// tests
+  final Future<Uint8List> Function(String name)? read;
+  final Future<String> Function(Uint8List bytes)? hash;
+
   @override
-  State<_RelayPrograms> createState() => _RelayProgramsState();
+  State<RelayPrograms> createState() => _RelayProgramsState();
 }
 
-class _RelayProgramsState extends State<_RelayPrograms> {
-  late final Future<Map<String, int?>> _here = widget.engine
-      .relayProgramsHere();
+class _RelayProgramsState extends State<RelayPrograms> {
+  late final Future<Map<String, int?>> _here =
+      widget.here ?? widget.engine.relayProgramsHere();
+
+  /// The SHA-256 of each program, in hex, once worked out; empty where it
+  /// could not be. Kept while the app runs: a build's programs do not
+  /// change.
+  static final Map<String, String> _known = {};
+  late final Map<String, String> _sums = widget.read == null ? _known : {};
   String? _saving;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_here.then((sizes) => _sum(sizes.keys), onError: (Object _) {}));
+  }
+
+  Future<Uint8List> _read(String name) async {
+    final data = await rootBundle.load('assets/relay/$name');
+    rootBundle.evict('assets/relay/$name');
+    return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+  }
+
+  /// One program at a time: each is held whole while it is read
+  Future<void> _sum(Iterable<String> names) async {
+    for (final name in names) {
+      if (_sums.containsKey(name)) continue;
+      try {
+        final bytes = await (widget.read ?? _read)(name);
+        _sums[name] = await (widget.hash ?? _apart)(bytes);
+      } on Object {
+        _sums[name] = '';
+      }
+      if (mounted) setState(() {});
+    }
+  }
+
+  static Future<String> _apart(Uint8List bytes) => compute(sha256Hex, bytes);
 
   Future<void> _save(String name) async {
     setState(() => _saving = name);
@@ -571,10 +628,18 @@ class _RelayProgramsState extends State<_RelayPrograms> {
     );
   }
 
+  Future<void> _copy(String sum) async {
+    await Clipboard.setData(ClipboardData(text: sum));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('SHA-256 copied')));
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
+    final faint = text.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
     return FutureBuilder<Map<String, int?>>(
       future: _here,
       builder: (context, found) {
@@ -594,7 +659,7 @@ class _RelayProgramsState extends State<_RelayPrograms> {
               style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
             ),
             const SizedBox(height: 8),
-            for (final name in names)
+            for (final name in names) ...[
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.dns_outlined),
@@ -615,6 +680,53 @@ class _RelayProgramsState extends State<_RelayPrograms> {
                     : const Icon(Icons.download_outlined),
                 onTap: _saving == null ? () => _save(name) : null,
               ),
+              // Under the program, in line with its name
+              Padding(
+                padding: const EdgeInsets.only(left: 40, bottom: 8),
+                child: switch (_sums[name]) {
+                  null => Text('SHA-256: working it out…', style: faint),
+                  '' => Text('SHA-256: could not be worked out', style: faint),
+                  final sum => Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('SHA-256', style: faint),
+                            const SizedBox(height: 2),
+                            Text(
+                              hexGroups(sum),
+                              key: ValueKey('sha256-$name'),
+                              style: text.bodySmall?.copyWith(
+                                fontFamily: 'monospace',
+                                height: 1.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Copy the SHA-256',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.copy_outlined, size: 18),
+                        onPressed: () => _copy(sum),
+                      ),
+                    ],
+                  ),
+                },
+              ),
+            ],
+            const SizedBox(height: 4),
+            Text(
+              'On the computer, the same number must come out of '
+              '“sha256sum” followed by the file’s name (Linux), or of '
+              '“certutil -hashfile”, the file’s name and “SHA256” '
+              '(Windows). If it differs, the file changed on the way: do '
+              'not run it. The number says that the file is the one this '
+              'app carries, not who made the app.',
+              style: faint,
+            ),
           ],
         );
       },
