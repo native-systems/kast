@@ -2779,9 +2779,19 @@ fn lock_profile(dir: &std::path::Path) -> AnyResult<std::fs::File> {
     }
 }
 
-/// Create a profile's directory, closed to other users.
+/// Create a profile's directory, closed to other users, and with it every
+/// directory above it that is not there yet: the one that holds all
+/// profiles too, whose listing gives away their names. A directory that
+/// exists already, above the profile's own, is left as its owner made it.
 fn private_dir(dir: &std::path::Path) -> AnyResult<()> {
-    std::fs::create_dir_all(dir)?;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -5845,6 +5855,33 @@ mod tests {
         }
         assert!(!is_reaction(&"👍".repeat(17)));
         assert!(!is_reaction(&"👍".repeat(5000)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_directories_of_a_profile_are_made_closed_to_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut raw = [0u8; 8];
+        getrandom::getrandom(&mut raw).unwrap();
+        let base = std::env::temp_dir()
+            .join(format!("kast-test-dirs-{}", data_encoding::HEXLOWER.encode(&raw)));
+        let mode = |path: &std::path::Path| path.metadata().unwrap().permissions().mode() & 0o777;
+        // A directory that is there, as its owner made it
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The directory of all profiles and a profile in it, both new
+        let data = base.join("data");
+        let profile = data.join("alice");
+        private_dir(&profile).unwrap();
+        assert_eq!(mode(&profile), 0o700);
+        assert_eq!(mode(&data) & 0o077, 0, "{:o}", mode(&data));
+        assert_eq!(mode(&base), 0o755);
+        // A profile that was open to others is closed; what is above it stays
+        std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o750)).unwrap();
+        private_dir(&profile).unwrap();
+        assert_eq!((mode(&profile), mode(&data)), (0o700, 0o750));
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]
