@@ -406,15 +406,18 @@ class ChatMessage {
     return address is String ? address : '';
   }
 
+  /// The kind of public key for the extra layer that the message is, or
+  /// null: a key and nothing else, so not one with an attachment
+  String? get keyKind =>
+      invite != null || media != null ? null : keyMessage(text);
+
   /// What to show in place of the text when the message is a public key for
   /// the extra layer
-  String? get keyLabel => invite != null
-      ? null
-      : text.startsWith(kemPrefix) && kemParse(text) != null
-      ? 'Post-quantum public key'
-      : looksLikePgpPublic(text)
-      ? 'OpenPGP public key'
-      : null;
+  String? get keyLabel => switch (keyKind) {
+    'mlkem' => 'Post-quantum public key',
+    'pgp' => 'OpenPGP public key',
+    _ => null,
+  };
 
   /// Whether the picture is kept in a DHT record instead of on a server
   bool get overVeilid => _address.startsWith(inDht);
@@ -2912,8 +2915,8 @@ class ChatEngine extends ChangeNotifier {
   String? keyTheySent(Conversation c, String kind) {
     for (final m in c.messages.reversed) {
       if (m.mine) continue;
-      if (kind == 'pgp' && looksLikePgpPublic(m.text)) return m.text;
-      if (kind == 'mlkem' && kemParse(m.text) != null) return m.text;
+      // Only what was shown as a key: the same rule as for the notice
+      if (m.keyKind == kind) return m.text;
     }
     return null;
   }
@@ -4441,11 +4444,16 @@ class ChatEngine extends ChangeNotifier {
         // nothing left the sender unprotected: nothing to show
         await _saveProfile();
         return;
-      } else if (c.extraKind != null &&
-          kemParse(text) == null &&
-          !looksLikePgpPublic(text)) {
-        // Public keys for the layer are the one thing that travels outside it
-        extra = 'missing';
+      } else if (c.extraKind != null) {
+        // Public keys for the layer are the one thing that travels outside
+        // it: a message that is a key and nothing else, which is shown as
+        // "a public key" and not as words. Anything else carries the
+        // warning.
+        if (media == null && keyMessage(text) != null) {
+          reply = null;
+        } else {
+          extra = 'missing';
+        }
       }
     }
     if (invite == null && text.startsWith(callPrefix)) {
