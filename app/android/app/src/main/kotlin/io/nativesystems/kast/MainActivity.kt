@@ -497,7 +497,12 @@ class MainActivity : FlutterActivity() {
                                         androidx.core.content.pm.ShortcutManagerCompat.addDynamicShortcuts(app, shortcuts)
                                     }
                                 } catch (e: Throwable) {
-                                    android.util.Log.w("kast", "shortcuts not set: $e")
+                                    // The share sheet then offers no
+                                    // contacts. Nothing is written to the
+                                    // system's log: the app does that only
+                                    // while "Write a debug log" is on, and
+                                    // only from the Dart side, which knows
+                                    // the setting.
                                 }
                             }.start()
                             result.success(null)
@@ -964,7 +969,7 @@ class MainActivity : FlutterActivity() {
                 mapOf("path" to copy.path, "name" to name, "picture" to false)
             }
         } catch (e: Exception) {
-            android.util.Log.w("kast", "shared file not read: ${e.javaClass.simpleName}")
+            // The Dart side is told, and shows it; the system's log is not
             mapOf("name" to name, "error" to "could not be read")
         }
     }
