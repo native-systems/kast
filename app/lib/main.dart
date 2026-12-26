@@ -4971,6 +4971,30 @@ class _LatestButton extends StatelessWidget {
   }
 }
 
+/// What protects a message of [conv], as message details say it. For a
+/// group this goes by what the app does: in a group with a key, every
+/// message is sealed with that key, which the members alone hold; in one
+/// made before groups had keys, only the keys of its records stand between
+/// a message and whoever holds them, a personal relay among them.
+String messageProtection(Conversation conv) {
+  final group = conv.group;
+  if (group == null) {
+    return 'End-to-end: X25519 key agreement, XChaCha20-Poly1305, signed '
+        'with Ed25519';
+  }
+  if (group.key == null) {
+    return 'By the keys of the group’s records alone (XChaCha20-Poly1305), '
+        'which a personal relay holds too: this group has no key of its own '
+        'yet. Not signed per message.';
+  }
+  return 'Sealed with the group’s key, which only its members hold '
+      '(XChaCha20-Poly1305). Not signed per message: that it comes from '
+      'this member rests on their record, which only they can write.'
+      '${group.plainBefore ? ' The group had no key before it last moved: '
+                'what was sent before then, or by a member who had not '
+                'followed yet, had the keys of the records alone.' : ''}';
+}
+
 /// Whose message it is, in words
 String _author(Conversation conv, bool mine, String? from) => mine
     ? 'You'
@@ -6321,17 +6345,10 @@ Future<void> _messageDetails(
         [
           if (m.myReaction case final mine?) '$mine You',
           for (final MapEntry(key: who, value: emoji) in m.reactions.entries)
-            '$emoji ${who.isEmpty ? conv.name : who}',
+            '$emoji ${who.isEmpty ? conv.name : memberLabel(who)}',
         ].join('\n'),
       ),
-    (
-      'Encryption',
-      conv.isGroup
-          ? 'Protected by the group’s record keys (XChaCha20-Poly1305); '
-                'not signed per message'
-          : 'End-to-end: X25519 key agreement, XChaCha20-Poly1305, signed '
-                'with Ed25519',
-    ),
+    ('Encryption', messageProtection(conv)),
     if (!conv.isGroup)
       (
         'Extra encryption',
@@ -6825,7 +6842,7 @@ class _DetailsPageState extends State<DetailsPage> {
         ),
       _key('Your record in this group', _public(conv.record)),
       for (final m in group.members.values)
-        _key('${m.name}’s record', _public(m.head)),
+        _key('${memberLabel(m.name)}’s record', _public(m.head)),
     ];
   }
 
