@@ -582,6 +582,7 @@ class GroupMember implements SeenState {
           past: ((j['past'] as List?) ?? const []).whereType<String>().toList(),
         )
         ..seenExtra.addAll(((j['seen_extra'] as List?) ?? []).whereType<int>())
+        ..headerCount = (j['header_count'] as int?) ?? 0
         ..trimSeen();
 
   /// How many earlier records of a member are remembered: one for each
@@ -635,7 +636,13 @@ class GroupMember implements SeenState {
     'via': ?via,
     'was': ?was,
     if (past.isNotEmpty) 'past': past,
+    if (headerCount > 0) 'header_count': headerCount,
   };
+
+  /// The count of the newest header of theirs whose open part its sealed
+  /// part vouched for; 0 while they have published none such. From then on
+  /// a header of theirs counts only if vouched for and no older.
+  int headerCount = 0;
 }
 
 /// What makes a conversation a group
@@ -660,6 +667,7 @@ class GroupState {
     }
     g.moving.addAll(((j['moving'] as Map?) ?? {}).cast<String, String>());
     g.first = (j['first'] as int?) ?? 1;
+    g.headerCount = (j['header_count'] as int?) ?? 0;
     g.rotate = (j['rotate'] as bool?) ?? false;
     g.pendingMove = (j['pending_move'] as Map?)?.cast<String, dynamic>();
     g.key = j['key'] as String?;
@@ -718,6 +726,9 @@ class GroupState {
 
   /// The first message number kept in our current head record
   int first = 1;
+
+  /// Which writing of our header the last one was: it only grows
+  int headerCount = 0;
 
   /// Creator only: someone left or was removed, and the group has not moved
   /// to new records since
@@ -846,6 +857,7 @@ class GroupState {
     if (old.isNotEmpty) 'old': old.values.map((m) => m.toJson()).toList(),
     if (moving.isNotEmpty) 'moving': moving,
     if (first > 1) 'first': first,
+    if (headerCount > 0) 'header_count': headerCount,
     if (rotate) 'rotate': true,
     'pending_move': ?pendingMove,
     'key': ?key,
@@ -4050,6 +4062,28 @@ class ChatEngine extends ChangeNotifier {
         if (g.removed.isNotEmpty) 'removed': g.removed.toList(),
         'moved': ?moved,
       };
+      final confirmed = {for (final m in g.members.values) m.head: m.seenFloor};
+      if (g.key != null) {
+        // What only a member can seal says what the open part has to be:
+        // a relay that writes for us has no group key to say otherwise
+        g.headerCount = max(_nowMs(), g.headerCount + 1);
+        final digest = await _cs.generateHash(
+          utf8.encode(
+            groupHeaderText(
+              head: c.record,
+              count: g.headerCount,
+              next: c.nextSeq,
+              main: c.mainPage,
+              pages: {for (final e in c.pages.entries) e.key: e.value.key},
+              acks: confirmed,
+              first: g.first,
+              left: g.leaving,
+            ),
+          ),
+        );
+        private['hc'] = g.headerCount;
+        private['hd'] = base64.encode(digest.value.toBytes());
+      }
       final sealedOrPlain = g.key == null
           ? private
           : {
@@ -4066,7 +4100,7 @@ class ChatEngine extends ChangeNotifier {
           'next': c.nextSeq,
           'main': c.mainPage,
           if (pages.isNotEmpty) 'pages': pages,
-          'acks': {for (final m in g.members.values) m.head: m.seenFloor},
+          'acks': confirmed,
           ...sealedOrPlain,
           if (g.first > 1) 'first': g.first,
           if (g.leaving) 'left': true,
@@ -5264,9 +5298,12 @@ class ChatEngine extends ChangeNotifier {
           ourRecord: c.record,
           ours: _isOurs,
         );
-        if (head == g.admin) {
-          private = await _headerPrivate(c, head, header);
-        }
+        final opened = header.sealed != null || head == g.admin
+            ? await _headerPrivate(c, head, header)
+            : null;
+        if (head == g.admin) private = opened;
+        final problem = await _headerUnvouched(c, head, header, opened);
+        if (problem != null) throw WireError(problem);
         _headerProblems.remove(head);
       } on WireError catch (e) {
         _badHeader(c, head, e);
@@ -5567,6 +5604,41 @@ class ChatEngine extends ChangeNotifier {
         }),
       );
     }
+  }
+
+  /// Why a group member's header is not to be believed as far as what its
+  /// sealed part says of its open part, or null if it is. A header that
+  /// says nothing of it is taken only from a member who never did: an app
+  /// from before, or a group without a key.
+  Future<String?> _headerUnvouched(
+    Conversation c,
+    String head,
+    GroupHeader header,
+    GroupPrivate? opened,
+  ) async {
+    final g = c.group!;
+    final m = g.members[head] ?? g.old[head];
+    final digest = opened?.digest;
+    final count = opened?.count;
+    if (digest == null || count == null) {
+      return m != null && m.headerCount > 0
+          ? 'its counts are not vouched for, and theirs have been'
+          : null;
+    }
+    final want = await _cs.generateHash(
+      utf8.encode(header.digestText(head, count)),
+    );
+    if (!_sameBytes(want.value.toBytes(), digest)) {
+      return 'its counts are not the ones it was sealed with';
+    }
+    if (m != null) {
+      if (count < m.headerCount) return 'it is older than one already read';
+      if (count > m.headerCount) {
+        m.headerCount = count;
+        unawaited(_saveProfile());
+      }
+    }
+    return null;
   }
 
   /// Why a contact's header is not to be believed as far as its signature

@@ -1116,6 +1116,80 @@ List<int> _signedHeader(Map<String, dynamic> more) => utf8.encode(
 );
 
 void signedHeaderTests() {
+  test('the text a group header vouches for is the same everywhere', () {
+    // The Linux client has these same cases
+    expect(
+      groupHeaderText(
+        head: 'VLD0:HHHH:EEEE',
+        count: 1766700000000,
+        next: 42,
+        main: 2,
+        pages: {10: 'VLD0:QQQQ:FFFF', 3: 'VLD0:PPPP:EEEE'},
+        acks: {'VLD0:BBBB:EEEE': 7, 'VLD0:AAAA:EEEE': 40},
+        first: 5,
+        left: true,
+      ),
+      'kast-g1|VLD0:HHHH|1766700000000|42|2|'
+      '3=VLD0:PPPP:EEEE,10=VLD0:QQQQ:FFFF|'
+      'VLD0:AAAA:EEEE=40,VLD0:BBBB:EEEE=7|5|1',
+    );
+    expect(
+      groupHeaderText(
+        head: 'VLD0:HHHH',
+        count: 5,
+        next: 1,
+        main: null,
+        pages: const {},
+        acks: const {},
+        first: 1,
+        left: false,
+      ),
+      'kast-g1|VLD0:HHHH|5|1||||1|0',
+    );
+  });
+
+  test('a group header says what its open part has to be, or does not', () {
+    GroupPrivate parse(Map<String, Object?> more) =>
+        GroupPrivate.parse({'name': 'team', ...more}, ours: (_) => false);
+    final digest = base64.encode(List.filled(32, 9));
+    expect(parse({}).digest, isNull);
+    expect(parse({}).count, isNull);
+    final vouched = parse({'hc': 12, 'hd': digest});
+    expect(vouched.count, 12);
+    expect(vouched.digest, List.filled(32, 9));
+    for (final more in <Map<String, Object?>>[
+      {'hc': 12},
+      {'hd': digest},
+      {'hc': 0, 'hd': digest},
+      {'hc': '12', 'hd': digest},
+      {'hc': 12, 'hd': base64.encode(List.filled(31, 9))},
+      {'hc': 12, 'hd': 9},
+    ]) {
+      expect(() => parse(more), isWireError, reason: '$more');
+    }
+  });
+
+  test('the text of a group header as it was read', () {
+    final header = GroupHeader.parse(
+      utf8.encode(
+        jsonEncode({
+          'v': 3,
+          'next': 4,
+          'acks': {'VLD0:BBBB': 2, 'VLD0:AAAA': 3},
+          'first': 2,
+        }),
+      ),
+      per: 63,
+      sent: 9,
+      ourRecord: 'VLD0:AAAA',
+      ours: (_) => false,
+    );
+    expect(
+      header.digestText('VLD0:HHHH:EEEE', 8),
+      'kast-g1|VLD0:HHHH|8|4|||VLD0:AAAA=3,VLD0:BBBB=2|2|0',
+    );
+  });
+
   test('the text signed where each side has a record of its own', () {
     // The Linux client has these same cases
     expect(

@@ -590,6 +590,41 @@ String headerSignedText({
   ].join('|');
 }
 
+/// The text a group header's sealed part vouches for: the record it is in
+/// and every field outside the sealed part that a reader acts on, in one
+/// fixed order:
+///
+///   kast-g1|head|count|next|main|pages|acks|first|left
+///
+/// with [head] without its encryption key, `main` empty when there is none,
+/// `pages` as `page=key` in rising order of page and `acks` as `record=n`
+/// in the order of the records' texts, each joined by commas, and `left`
+/// 1 or 0. The Linux client makes the same text.
+String groupHeaderText({
+  required String head,
+  required int count,
+  required int next,
+  required int? main,
+  required Map<int, String> pages,
+  required Map<String, int> acks,
+  required int first,
+  required bool left,
+}) {
+  final listed = pages.keys.toList()..sort();
+  final confirmed = acks.keys.toList()..sort();
+  return [
+    'kast-g1',
+    head.split(':').take(2).join(':'),
+    count,
+    next,
+    main ?? '',
+    [for (final p in listed) '$p=${pages[p]}'].join(','),
+    [for (final r in confirmed) '$r=${acks[r]}'].join(','),
+    first,
+    left ? 1 : 0,
+  ].join('|');
+}
+
 /// The identity key in a conversation header, which is all that is read of
 /// an inviter's header before the conversation exists
 String peerIdentityOf(Map<String, dynamic> header) {
@@ -635,6 +670,8 @@ class GroupPrivate {
     this.removed = const [],
     this.moved,
     this.name,
+    this.count,
+    this.digest,
   });
 
   /// [ours] says whether a record is one of ours other than our own head in
@@ -690,13 +727,31 @@ class GroupPrivate {
       throw const WireError('"moved" is not a proof');
     }
     final name = _stringOrNull(j, 'name', max: 1024);
+    // Both or neither, as in a conversation's header
+    final digest = j['hd'] == null ? null : _bytes(j, 'hd', length: 32);
+    final count = j['hc'] == null
+        ? null
+        : _int(j, 'hc', min: 1, max: maxHeaderCount);
+    if ((digest == null) != (count == null)) {
+      throw const WireError('a vouched header has "hc" and "hd", both');
+    }
     return GroupPrivate(
       members: members,
       removed: removed,
       moved: moved,
       name: name == null ? null : cleanName(name),
+      count: count,
+      digest: digest,
     );
   }
+
+  /// Which writing of the header this is: it only grows. Null in a header
+  /// from before its open part was vouched for.
+  final int? count;
+
+  /// BLAKE3 of [groupHeaderText] over the header's open part: what only a
+  /// member can seal says what the open part has to be
+  final Uint8List? digest;
 
   final List<MemberEntry> members;
 
@@ -783,6 +838,32 @@ class GroupHeader extends Outbox {
   /// beside the rest
   GroupPrivate plain({required bool Function(String) ours}) =>
       GroupPrivate.parse(_plain, ours: ours);
+
+  /// The text the sealed part's digest is over, for the header read from
+  /// the record [head] and the count the sealed part gives
+  String digestText(String head, int count) {
+    final acks = <String, int>{};
+    final said = _plain['acks'];
+    if (said is Map<String, dynamic>) {
+      for (final e in said.entries) {
+        final n = e.value;
+        if (n is! int) {
+          throw const WireError('a confirmation is not a message number');
+        }
+        acks[e.key] = n;
+      }
+    }
+    return groupHeaderText(
+      head: head,
+      count: count,
+      next: next,
+      main: main,
+      pages: pages,
+      acks: acks,
+      first: first,
+      left: left,
+    );
+  }
 }
 
 // --------------------------------------------------------------- envelopes

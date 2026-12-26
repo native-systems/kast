@@ -283,6 +283,10 @@ struct Member {
     /// The member's header said they left, and we said so once
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     left: bool,
+    /// The count of the newest header of theirs whose open part its sealed
+    /// part vouched for; 0 while they have published none such
+    #[serde(default, skip_serializing_if = "no_count")]
+    header_count: u64,
 }
 
 /// A short name for a head record that does not give the record away.
@@ -379,6 +383,91 @@ struct HeaderPrivate {
     removed: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     moved: Option<String>,
+    /// Which writing of the header this is: a time in milliseconds that
+    /// only grows. With `hd`, or not at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hc: Option<u64>,
+    /// BLAKE3 of `group_header_text` over the header's open part, base64:
+    /// what only a member can seal says what the open part has to be
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hd: Option<String>,
+}
+
+/// The text a group header's sealed part vouches for: the record it is in
+/// and every field outside the sealed part that a reader acts on, in one
+/// fixed order:
+///
+///   kast-g1|head|count|next|main|pages|acks|first|left
+///
+/// with `head` without its encryption key, `main` empty when there is none,
+/// `pages` as `page=key` in rising order of page and `acks` as `record=n`
+/// in the order of the records' texts, each joined by commas, and `left`
+/// 1 or 0. The app makes the same text.
+fn group_header_text(head: &str, count: u64, header: &Header) -> String {
+    let head: Vec<&str> = head.split(':').take(2).collect();
+    let pages: Vec<String> = header.pages.iter().map(|(p, key)| format!("{p}={key}")).collect();
+    let acks: Vec<String> = header.acks.iter().map(|(r, n)| format!("{r}={n}")).collect();
+    format!(
+        "kast-g1|{}|{count}|{}|{}|{}|{}|{}|{}",
+        head.join(":"),
+        header.next,
+        header.main.map(|m| m.to_string()).unwrap_or_default(),
+        pages.join(","),
+        acks.join(","),
+        header.first.unwrap_or(1),
+        u8::from(header.left),
+    )
+}
+
+/// Take a member's group header as far as what its sealed part says of its
+/// open part goes: an error says why it is not to be believed. `last` is
+/// the count of the newest header of theirs that was vouched for, 0 if
+/// none was. Returns the count to remember. A header that says nothing of
+/// it is taken only from a member who never did: a client from before, or
+/// a group without a key.
+fn check_vouched(
+    api: &VeilidAPI,
+    group: &Group,
+    head: &str,
+    stored: &[u8],
+    last: u64,
+) -> AnyResult<u64> {
+    let header: Header =
+        serde_json::from_slice(stored).map_err(|e| format!("its header is not valid: {e}"))?;
+    let private: Option<HeaderPrivate> = header
+        .x
+        .as_ref()
+        .and_then(|x| group_open(api, group, head, "h", x))
+        .and_then(|plain| serde_json::from_slice(&plain).ok());
+    let (count, digest) = match private.map(|p| (p.hc, p.hd)) {
+        Some((Some(count), Some(digest))) => (count, digest),
+        Some((None, None)) | None => {
+            if last > 0 {
+                return Err("its counts are not vouched for, and theirs have been".into());
+            }
+            return Ok(0);
+        }
+        Some(_) => return Err("a vouched header has a count and a digest, both".into()),
+    };
+    if count == 0 || count > MAX_HEADER_COUNT {
+        return Err("its count is out of range".into());
+    }
+    let digest = data_encoding::BASE64
+        .decode(digest.as_bytes())
+        .ok()
+        .filter(|d| d.len() == 32)
+        .ok_or("its digest is not one")?;
+    let crypto = api.crypto()?;
+    let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
+    let want = cs.generate_hash(group_header_text(head, count, &header).as_bytes());
+    let differs = want.value().as_ref().iter().zip(&digest).fold(0u8, |d, (a, b)| d | (a ^ b));
+    if differs != 0 {
+        return Err("its counts are not the ones it was sealed with".into());
+    }
+    if count < last {
+        return Err("it is older than one already read".into());
+    }
+    Ok(count)
 }
 
 /// What a sealed group value is bound to: the group, the member's record it
@@ -462,6 +551,8 @@ fn header_private(api: &VeilidAPI, group: &Group, head: &str, header: &Header) -
             name: header.name.clone(),
             removed: header.removed.clone(),
             moved: header.moved.clone(),
+            hc: None,
+            hd: None,
         }
     } else {
         HeaderPrivate::default()
@@ -3614,7 +3705,7 @@ impl Node {
         moved: Option<String>,
     ) -> AnyResult<()> {
         // Who is in the group and what it is called: for members only
-        let private = HeaderPrivate {
+        let mut private = HeaderPrivate {
             members: if group.admin == group.head {
                 group
                     .members
@@ -3627,27 +3718,35 @@ impl Node {
             name: Some(group.title.clone()),
             removed: group.removed.clone(),
             moved,
+            hc: None,
+            hd: None,
         };
-        let (members, name, removed, moved, x) = if group.key.is_some() {
-            let sealed = group_seal(&self.api, group, "h", &serde_json::to_vec(&private)?)?;
-            (Vec::new(), None, Vec::new(), None, Some(sealed))
-        } else {
-            (private.members, private.name, private.removed, private.moved, None)
-        };
-        let header = Header {
+        let mut header = Header {
             v: 3,
             next: group.next_seq,
             main: group.spill.main,
             pages: group.spill.pages.iter().map(|(p, r)| (*p, r.key.clone())).collect(),
             acks: group.members.iter().map(|(h, m)| (h.clone(), m.seen.floor)).collect(),
-            members,
-            name,
-            x,
             first: (group.first > 1).then_some(group.first),
-            removed,
-            moved,
             ..Default::default()
         };
+        if group.key.is_some() {
+            // What only a member can seal says what the open part has to
+            // be: a relay that writes for us has no group key to say otherwise
+            let count = next_header_count();
+            let crypto = self.api.crypto()?;
+            let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
+            let digest =
+                cs.generate_hash(group_header_text(&group.head, count, &header).as_bytes());
+            private.hc = Some(count);
+            private.hd = Some(data_encoding::BASE64.encode(digest.value().as_ref()));
+            header.x = Some(group_seal(&self.api, group, "h", &serde_json::to_vec(&private)?)?);
+        } else {
+            header.members = private.members;
+            header.name = private.name;
+            header.removed = private.removed;
+            header.moved = private.moved;
+        }
         let bytes = serde_json::to_vec(&header)?;
         if bytes.len() > max_value_single(group.slots) {
             return Err("the group has too many members for its header".into());
@@ -5190,6 +5289,14 @@ impl GroupChat {
             group: Some(&self.group.head),
         };
         let header = peer_header(&self.node.api, value.data(), &expect, Some((&self.group, head)))?;
+        let last = self.group.members.get(head).or_else(|| self.group.old.get(head));
+        let last = last.map_or(0, |m| m.header_count);
+        let vouched = check_vouched(&self.node.api, &self.group, head, value.data(), last)?;
+        if vouched > last {
+            if let Some(member) = self.group.member_mut(head) {
+                member.header_count = vouched;
+            }
+        }
         if head == self.group.admin {
             let listed = &header.listed;
             if listed.removed.contains(&self.group.head) {
@@ -7025,6 +7132,7 @@ mod header_tests {
             name: Some("team".into()),
             removed: vec![record(4), "rubbish".into()],
             moved: Some("zz".into()),
+            ..Default::default()
         };
         let stored = json!({"v": 3, "next": 1});
         let listed = member(&stored, private, &record(9), 0).unwrap().listed;
@@ -8008,6 +8116,29 @@ mod signed_header_tests {
         assert!(read(&format!(r#","c":0,"sig":"{sig}""#)).is_err());
         assert!(read(&format!(r#","c":{},"sig":"{sig}""#, 1u64 << 60)).is_err());
         assert!(read(r#","c":9,"sig":"AAAA""#).is_err());
+    }
+
+    #[test]
+    fn the_text_a_group_header_vouches_for_is_the_same_as_the_apps() {
+        // The app has these same cases
+        let header = Header {
+            v: 3,
+            next: 42,
+            main: Some(2),
+            pages: [(10, "VLD0:QQQQ:FFFF".to_owned()), (3, "VLD0:PPPP:EEEE".to_owned())].into(),
+            acks: [("VLD0:BBBB:EEEE".to_owned(), 7), ("VLD0:AAAA:EEEE".to_owned(), 40)].into(),
+            first: Some(5),
+            left: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            group_header_text("VLD0:HHHH:EEEE", 1766700000000, &header),
+            "kast-g1|VLD0:HHHH|1766700000000|42|2|\
+             3=VLD0:PPPP:EEEE,10=VLD0:QQQQ:FFFF|\
+             VLD0:AAAA:EEEE=40,VLD0:BBBB:EEEE=7|5|1"
+        );
+        let bare = Header { v: 3, next: 1, ..Default::default() };
+        assert_eq!(group_header_text("VLD0:HHHH", 5, &bare), "kast-g1|VLD0:HHHH|5|1||||1|0");
     }
 
     #[test]
