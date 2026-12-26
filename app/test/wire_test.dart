@@ -1116,6 +1116,214 @@ List<int> _signedHeader(Map<String, dynamic> more) => utf8.encode(
 );
 
 void signedHeaderTests() {
+  test('the text signed where each side has a record of its own', () {
+    // The Linux client has these same cases
+    expect(
+      headerSignedText(
+        conversation: 'x',
+        side: 0,
+        count: 5,
+        next: 1,
+        ack: 0,
+        main: null,
+        pages: const {},
+        route: null,
+        id: 'VLD0:IIII',
+        own: true,
+      ),
+      'kast-h3|x|0|5|1|0||||VLD0:IIII|',
+    );
+    expect(
+      headerSignedText(
+        conversation: 'AbCdEf0123456789',
+        side: 1,
+        count: 1766700000000,
+        next: 42,
+        ack: 17,
+        main: 2,
+        pages: {10: 'VLD0:QQQQ:FFFF', 3: 'VLD0:PPPP:EEEE'},
+        route: 'cnQ=',
+        id: 'VLD0:IIII',
+        own: true,
+        pinned: 'VLD0:JJJJ',
+      ),
+      'kast-h3|AbCdEf0123456789|1|1766700000000|42|17|2|'
+      '3=VLD0:PPPP:EEEE,10=VLD0:QQQQ:FFFF|cnQ=|VLD0:IIII|VLD0:JJJJ',
+    );
+    // Whom a header names is not signed where it is not read
+    expect(
+      headerSignedText(
+        conversation: 'x',
+        side: 0,
+        count: 5,
+        next: 1,
+        ack: 0,
+        main: null,
+        pages: const {},
+        route: null,
+        id: 'VLD0:IIII',
+        pinned: 'VLD0:JJJJ',
+      ),
+      'kast-h2|x|0|5|1|0||||VLD0:IIII',
+    );
+  });
+
+  test('an announcement is signed and keyed over one text', () {
+    expect(
+      helloText('AbCdEf0123456789', 'VLD0:IIII', 'VLD0:RRRR:EEEE'),
+      'kast-hello1|AbCdEf0123456789|VLD0:IIII|VLD0:RRRR:EEEE',
+    );
+    expect(helloKeyed([1, 2, 3], 'ab'), [1, 2, 3, 0x61, 0x62]);
+  });
+
+  group('an invite code of the second kind', () {
+    final pub = 'VLD0:${'p' * 42}A';
+    final pair = 'VLD0:${'p' * 42}A:${'s' * 43}';
+    String code(Map<String, Object?> j) =>
+        base64Url.encode(utf8.encode(jsonEncode(j))).replaceAll('=', '');
+    Map<String, Object?> invite([Map<String, Object?> change = const {}]) => {
+      'v': 2,
+      'id': 'c0ffee',
+      'k': rk(1, secret: true),
+      'hw': pair,
+      'n': 64,
+      's': base64.encode(List.filled(32, 7)),
+      'i': pub,
+      ...change,
+    };
+
+    test('as it is made', () {
+      final made = InviteCode.encode(
+        id: 'c0ffee',
+        record: rk(1, secret: true),
+        writer: pair,
+        slots: 64,
+        secret: List.filled(32, 7),
+        identity: pub,
+      );
+      expect(made, code(invite()));
+      final i = InviteCode.parse(made);
+      expect(i.version, 2);
+      expect(i.writer, pair);
+      expect(i.secret, List.filled(32, 7));
+      expect(i.identity, pub);
+      expect(i.slots, 64);
+    });
+
+    test('has no key where an app from before would look for one', () {
+      final j = jsonDecode(
+        utf8.decode(base64Url.decode(base64Url.normalize(code(invite())))),
+      );
+      expect((j as Map).containsKey('w'), isFalse);
+    });
+
+    test('is not taken for the first kind, nor the first for it', () {
+      // A second-kind code with the first kind's key: no key is found
+      expect(
+        () => InviteCode.parse(code(invite({'hw': null, 'w': pair}))),
+        isWireError,
+      );
+      // Without its version it is of the first kind, and has no "w"
+      expect(() => InviteCode.parse(code(invite({'v': null}))), isWireError);
+      expect(() => InviteCode.parse(code(invite({'v': 3}))), isWireError);
+      expect(() => InviteCode.parse(code(invite({'v': 0}))), isWireError);
+      expect(() => InviteCode.parse(code(invite({'v': '2'}))), isWireError);
+    });
+
+    test('without its secret, its inviter or its count', () {
+      for (final change in <Map<String, Object?>>[
+        {'s': null},
+        {'s': base64.encode(List.filled(31, 7))},
+        {'s': 'not base64 !'},
+        {'s': 7},
+        {'i': null},
+        {'i': pair},
+        {'i': 'somebody'},
+        {'n': null},
+        {'n': 1},
+        {'n': 513},
+        {'k': 'nowhere'},
+      ]) {
+        expect(
+          () => InviteCode.parse(code(invite(change))),
+          isWireError,
+          reason: '$change',
+        );
+      }
+    });
+  });
+
+  group('an announcement', () {
+    final pub = 'VLD0:${'p' * 42}A';
+    List<int> hello([Map<String, Object?> change = const {}]) => utf8.encode(
+      jsonEncode({
+        ...Hello.encode(
+          id: pub,
+          nonce: List.filled(24, 1),
+          body: List.filled(80, 2),
+          mac: List.filled(32, 3),
+          signature: List.filled(64, 4),
+        ),
+        ...change,
+      }),
+    );
+
+    test('as it is made', () {
+      final h = Hello.parse(hello());
+      expect(h.id, pub);
+      expect(h.nonce, List.filled(24, 1));
+      expect(h.body, List.filled(80, 2));
+      expect(h.mac, List.filled(32, 3));
+      expect(h.signature, List.filled(64, 4));
+    });
+
+    test('with a part missing, of the wrong size or the wrong kind', () {
+      for (final change in <Map<String, Object?>>[
+        {'v': null},
+        {'v': 2},
+        {'id': null},
+        {'id': 'somebody'},
+        {'n': base64.encode(List.filled(23, 1))},
+        {'n': null},
+        {'b': base64.encode(List.filled(400, 2))},
+        {'b': 5},
+        {'m': base64.encode(List.filled(31, 3))},
+        {'m': null},
+        {'sig': base64.encode(List.filled(63, 4))},
+        {'sig': null},
+      ]) {
+        expect(
+          () => Hello.parse(hello(change)),
+          isWireError,
+          reason: '$change',
+        );
+      }
+      expect(() => Hello.parse(utf8.encode('[]')), isWireError);
+      expect(() => Hello.parse([0xff, 0xfe]), isWireError);
+    });
+
+    test('names a record, or nothing', () {
+      final record = rk(1, secret: true);
+      expect(Hello.record(utf8.encode(record)), record);
+      expect(() => Hello.record(utf8.encode('nowhere')), isWireError);
+      expect(() => Hello.record([0xff, 0xfe]), isWireError);
+      expect(() => Hello.record(const []), isWireError);
+    });
+  });
+
+  test('a header says whom its writer takes for the other side', () {
+    final pub = 'VLD0:${'p' * 42}A';
+    List<int> header(Object? pinned) => utf8.encode(
+      jsonEncode({'v': 5, 'next': 1, 'id': pub, 'ack': 0, 'p': ?pinned}),
+    );
+    PeerHeader parse(Object? pinned) =>
+        PeerHeader.parse(header(pinned), per: 63, sent: 0, ours: (_) => false);
+    expect(parse(null).pinned, isNull);
+    expect(parse(pub).pinned, pub);
+    expect(() => parse('somebody'), isWireError);
+    expect(() => parse(7), isWireError);
+  });
+
   test('the text a header is signed over is the same everywhere', () {
     // The Linux client has this same case: the two must agree to the byte
     expect(

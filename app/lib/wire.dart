@@ -459,6 +459,7 @@ class PeerHeader extends Outbox {
     this.ack,
     this.count,
     this.signature,
+    this.pinned,
   ) : super(next: box.next, main: box.main, pages: box.pages);
 
   /// [per] is how many messages the record's ring holds, [sent] the number
@@ -491,22 +492,44 @@ class PeerHeader extends Outbox {
     if ((signature == null) != (count == null)) {
       throw const WireError('a signed header has "c" and "sig", both');
     }
-    return PeerHeader._(box, id, route, ack, count, signature);
+    final pinned = j['p'];
+    if (pinned != null && (pinned is! String || !isPublicKey(pinned))) {
+      throw const WireError('"p" is not a public key');
+    }
+    return PeerHeader._(
+      box,
+      id,
+      route,
+      ack,
+      count,
+      signature,
+      pinned as String?,
+    );
   }
 
   /// What the writer's identity key signs in this header, for the
-  /// conversation [conversation] and the writer's [side] of it
-  String signedText(String conversation, int side) => headerSignedText(
-    conversation: conversation,
-    side: side,
-    count: count ?? 0,
-    next: next,
-    ack: ack,
-    main: main,
-    pages: pages,
-    route: route,
-    id: id,
-  );
+  /// conversation [conversation] and the writer's [side] of it. [own] says
+  /// the conversation is one where each side has a record of its own, whose
+  /// headers also say whom the writer takes for the other side.
+  String signedText(String conversation, int side, {bool own = false}) =>
+      headerSignedText(
+        conversation: conversation,
+        side: side,
+        count: count ?? 0,
+        next: next,
+        ack: ack,
+        main: main,
+        pages: pages,
+        route: route,
+        id: id,
+        own: own,
+        pinned: pinned,
+      );
+
+  /// Whose identity key the writer takes for the other side's, in a
+  /// conversation where each side has a record of its own; null while the
+  /// inviter has heard from nobody
+  final String? pinned;
 
   /// Which writing of the header this is: it only grows. Null in a header
   /// that is not signed, as all were before signatures.
@@ -548,10 +571,12 @@ String headerSignedText({
   required Map<int, String> pages,
   required String? route,
   required String id,
+  bool own = false,
+  String? pinned,
 }) {
   final listed = pages.keys.toList()..sort();
   return [
-    'kast-h2',
+    own ? 'kast-h3' : 'kast-h2',
     conversation,
     side,
     count,
@@ -561,6 +586,7 @@ String headerSignedText({
     [for (final p in listed) '$p=${pages[p]}'].join(','),
     route ?? '',
     id,
+    if (own) pinned ?? '',
   ].join('|');
 }
 
@@ -1662,7 +1688,19 @@ class WireMessage {
 
 /// What an invite code holds
 class InviteCode {
-  InviteCode(this.id, this.record, this.writer, this.slots);
+  InviteCode(this.id, this.record, this.writer, this.slots)
+    : version = 1,
+      secret = null,
+      identity = null;
+
+  InviteCode.own(
+    this.id,
+    this.record,
+    this.writer,
+    this.slots,
+    Uint8List this.secret,
+    String this.identity,
+  ) : version = 2;
 
   factory InviteCode.parse(String code) {
     final text = code.trim();
@@ -1676,31 +1714,165 @@ class InviteCode {
       throw const WireError('not an invite code');
     }
     final id = j['id'];
-    final writer = j['w'];
     if (id is! String || !isConversationId(id)) {
       throw const WireError('the invite names no conversation');
     }
+    final version = _int(j, 'v', min: 1, max: 1 << 20, orElse: 1);
+    if (version > 2) {
+      throw const WireError('the invite is of a later version of Kast');
+    }
+    // The key is named differently in the two kinds, so that an app from
+    // before the second finds none and says the code is not valid, instead
+    // of writing where the first kind's key wrote
+    final writer = j[version == 1 ? 'w' : 'hw'];
     if (writer is! String || !isKeyPair(writer)) {
       throw const WireError('the invite holds no key to write with');
     }
-    return InviteCode(
+    final record = _recordKeyOf(j, 'k');
+    if (version == 1) {
+      return InviteCode(
+        id,
+        record,
+        writer,
+        // A code from before the count travelled in it
+        _int(j, 'n', min: minSlots, max: maxSideSlots, orElse: 32),
+      );
+    }
+    final identity = j['i'];
+    if (identity is! String || !isPublicKey(identity)) {
+      throw const WireError('the invite names nobody');
+    }
+    return InviteCode.own(
       id,
-      _recordKeyOf(j, 'k'),
+      record,
       writer,
-      // A code from before the count travelled in it
-      _int(j, 'n', min: minSlots, max: maxSideSlots, orElse: 32),
+      _int(j, 'n', min: minSlots, max: maxSideSlots),
+      _bytes(j, 's', length: 32),
+      identity,
     );
   }
+
+  /// The code for an invite of the second kind
+  static String encode({
+    required String id,
+    required String record,
+    required String writer,
+    required int slots,
+    required List<int> secret,
+    required String identity,
+  }) => base64Url
+      .encode(
+        utf8.encode(
+          jsonEncode({
+            'v': 2,
+            'id': id,
+            'k': record,
+            'hw': writer,
+            'n': slots,
+            's': base64.encode(secret),
+            'i': identity,
+          }),
+        ),
+      )
+      .replaceAll('=', '');
+
+  /// 1: both sides write to the inviter's record, the invited one with a
+  /// key that is in the code. 2: the invited side has a record of its own,
+  /// and the key in the code only writes where that record is announced.
+  final int version;
 
   /// The conversation's id
   final String id;
 
-  /// The conversation's record
+  /// The inviter's record
   final String record;
 
-  /// The key pair the invited side writes with
+  /// The key pair in the code: version 1, what the invited side writes
+  /// with; version 2, what it announces itself with
   final String writer;
 
-  /// Subkeys per side of the record
+  /// Subkeys per side
   final int slots;
+
+  /// Version 2: what only the two who hold the code know. A relay opens the
+  /// record for a phone and learns the key to write with, but never this.
+  final Uint8List? secret;
+
+  /// Version 2: the inviter's identity key
+  final String? identity;
+}
+
+/// The text an invited side's announcement is signed and keyed over: the
+/// conversation, the identity key it announces and the record it will
+/// write to
+String helloText(String conversation, String id, String record) =>
+    'kast-hello1|$conversation|$id|$record';
+
+/// What the invite's secret is hashed in front of, to key an announcement:
+/// BLAKE3 over the two is a keyed hash, the secret being of a fixed length
+Uint8List helloKeyed(List<int> secret, String text) =>
+    Uint8List.fromList([...secret, ...utf8.encode(text)]);
+
+/// An invited side's announcement, in the one subkey of the inviter's
+/// record that the key in the invite code writes: who they are and, sealed
+/// for the inviter, the record they write to
+class Hello {
+  Hello._(this.id, this.nonce, this.body, this.mac, this.signature);
+
+  factory Hello.parse(List<int> data) {
+    final j = decodeObject(data);
+    if (_int(j, 'v', min: 1, max: 1 << 20) != 1) {
+      throw const WireError('the announcement is of a later version');
+    }
+    return Hello._(
+      peerIdentityOf(j),
+      _bytes(j, 'n', length: 24),
+      _bytes(j, 'b', max: 256),
+      _bytes(j, 'm', length: 32),
+      _bytes(j, 'sig', length: 64),
+    );
+  }
+
+  static Map<String, dynamic> encode({
+    required String id,
+    required List<int> nonce,
+    required List<int> body,
+    required List<int> mac,
+    required List<int> signature,
+  }) => {
+    'v': 1,
+    'id': id,
+    'n': base64.encode(nonce),
+    'b': base64.encode(body),
+    'm': base64.encode(mac),
+    'sig': base64.encode(signature),
+  };
+
+  /// The record the sealed part names, once opened: a record key, or an
+  /// error
+  static String record(List<int> plain) {
+    final String text;
+    try {
+      text = utf8.decode(plain);
+    } on FormatException {
+      throw const WireError('the announcement names no record');
+    }
+    if (!isRecordKey(text)) {
+      throw const WireError('the announcement names no record');
+    }
+    return text;
+  }
+
+  /// The identity key announced
+  final String id;
+
+  /// Nonce and body of the sealed record key
+  final Uint8List nonce;
+  final Uint8List body;
+
+  /// BLAKE3 of the invite's secret and [helloText]
+  final Uint8List mac;
+
+  /// The announced identity key's signature over [helloText]
+  final Uint8List signature;
 }

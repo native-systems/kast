@@ -898,6 +898,12 @@ class Conversation implements SeenState {
     });
     c.ackedFloor = (j['acked_floor'] as int?) ?? 0;
     c.headerCount = (j['header_count'] as int?) ?? 0;
+    c.proto = (j['proto'] as int?) ?? 1;
+    c.peerRecord = j['peer_record'] as String?;
+    c.helloWriter = j['hello_writer'] as String?;
+    c.inviteSecret = j['invite_secret'] as String?;
+    c.joined = (j['joined'] as bool?) ?? false;
+    c.inviteTaken = (j['invite_taken'] as bool?) ?? false;
     c.peerHeaderCount = (j['peer_header_count'] as int?) ?? 0;
     c.seenExtra.addAll(((j['seen_extra'] as List?) ?? []).whereType<int>());
     c.trimSeen();
@@ -1144,7 +1150,46 @@ class Conversation implements SeenState {
   int ackSent;
   Timer? ackTimer;
 
-  int headerSlot(int side) => side * slots;
+  /// 1: both sides write to the one record, the invited side with a key
+  /// that was in the invite code. 2: each side has a record of its own;
+  /// [record] is ours and [peerRecord] the contact's.
+  int proto = 1;
+
+  /// Whether each side writes to a record of its own
+  bool get own => proto == 2;
+
+  /// Where the contact writes, when each side has a record of its own: for
+  /// the invited side, the inviter's record; for the inviter, the record
+  /// the invited side announced, null until then
+  String? peerRecord;
+
+  /// The invited side: the key pair that writes its announcement, in the
+  /// one subkey of the inviter's record after the inviter's own
+  String? helloWriter;
+
+  /// What only the two who hold the invite code know, in base64. It keys
+  /// the announcement, which a relay that learnt [helloWriter] cannot make.
+  String? inviteSecret;
+
+  /// The invited side: the inviter's header names us as the other side
+  bool joined = false;
+
+  /// The invited side: the inviter's header names somebody else, who used
+  /// the invite code first. Nothing said here would reach the inviter.
+  bool inviteTaken = false;
+
+  /// The record the contact's side is read from; null while the invited
+  /// side has not announced its own
+  RecordKey? get inKey => !own
+      ? key
+      : peerRecord == null
+      ? null
+      : RecordKey.fromString(peerRecord!);
+
+  /// The subkey of the inviter's record that holds the announcement
+  int get helloSlot => slots;
+
+  int headerSlot(int side) => own ? 0 : side * slots;
   int slot(int side, int seq) => headerSlot(side) + 1 + (seq - 1) % ring;
 
   RecordKey key;
@@ -1245,7 +1290,7 @@ class Conversation implements SeenState {
   bool identityChanged = false;
 
   /// Whether the contact has accepted the invite
-  bool get peerJoined => group != null || peerIdentity != null;
+  bool get peerJoined => group != null || peerIdentity != null && !inviteTaken;
   String? peerRouteB64;
   RouteId? peerRoute;
 
@@ -1409,6 +1454,12 @@ class Conversation implements SeenState {
     'seen_floor': seenFloor,
     'slots': slots,
     if (headerCount > 0) 'header_count': headerCount,
+    if (proto != 1) 'proto': proto,
+    if (peerRecord != null) 'peer_record': peerRecord,
+    if (helloWriter != null) 'hello_writer': helloWriter,
+    if (inviteSecret != null) 'invite_secret': inviteSecret,
+    if (joined) 'joined': true,
+    if (inviteTaken) 'invite_taken': true,
     if (peerHeaderCount > 0) 'peer_header_count': peerHeaderCount,
     'seen_extra': seenExtra.toList(),
     'unread': unread,
@@ -2442,7 +2493,9 @@ class ChatEngine extends ChangeNotifier {
             ..peerRouteB64 = null;
         }
         if (routeGone) await _writeHeader(c);
-        final keys = c.isGroup ? c.group!.members.keys : [c.key.toString()];
+        final keys = c.isGroup
+            ? c.group!.members.keys
+            : [c.key.toString(), if (c.own) ?c.peerRecord];
         final changed = hello.dirty.any(
           (d) => keys.any((k) => sameRecord(k, d)),
         );
@@ -2766,13 +2819,7 @@ class ChatEngine extends ChangeNotifier {
       for (final c in List.of(conversations)) {
         try {
           if (!c.open) {
-            await _retry(
-              'open conversation',
-              () => _rc.openDHTRecord(
-                c.key,
-                writer: KeyPair.fromString(c.writer),
-              ),
-            );
+            await _openRecords(c);
             c.open = true;
             await _updateSafetyCode(c);
           }
@@ -3709,7 +3756,7 @@ class ChatEngine extends ChangeNotifier {
             }
           }
         } else {
-          await _rc.watchDHTValues(c.key);
+          await _watch(c);
         }
       } on Object catch (e) {
         _log('${c.name}: could not refresh: $e');
@@ -4059,13 +4106,16 @@ class ChatEngine extends ChangeNotifier {
               pages: {for (final e in c.pages.entries) e.key: e.value.key},
               route: route,
               id: id,
+              own: c.own,
+              pinned: c.peerIdentity,
             ),
           ),
         ),
       );
       return utf8.encode(
         jsonEncode({
-          'v': 4,
+          'v': c.own ? 5 : 4,
+          if (c.own && c.peerIdentity != null) 'p': c.peerIdentity,
           'next': c.nextSeq,
           'route': route,
           'id': id,
@@ -4136,13 +4186,39 @@ class ChatEngine extends ChangeNotifier {
     }
   }
 
+  /// Open a conversation's record to write to, and the contact's own if
+  /// they have one
+  Future<void> _openRecords(Conversation c) async {
+    await _retry(
+      'open conversation',
+      () => _rc.openDHTRecord(c.key, writer: KeyPair.fromString(c.writer)),
+    );
+    final theirs = c.own ? c.peerRecord : null;
+    if (theirs != null) {
+      final hello = c.helloWriter;
+      await _ensureOpen(
+        theirs,
+        writer: hello == null ? null : KeyPair.fromString(hello),
+      );
+    }
+  }
+
+  /// Ask to be told of changes to what a conversation is read from
+  Future<bool> _watch(Conversation c) async {
+    if (!c.own) return _rc.watchDHTValues(c.key);
+    // The inviter's own record is where the invited side announces itself
+    var ok = c.side != 0 || c.peerRecord != null
+        ? true
+        : await _rc.watchDHTValues(c.key);
+    final theirs = c.inKey;
+    if (theirs != null) ok = await _rc.watchDHTValues(theirs) && ok;
+    return ok;
+  }
+
   /// Open a conversation's record, publish our route in it and catch up.
   Future<void> _open(Conversation c) async {
     try {
-      await _retry(
-        'open conversation',
-        () => _rc.openDHTRecord(c.key, writer: KeyPair.fromString(c.writer)),
-      );
+      await _openRecords(c);
       if (c.restored) {
         await _reconcile(c);
         if (c.group?.closed ?? false) {
@@ -4158,7 +4234,7 @@ class ChatEngine extends ChangeNotifier {
         // Members' records are watched as they are opened
         return;
       }
-      final ok = await _rc.watchDHTValues(c.key);
+      final ok = await _watch(c);
       if (!ok) {
         _log('${c.name}: watch was not accepted; relying on polling');
       }
@@ -4276,11 +4352,13 @@ class ChatEngine extends ChangeNotifier {
     _checkNewName(name);
     final member = await Veilid.instance.generateKeyPair(cryptoKindVLD0);
     final memberId = await Veilid.instance.generateMemberId(member.key);
+    // The key in the code writes one subkey: where the invited side says
+    // who it is and which record of its own it writes to
     final desc = await _rc.createDHTRecord(
       cryptoKindVLD0,
       DHTSchema.smpl(
         oCnt: _sideSubkeys,
-        members: [DHTSchemaMember(mKey: memberId.value, mCnt: _sideSubkeys)],
+        members: [DHTSchemaMember(mKey: memberId.value, mCnt: 1)],
       ),
     );
     final rng = Random.secure();
@@ -4288,29 +4366,30 @@ class ChatEngine extends ChangeNotifier {
         .encode(List.generate(12, (_) => rng.nextInt(256)))
         .replaceAll('=', '');
     final record = desc.key.toString();
-    final invite = base64Url
-        .encode(
-          utf8.encode(
-            jsonEncode({
-              'id': id,
-              'k': record,
-              'w': member.toString(),
-              'n': _sideSubkeys,
-            }),
-          ),
-        )
-        .replaceAll('=', '');
-    final c = Conversation(
-      name: name,
+    final identity = await Veilid.instance.generateKeyPair(cryptoKindVLD0);
+    final secret = List.generate(32, (_) => rng.nextInt(256));
+    final invite = InviteCode.encode(
       id: id,
       record: record,
-      writer: desc.ownerKeyPair!.toString(),
-      side: 0,
-      identity: (await Veilid.instance.generateKeyPair(cryptoKindVLD0))
-          .toString(),
-      invite: invite,
+      writer: member.toString(),
       slots: _sideSubkeys,
-    )..open = true;
+      secret: secret,
+      identity: identity.key.toString(),
+    );
+    final c =
+        Conversation(
+            name: name,
+            id: id,
+            record: record,
+            writer: desc.ownerKeyPair!.toString(),
+            side: 0,
+            identity: identity.toString(),
+            invite: invite,
+            slots: _sideSubkeys,
+          )
+          ..open = true
+          ..proto = 2
+          ..inviteSecret = base64.encode(secret);
     c.created = _nowMs();
     conversations.add(c);
     await _saveProfile();
@@ -4320,7 +4399,7 @@ class ChatEngine extends ChangeNotifier {
     await _writeHeader(c);
     await _flush(c, 'conversation');
     _log('${c.name}: conversation published in ${sw.elapsedMilliseconds} ms');
-    await _rc.watchDHTValues(c.key);
+    await _watch(c);
     return invite;
   }
 
@@ -4329,8 +4408,18 @@ class ChatEngine extends ChangeNotifier {
     final name = rawName.trim();
     _checkNewName(name);
     final Conversation c;
+    final InviteCode invite;
     try {
-      final invite = InviteCode.parse(code);
+      invite = InviteCode.parse(code);
+    } on WireError catch (e) {
+      throw FormatException(
+        e.message.contains('later version')
+            ? 'That invite was made by a later version of Kast'
+            : 'That is not a valid invite code',
+      );
+    }
+    if (invite.version == 2) return _acceptOwn(name, invite);
+    try {
       c = Conversation(
         name: name,
         id: invite.id,
@@ -4385,6 +4474,94 @@ class ChatEngine extends ChangeNotifier {
     await _serial('join ${c.name}', () async {
       await _open(c);
       await _flush(c, 'conversation');
+      _log('${c.name}: joined conversation');
+    });
+  }
+
+  /// Join the conversation an invite code of the second kind describes:
+  /// one where we write to a record of our own. The inviter's identity key
+  /// is in the code, so nothing a relay or the network hands us stands in
+  /// for it.
+  Future<void> _acceptOwn(String name, InviteCode invite) async {
+    if (conversations.any((o) => o.id == invite.id)) {
+      throw const FormatException('You are already part of this conversation');
+    }
+    if (_isOurs(invite.record)) {
+      throw const FormatException(
+        'That invite is for a record this phone already uses',
+      );
+    }
+    final theirs = RecordKey.fromString(invite.record);
+    final hello = KeyPair.fromString(invite.writer);
+    await _retry(
+      'open conversation',
+      () => _rc.openDHTRecord(theirs, writer: hello),
+    );
+    Future<Never> refuse(String why) async {
+      try {
+        await _rc.closeDHTRecord(theirs);
+      } on Object catch (_) {}
+      throw FormatException(why);
+    }
+
+    final stored = await _retry(
+      'read inviter header',
+      () => _rc.getDHTValue(theirs, 0, forceRefresh: true),
+    );
+    if (stored == null) {
+      await refuse('The invite is not on the network yet; try again shortly');
+    }
+    const useless =
+        'The invite does not lead to a conversation: ask for a new one';
+    final PeerHeader header;
+    try {
+      header = PeerHeader.parse(
+        stored.data,
+        per: invite.slots - 1,
+        sent: 0,
+        ours: _isOurs,
+      );
+    } on WireError {
+      await refuse(useless);
+    }
+    if (header.id != invite.identity) await refuse(useless);
+    final mine = header.pinned;
+    if (mine != null) {
+      await refuse('This invite was already used: ask for a new one');
+    }
+    final desc = await _rc.createDHTRecord(
+      cryptoKindVLD0,
+      DHTSchema.dflt(oCnt: invite.slots),
+    );
+    final c =
+        Conversation(
+            name: name,
+            id: invite.id,
+            record: desc.key.toString(),
+            writer: desc.ownerKeyPair!.toString(),
+            side: 1,
+            identity: (await Veilid.instance.generateKeyPair(cryptoKindVLD0))
+                .toString(),
+            peerIdentity: invite.identity,
+            slots: invite.slots,
+          )
+          ..proto = 2
+          ..peerRecord = invite.record
+          ..helloWriter = invite.writer
+          ..inviteSecret = base64.encode(invite.secret!);
+    if (await _headerUnsigned(c, header) != null) {
+      await _dropRecord(c.record);
+      await refuse(useless);
+    }
+    _opened.add(invite.record);
+    c.created = _nowMs();
+    conversations.add(c);
+    await _saveProfile();
+    notifyListeners();
+    await _serial('join ${c.name}', () async {
+      await _open(c);
+      await _flush(c, 'conversation');
+      await _rc.flushDHTRecord(theirs, timeout: const Duration(seconds: 60));
       _log('${c.name}: joined conversation');
     });
   }
@@ -4446,6 +4623,7 @@ class ChatEngine extends ChangeNotifier {
         // Another group may share the member, but not their head record
         await _dropRecord(head);
       }
+      if (c.own && c.peerRecord != null) await _dropRecord(c.peerRecord!);
       await _rc.deleteDHTRecord(c.key);
     });
   }
@@ -5392,13 +5570,18 @@ class ChatEngine extends ChangeNotifier {
     final signature = header.signature;
     final count = header.count;
     if (signature == null || count == null) {
-      return c.peerHeaderCount > 0
+      // No app that makes a record of its own leaves a header unsigned
+      return c.own
+          ? 'it is not signed'
+          : c.peerHeaderCount > 0
           ? 'it is not signed, and theirs have been'
           : null;
     }
     final ok = await _cs.verify(
       PublicKey.fromString(header.id),
-      Uint8List.fromList(utf8.encode(header.signedText(c.id, c.peerSide))),
+      Uint8List.fromList(
+        utf8.encode(header.signedText(c.id, c.peerSide, own: c.own)),
+      ),
       Signature(
         kind: cryptoKindVLD0,
         value: BareSignature.fromBytes(signature),
@@ -5413,6 +5596,138 @@ class ChatEngine extends ChangeNotifier {
     return null;
   }
 
+  /// The key the invited side's record name is sealed with in its
+  /// announcement: between the two identity keys, and not the key messages
+  /// are sealed with
+  Future<SharedSecret> _helloKey(String identity, String peer) =>
+      _cs.generateSharedSecret(
+        PublicKey.fromString(peer),
+        KeyPair.fromString(identity).secret,
+        utf8.encode('kast-hello1'),
+      );
+
+  /// The invited side: announce, in the one subkey the invite's key
+  /// writes, who we are and where we write. Left alone if it is there
+  /// already; written again if someone wrote over it.
+  Future<void> _sayHello(Conversation c) async {
+    final to = c.inKey!;
+    final own = KeyPair.fromString(c.identity);
+    final id = own.key.toString();
+    try {
+      final there = await _rc.getDHTValue(to, c.helloSlot, forceRefresh: true);
+      if (there != null && Hello.parse(there.data).id == id) return;
+    } on Object catch (_) {
+      // Not ours, or nothing that can be read: ours goes over it
+    }
+    final text = helloText(c.id, id, c.record);
+    final signed = Uint8List.fromList(utf8.encode(text));
+    final nonce = await _cs.randomNonce();
+    final body = await _cs.encryptAead(
+      Uint8List.fromList(utf8.encode(c.record)),
+      nonce,
+      await _helloKey(c.identity, c.peerIdentity!),
+      null,
+    );
+    final mac = await _cs.generateHash(
+      helloKeyed(base64.decode(c.inviteSecret!), text),
+    );
+    final sig = await _cs.sign(own.key, own.secret, signed);
+    final hello = Hello.encode(
+      id: id,
+      nonce: nonce.toBytes(),
+      body: body,
+      mac: mac.value.toBytes(),
+      signature: sig.value.toBytes(),
+    );
+    // The inviter's record is open with the invite's key to write with
+    await _retry(
+      'announce',
+      () => _setValue(
+        to,
+        c.helloSlot,
+        Uint8List.fromList(utf8.encode(jsonEncode(hello))),
+      ),
+    );
+    _log('${c.name}: announced to the inviter');
+  }
+
+  /// The inviter: read the invited side's announcement. Believed only if
+  /// keyed with the invite's secret, which a relay that opened the record
+  /// for either phone never saw, and signed by the identity it names; the
+  /// first such is the contact from then on. Whether there is one.
+  Future<bool> _takeHello(Conversation c) async {
+    final value = await _retry(
+      'read announcement',
+      () => _rc.getDHTValue(c.key, c.helloSlot, forceRefresh: true),
+    );
+    if (value == null) return false;
+    final who = '${c.id}/hello';
+    try {
+      final hello = Hello.parse(value.data);
+      final String record;
+      try {
+        record = Hello.record(
+          await _cs.decryptAead(
+            hello.body,
+            Nonce.fromBytes(hello.nonce),
+            await _helloKey(c.identity, hello.id),
+            null,
+          ),
+        );
+      } on WireError {
+        rethrow;
+      } on Object catch (_) {
+        throw const WireError('the record it names is not sealed for us');
+      }
+      if (_isOurs(record) || conversations.any((o) => o.peerRecord == record)) {
+        throw const WireError('the record it names is already in use');
+      }
+      final text = helloText(c.id, hello.id, record);
+      final mac = await _cs.generateHash(
+        helloKeyed(base64.decode(c.inviteSecret!), text),
+      );
+      if (!_sameBytes(mac.value.toBytes(), hello.mac)) {
+        throw const WireError('it was not made with the invite code');
+      }
+      final ok = await _cs.verify(
+        PublicKey.fromString(hello.id),
+        Uint8List.fromList(utf8.encode(text)),
+        Signature(
+          kind: cryptoKindVLD0,
+          value: BareSignature.fromBytes(hello.signature),
+        ),
+      );
+      if (!ok) throw const WireError('it is not signed by whom it names');
+      _headerProblems.remove(who);
+      c
+        ..peerIdentity = hello.id
+        ..peerRecord = record;
+    } on WireError catch (e) {
+      _badHeader(c, who, e);
+      return false;
+    }
+    await _updateSafetyCode(c);
+    _log('${c.name}: accepted the invite');
+    await _saveProfile();
+    notifyListeners();
+    _offerHomeRelay();
+    await _ensureOpen(c.peerRecord!);
+    await _rc.watchDHTValues(c.inKey!);
+    // Says whom we took, so that anyone else who holds the code learns it
+    // was not them
+    await _writeHeader(c);
+    return true;
+  }
+
+  static bool _sameBytes(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    var diff = 0;
+    for (var i = 0; i < a.length; i++) {
+      diff |= a[i] ^ b[i];
+    }
+    return diff == 0;
+  }
+
   /// Read the peer's side of the record: their route and any messages we lack.
   Future<void> _sync(Conversation c) async {
     if (!c.open) {
@@ -5421,10 +5736,13 @@ class ChatEngine extends ChangeNotifier {
     if (c.isGroup) {
       return _syncGroup(c);
     }
+    if (c.own && c.side == 0 && c.peerRecord == null) {
+      if (!await _takeHello(c)) return;
+    }
+    final from = c.inKey!;
     final value = await _retry(
       'read peer header',
-      () =>
-          _rc.getDHTValue(c.key, c.headerSlot(c.peerSide), forceRefresh: true),
+      () => _rc.getDHTValue(from, c.headerSlot(c.peerSide), forceRefresh: true),
     );
     if (value == null) {
       // The contact has not accepted the invite yet
@@ -5470,6 +5788,25 @@ class ChatEngine extends ChangeNotifier {
       notifyListeners();
       _offerHomeRelay();
     }
+    if (c.own && c.side == 1 && !c.joined) {
+      // Whom the inviter took for the other side: us, or whoever used the
+      // invite code before us
+      final ours = KeyPair.fromString(c.identity).key.toString();
+      if (header.pinned == null) {
+        await _sayHello(c);
+      } else if (header.pinned == ours) {
+        c.joined = true;
+        await _saveProfile();
+      } else {
+        if (!c.inviteTaken) {
+          c.inviteTaken = true;
+          _log('${c.name}: WARNING: the invite was used by somebody else');
+          await _saveProfile();
+          notifyListeners();
+        }
+        return;
+      }
+    }
     final route = header.route;
     if (route == null) {
       c.peerRouteB64 = null;
@@ -5496,7 +5833,7 @@ class ChatEngine extends ChangeNotifier {
     for (var i = 0; i < wanted.length; i += _fetchBatch) {
       final batch = wanted.sublist(i, min(i + _fetchBatch, wanted.length));
       final got = await _fetch(
-        c.key,
+        from,
         c.headerSlot(c.peerSide),
         c.ring,
         header,
@@ -7961,7 +8298,7 @@ class ChatEngine extends ChangeNotifier {
                   ? c.group!.members.keys.any(
                       (h) => sameRecord(h, key.toString()),
                     )
-                  : c.key == key,
+                  : c.key == key || c.own && c.inKey == key,
             )
             .firstOrNull;
         if (c != null) {

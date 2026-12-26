@@ -5492,6 +5492,11 @@ class _PictureViewState extends State<_PictureView> {
   if (conv.identityChanged) {
     return ('Identity changed · new messages are blocked', false);
   }
+  if (conv.inviteTaken) {
+    // The inviter talks to whoever used the code first: nothing sent from
+    // here would reach them
+    return ('Invite used by someone else · ask for a new one', false);
+  }
   if (!conv.peerJoined) return ('Invite not accepted yet', false);
   if (engine.link != Link.online) return ('Waiting for network', false);
   if (conv.peerRoute != null) {
