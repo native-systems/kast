@@ -64,8 +64,8 @@ pull request what you ran and what you saw.
 
 ## Screenshots
 
-The screenshots in `docs/screenshots/` were taken on an Android emulator, from
-a build of the app filled with made-up people and messages. That build and its pictures
+The screenshots in `docs/screenshots/` were taken during the beta tests, on
+Android emulators and a phone, between profiles of made-up people. Those profiles and their pictures
 are not in the repository, so retake a screenshot by hand when its screen
 changes, with made-up content only.
 

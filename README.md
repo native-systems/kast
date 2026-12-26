@@ -17,13 +17,16 @@ your phone number, because Kast never asks for one.
 
 <p>
   <img src="docs/screenshots/01-conversations.png" width="24%" alt="The list of conversations">
-  <img src="docs/screenshots/02-chat.png" width="24%" alt="A conversation with a voice message, an answer and reactions">
-  <img src="docs/screenshots/03-group.png" width="24%" alt="A group conversation with pictures and reactions">
+  <img src="docs/screenshots/02-chat.png" width="24%" alt="A conversation">
+  <img src="docs/screenshots/03-group.png" width="24%" alt="A group conversation">
   <img src="docs/screenshots/12-chat-dark.png" width="24%" alt="A conversation in dark mode">
 </p>
 
-The people and messages in these pictures are made up; the photographs are
-credited in [docs/screenshots/CREDITS.md](docs/screenshots/CREDITS.md).
+These pictures were taken during the beta tests. The people and messages in
+them are made up; the photographs are credited in
+[docs/screenshots/CREDITS.md](docs/screenshots/CREDITS.md).
+
+Kast is developed and maintained by Native Systems.
 
 > **Beta.** Version 1.0.0-beta.2 is the build handed to testers,
 > distributed by Native Systems. 1.0.0-beta.1 cannot accept an invite made
@@ -53,8 +56,8 @@ Nothing to learn: Kast does what people expect of a messenger.
   them the code as text. That is the whole of it.
 
 <p>
-  <img src="docs/screenshots/04-message-menu.png" width="24%" alt="The menu of a message: reactions, reply, copy, forward, share, delete">
-  <img src="docs/screenshots/05-reply.png" width="24%" alt="Answering one message in particular">
+  <img src="docs/screenshots/04-message-menu.png" width="24%" alt="The menu of a message">
+  <img src="docs/screenshots/05-reply.png" width="24%" alt="A conversation with a file and an answer to one message">
   <img src="docs/screenshots/11-settings.png" width="24%" alt="Settings">
   <img src="docs/screenshots/13-conversations-dark.png" width="24%" alt="The list of conversations in dark mode">
 </p>
@@ -93,9 +96,9 @@ no server ever holds your messages.
   leaves your device: [SECURITY.md](SECURITY.md) and [PRIVACY.md](PRIVACY.md).
 
 <p>
-  <img src="docs/screenshots/06-contact-details.png" width="24%" alt="Contact details with the safety code">
-  <img src="docs/screenshots/09-message-details.png" width="24%" alt="Message details naming the standard and the extra encryption">
-  <img src="docs/screenshots/10-private-relay.png" width="24%" alt="A contact's details: how the conversation is encrypted, and a relay the contact offers">
+  <img src="docs/screenshots/06-contact-details.png" width="24%" alt="A contact's details">
+  <img src="docs/screenshots/09-message-details.png" width="24%" alt="The details of a sent message">
+  <img src="docs/screenshots/10-private-relay.png" width="24%" alt="The personal relay page: what a relay does, and what it can and cannot see">
   <img src="docs/screenshots/14-privacy-settings.png" width="24%" alt="The privacy and security settings">
 </p>
 
@@ -107,7 +110,7 @@ keys: from then on each message carries a small lock, the keys' fingerprints
 can be compared, and a message's details say which encryption protected it.
 
 <p>
-  <img src="docs/screenshots/07-extra-encryption-chat.png" width="24%" alt="A conversation where both sides exchanged post-quantum keys; later messages carry a lock">
+  <img src="docs/screenshots/07-extra-encryption-chat.png" width="24%" alt="A conversation with a call and an exchange of post-quantum keys">
   <img src="docs/screenshots/08-extra-encryption.png" width="24%" alt="The extra encryption page: off, shared secret, post-quantum keys or OpenPGP keys, with both fingerprints">
 </p>
 
@@ -119,12 +122,12 @@ other. It is a beta, and you should know three things before you rely on it:
 1. **Nobody outside the project has reviewed its security.** The design and
    its limits are written down in full in [SECURITY.md](SECURITY.md). Until
    it has been audited, do not use Kast where your safety depends on it.
-2. **Being connected uses a lot of data**: about 270 MB an hour, because a
-   Veilid node is always talking to its neighbours. That is why Kast connects
-   only while it is open unless you choose otherwise, and why it treats
-   metered networks separately. In that default mode, messages arrive when
-   you open the app, not before. A relay of your own removes most of this
-   cost.
+2. **Without a relay, being connected uses a lot of data**: about 270 MB an
+   hour, because a Veilid node is always talking to its neighbours. That is
+   why Kast connects only while it is open unless you choose otherwise, and
+   why it treats metered networks separately. In that default mode, messages
+   arrive when you open the app, not before. A relay of your own removes
+   most of this cost.
 3. **There is one device per person.** An encrypted backup moves everything
    to a new phone, but two phones cannot share a profile, and there is no iOS
    version.
