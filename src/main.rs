@@ -518,6 +518,11 @@ struct Contact {
     /// Which of our messages the contact has confirmed receiving
     #[serde(default)]
     acked: Seen,
+    /// The count of the newest signed header of theirs that was taken; 0
+    /// while they have not signed one. Once they sign, a header of theirs
+    /// counts only if signed and no older than this.
+    #[serde(default, skip_serializing_if = "no_count")]
+    peer_header_count: u64,
     /// A second layer of encryption agreed with the contact, if any
     #[serde(default, skip_serializing_if = "Option::is_none")]
     extra: Option<ExtraConf>,
@@ -1072,6 +1077,112 @@ struct Header {
     /// Groups: the writer has left. The app says so; this client never does
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     left: bool,
+    /// Conversations: which writing of the header this is, a time in
+    /// milliseconds that only grows. With `sig`, or not at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    c: Option<u64>,
+    /// Conversations: the identity key's signature over `header_signed_text`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sig: Option<String>,
+}
+
+/// The largest count a header can carry: far beyond any clock
+const MAX_HEADER_COUNT: u64 = 1 << 50;
+
+/// The text a conversation header's signature is made over. It names the
+/// conversation and the side, so that a header cannot be moved to another
+/// place, and every field a reader acts on, in one fixed order:
+///
+///   kast-h2|conversation|side|count|next|ack|main|pages|route|id
+///
+/// with `main` empty when there is none, `pages` as `page=key` in rising
+/// order of page joined by commas, and `route` as published or empty. The
+/// app makes the same text; the two have to agree to the byte.
+fn header_signed_text(conversation: &str, side: u8, header: &Header) -> String {
+    let pages: Vec<String> = header.pages.iter().map(|(p, key)| format!("{p}={key}")).collect();
+    format!(
+        "kast-h2|{conversation}|{side}|{}|{}|{}|{}|{}|{}|{}",
+        header.c.unwrap_or(0),
+        header.next,
+        header.ack,
+        header.main.map(|m| m.to_string()).unwrap_or_default(),
+        pages.join(","),
+        header.route.as_deref().unwrap_or(""),
+        header.id,
+    )
+}
+
+/// The count and signature of a contact's header as stored, with the text
+/// the signature has to be over; none if the header is not signed, as all
+/// were before signatures.
+fn header_signature(
+    stored: &[u8],
+    conversation: &str,
+    side: u8,
+) -> AnyResult<Option<(u64, Vec<u8>, String)>> {
+    let header: Header =
+        serde_json::from_slice(stored).map_err(|e| format!("its header is not valid: {e}"))?;
+    match (header.c, &header.sig) {
+        (None, None) => Ok(None),
+        (Some(count), Some(sig)) => {
+            if count == 0 || count > MAX_HEADER_COUNT {
+                return Err("its count is out of range".into());
+            }
+            let sig = data_encoding::BASE64
+                .decode(sig.as_bytes())
+                .ok()
+                .filter(|sig| sig.len() == 64)
+                .ok_or("its signature is not one")?;
+            Ok(Some((count, sig, header_signed_text(conversation, side, &header))))
+        }
+        // A count without a signature says nothing, and a signature without
+        // a count could be published again later
+        _ => Err("a signed header has a count and a signature, both".into()),
+    }
+}
+
+/// Take a contact's header as far as its signature goes: an error says why
+/// it is not to be believed. `id` is the identity key the header names,
+/// which the caller has compared with the pinned one, and `last` the count
+/// of the newest signed header taken before, 0 if they never signed one.
+/// Returns the count to remember. An unsigned header is taken only from a
+/// contact who never signed one: an app from before signatures.
+fn check_signature(
+    api: &VeilidAPI,
+    stored: &[u8],
+    conversation: &str,
+    side: u8,
+    id: &str,
+    last: u64,
+) -> AnyResult<u64> {
+    let Some((count, sig, text)) = header_signature(stored, conversation, side)? else {
+        if last > 0 {
+            return Err("it is not signed, and theirs have been".into());
+        }
+        return Ok(0);
+    };
+    let crypto = api.crypto()?;
+    let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
+    let sig = Signature::new(CRYPTO_KIND_VLD0, BareSignature::new(&sig));
+    if !cs.verify(&PublicKey::from_str(id)?, text.as_bytes(), &sig)? {
+        return Err("its signature is not their identity key's".into());
+    }
+    if count < last {
+        return Err("it is older than one already read".into());
+    }
+    Ok(count)
+}
+
+/// The count for a header written now: the clock, and never the same twice
+fn next_header_count() -> u64 {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = now_ms();
+    let last = LAST.fetch_max(now, std::sync::atomic::Ordering::SeqCst);
+    if last >= now {
+        LAST.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+    } else {
+        now
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -2838,6 +2949,10 @@ fn private_dir(dir: &std::path::Path) -> AnyResult<()> {
     Ok(())
 }
 
+fn no_count(n: &u64) -> bool {
+    *n == 0
+}
+
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
@@ -3037,22 +3152,34 @@ impl Node {
         route: Option<&[u8]>,
     ) -> AnyResult<()> {
         let (side, slots) = (contact.side, contact.slots);
+        let own = KeyPair::from_str(&contact.identity)?;
         let mut header = Header {
-            v: 3,
+            v: 4,
             next: contact.next_seq,
             route: route.map(|b| data_encoding::BASE64.encode(b)),
-            id: KeyPair::from_str(&contact.identity)?.key().to_string(),
+            id: own.key().to_string(),
             ack: contact.seen.floor,
             main: contact.spill.main,
             pages: contact.spill.pages.iter().map(|(p, r)| (*p, r.key.clone())).collect(),
+            c: Some(next_header_count()),
             ..Default::default()
         };
-        let mut bytes = serde_json::to_vec(&header)?;
+        // Signed with the identity key: the record's writer key is not
+        // enough to say this, and the invitee's is in the invite code
+        let crypto = self.api.crypto()?;
+        let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
+        let sign = |header: &mut Header| -> AnyResult<Vec<u8>> {
+            let text = header_signed_text(&contact.id, side, header);
+            let sig = cs.sign(&own.key(), &own.secret(), text.as_bytes())?;
+            header.sig = Some(data_encoding::BASE64.encode(sig.value().as_ref()));
+            Ok(serde_json::to_vec(header)?)
+        };
+        let mut bytes = sign(&mut header)?;
         if bytes.len() > max_value(slots) {
             // Better reachable through the DHT only than not at all
             status("route too large to publish; the contact will use the DHT");
             header.route = None;
-            bytes = serde_json::to_vec(&header)?;
+            bytes = sign(&mut header)?;
         }
         retry("publish header", || async {
             self.rc.set_dht_value(key.clone(), header_slot(side, slots), bytes.clone(), None).await
@@ -3445,6 +3572,7 @@ impl Node {
             slots,
             spill: Spill::default(),
             acked: Seen::default(),
+            peer_header_count: 0,
             extra: None,
             relay: None,
             relay_asked: None,
@@ -3499,8 +3627,14 @@ impl Node {
         .ok_or("the invite is not on the network yet; try again shortly")?;
         // We have sent nothing yet, so the inviter cannot have read anything
         let expect = Expect { slots: invite.n, sent: 0, group: None };
-        let header = peer_header(&self.api, header.data(), &expect, None)
+        let stored = header;
+        let header = peer_header(&self.api, stored.data(), &expect, None)
             .map_err(|e| format!("the inviter's side of the conversation cannot be used: {e}"))?;
+        // Signed by the identity it names, if it is signed at all
+        let peer_header_count =
+            check_signature(&self.api, stored.data(), &invite.id, 0, &header.id, 0).map_err(
+                |e| format!("the inviter's side of the conversation cannot be used: {e}"),
+            )?;
         let contact = Contact {
             id: invite.id,
             record: invite.k,
@@ -3513,6 +3647,7 @@ impl Node {
             slots: invite.n,
             spill: Spill::default(),
             acked: Seen::default(),
+            peer_header_count,
             extra: None,
             relay: None,
             relay_asked: None,
@@ -4027,6 +4162,23 @@ impl Chat {
         let expect = Expect { slots, sent: self.contact.next_seq.saturating_sub(1), group: None };
         let header = peer_header(&self.node.api, value.data(), &expect, None)
             .map_err(|e| format!("the contact's side of the conversation is not read: {e}"))?;
+        if self.contact.peer_identity.as_ref().is_some_and(|pinned| *pinned != header.id) {
+            status("WARNING: the contact's identity changed; ignoring their side");
+            return Ok(());
+        }
+        let count = check_signature(
+            &self.node.api,
+            value.data(),
+            &self.contact.id,
+            peer,
+            &header.id,
+            self.contact.peer_header_count,
+        )
+        .map_err(|e| format!("the contact's side of the conversation is not read: {e}"))?;
+        if count > self.contact.peer_header_count {
+            self.contact.peer_header_count = count;
+            self.save()?;
+        }
         match &self.contact.peer_identity {
             None => {
                 status(format!("{} accepted the invite", self.name));
@@ -7311,5 +7463,59 @@ mod pgp_tests {
             assert!(run.is_err());
         }
         let _ = std::fs::remove_dir_all(base);
+    }
+}
+
+#[cfg(test)]
+mod signed_header_tests {
+    use super::*;
+
+    #[test]
+    fn the_text_a_header_is_signed_over_is_the_same_as_the_apps() {
+        // The app has this same case: the two must agree to the byte
+        let header = Header {
+            v: 4,
+            next: 42,
+            route: Some("cnQ=".into()),
+            id: "VLD0:IIII".into(),
+            ack: 17,
+            main: Some(2),
+            pages: [(10, "VLD0:QQQQ:FFFF".to_owned()), (3, "VLD0:PPPP:EEEE".to_owned())].into(),
+            c: Some(1766700000000),
+            ..Default::default()
+        };
+        assert_eq!(
+            header_signed_text("AbCdEf0123456789", 1, &header),
+            "kast-h2|AbCdEf0123456789|1|1766700000000|42|17|2|\
+             3=VLD0:PPPP:EEEE,10=VLD0:QQQQ:FFFF|cnQ=|VLD0:IIII"
+        );
+        let bare =
+            Header { v: 4, next: 1, id: "VLD0:IIII".into(), c: Some(5), ..Default::default() };
+        assert_eq!(header_signed_text("x", 0, &bare), "kast-h2|x|0|5|1|0||||VLD0:IIII");
+    }
+
+    #[test]
+    fn a_signed_header_has_a_count_and_a_signature_both() {
+        let sig = data_encoding::BASE64.encode(&[7u8; 64]);
+        let stored = |more: &str| format!(r#"{{"v":4,"next":3,"id":"VLD0:IIII"{more}}}"#);
+        let read = |more: &str| header_signature(stored(more).as_bytes(), "conv", 1);
+        assert!(read("").unwrap().is_none());
+        let (count, raw, text) = read(&format!(r#","c":9,"sig":"{sig}""#)).unwrap().unwrap();
+        assert_eq!((count, raw.len()), (9, 64));
+        assert_eq!(text, "kast-h2|conv|1|9|3|0||||VLD0:IIII");
+        assert!(read(r#","c":9"#).is_err());
+        assert!(read(&format!(r#","sig":"{sig}""#)).is_err());
+        assert!(read(&format!(r#","c":0,"sig":"{sig}""#)).is_err());
+        assert!(read(&format!(r#","c":{},"sig":"{sig}""#, 1u64 << 60)).is_err());
+        assert!(read(r#","c":9,"sig":"AAAA""#).is_err());
+    }
+
+    #[test]
+    fn a_header_count_is_never_the_same_twice() {
+        let a = next_header_count();
+        let b = next_header_count();
+        let c = next_header_count();
+        assert!(a < b && b < c);
+        assert!(a >= now_ms() - 1000);
     }
 }
