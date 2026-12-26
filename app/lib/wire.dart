@@ -452,8 +452,14 @@ class Outbox {
 
 /// The header of a contact's side of a conversation
 class PeerHeader extends Outbox {
-  PeerHeader._(Outbox box, this.id, this.route, this.ack)
-    : super(next: box.next, main: box.main, pages: box.pages);
+  PeerHeader._(
+    Outbox box,
+    this.id,
+    this.route,
+    this.ack,
+    this.count,
+    this.signature,
+  ) : super(next: box.next, main: box.main, pages: box.pages);
 
   /// [per] is how many messages the record's ring holds, [sent] the number
   /// of our last message, and [ours] says whether a record is one of our
@@ -476,8 +482,38 @@ class PeerHeader extends Outbox {
       // messages still waiting be written over
       throw WireError('it confirms message $ack, and only $sent were sent');
     }
-    return PeerHeader._(box, id, route, ack);
+    // Both or neither: a count without a signature says nothing, and a
+    // signature without a count could be published again later
+    final signature = j['sig'] == null ? null : _bytes(j, 'sig', length: 64);
+    final count = j['c'] == null
+        ? null
+        : _int(j, 'c', min: 1, max: maxHeaderCount);
+    if ((signature == null) != (count == null)) {
+      throw const WireError('a signed header has "c" and "sig", both');
+    }
+    return PeerHeader._(box, id, route, ack, count, signature);
   }
+
+  /// What the writer's identity key signs in this header, for the
+  /// conversation [conversation] and the writer's [side] of it
+  String signedText(String conversation, int side) => headerSignedText(
+    conversation: conversation,
+    side: side,
+    count: count ?? 0,
+    next: next,
+    ack: ack,
+    main: main,
+    pages: pages,
+    route: route,
+    id: id,
+  );
+
+  /// Which writing of the header this is: it only grows. Null in a header
+  /// that is not signed, as all were before signatures.
+  final int? count;
+
+  /// The identity key's signature over [signedText]; null if not signed
+  final Uint8List? signature;
 
   /// The writer's identity public key
   final String id;
@@ -487,6 +523,45 @@ class PeerHeader extends Outbox {
 
   /// How far the writer has read our messages
   final int ack;
+}
+
+/// The largest count a header can carry: it is a time in milliseconds, and
+/// this is far beyond any clock
+const maxHeaderCount = 1 << 50;
+
+/// The text a conversation header's signature is made over. It names the
+/// conversation and the side, so that a header cannot be moved to another
+/// place, and every field a reader acts on, in one fixed order:
+///
+///   kast-h2|conversation|side|count|next|ack|main|pages|route|id
+///
+/// with `main` empty when there is none, `pages` as `page=key` in rising
+/// order of page joined by commas, and `route` as published or empty. No
+/// field can contain the separator.
+String headerSignedText({
+  required String conversation,
+  required int side,
+  required int count,
+  required int next,
+  required int ack,
+  required int? main,
+  required Map<int, String> pages,
+  required String? route,
+  required String id,
+}) {
+  final listed = pages.keys.toList()..sort();
+  return [
+    'kast-h2',
+    conversation,
+    side,
+    count,
+    next,
+    ack,
+    main ?? '',
+    [for (final p in listed) '$p=${pages[p]}'].join(','),
+    route ?? '',
+    id,
+  ].join('|');
 }
 
 /// The identity key in a conversation header, which is all that is read of

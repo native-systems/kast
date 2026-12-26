@@ -75,6 +75,7 @@ Map<String, Object?> message([Map<String, Object?> change = const {}]) => {
 };
 
 void main() {
+  group("a signed header", signedHeaderTests);
   group('a conversation header', () {
     test('as an honest peer writes it', () {
       final h = peer(header());
@@ -1096,5 +1097,84 @@ void main() {
       expect(nameKey('You'), nameKey('YOU\u200d'));
       expect(nameKey('You'), isNot(nameKey('Yuo')));
     });
+  });
+}
+
+// ------------------------------------------------------- signed headers
+
+/// A header as it is published, with [more] fields
+List<int> _signedHeader(Map<String, dynamic> more) => utf8.encode(
+  jsonEncode({
+    'v': 4,
+    'next': 42,
+    'route': 'cnQ=',
+    'id': 'VLD0:${'A' * 43}',
+    'ack': 17,
+    'main': 0,
+    ...more,
+  }),
+);
+
+void signedHeaderTests() {
+  test('the text a header is signed over is the same everywhere', () {
+    // The Linux client has this same case: the two must agree to the byte
+    expect(
+      headerSignedText(
+        conversation: 'AbCdEf0123456789',
+        side: 1,
+        count: 1766700000000,
+        next: 42,
+        ack: 17,
+        main: 2,
+        pages: {10: 'VLD0:QQQQ:FFFF', 3: 'VLD0:PPPP:EEEE'},
+        route: 'cnQ=',
+        id: 'VLD0:IIII',
+      ),
+      'kast-h2|AbCdEf0123456789|1|1766700000000|42|17|2|'
+      '3=VLD0:PPPP:EEEE,10=VLD0:QQQQ:FFFF|cnQ=|VLD0:IIII',
+    );
+    expect(
+      headerSignedText(
+        conversation: 'x',
+        side: 0,
+        count: 5,
+        next: 1,
+        ack: 0,
+        main: null,
+        pages: const {},
+        route: null,
+        id: 'VLD0:IIII',
+      ),
+      'kast-h2|x|0|5|1|0||||VLD0:IIII',
+    );
+  });
+
+  test('a signed header has a count and a signature, both', () {
+    PeerHeader parse(Map<String, dynamic> more) => PeerHeader.parse(
+      _signedHeader(more),
+      per: 127,
+      sent: 100,
+      ours: (_) => false,
+    );
+    final sig = base64.encode(List.filled(64, 7));
+    final signed = parse({'c': 1766700000000, 'sig': sig});
+    expect(signed.count, 1766700000000);
+    expect(signed.signature, hasLength(64));
+    expect(
+      signed.signedText('conv', 1),
+      'kast-h2|conv|1|1766700000000|42|17|0||cnQ=|VLD0:${'A' * 43}',
+    );
+    final plain = parse({});
+    expect(plain.count, isNull);
+    expect(plain.signature, isNull);
+    expect(() => parse({'c': 5}), throwsA(isA<WireError>()));
+    expect(() => parse({'sig': sig}), throwsA(isA<WireError>()));
+    expect(() => parse({'c': 0, 'sig': sig}), throwsA(isA<WireError>()));
+    expect(() => parse({'c': 1 << 60, 'sig': sig}), throwsA(isA<WireError>()));
+    expect(() => parse({'c': '5', 'sig': sig}), throwsA(isA<WireError>()));
+    expect(
+      () => parse({'c': 5, 'sig': base64.encode(List.filled(63, 7))}),
+      throwsA(isA<WireError>()),
+    );
   });
 }

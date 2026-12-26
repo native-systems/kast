@@ -897,6 +897,8 @@ class Conversation implements SeenState {
       );
     });
     c.ackedFloor = (j['acked_floor'] as int?) ?? 0;
+    c.headerCount = (j['header_count'] as int?) ?? 0;
+    c.peerHeaderCount = (j['peer_header_count'] as int?) ?? 0;
     c.seenExtra.addAll(((j['seen_extra'] as List?) ?? []).whereType<int>());
     c.trimSeen();
     c.unread = (j['unread'] as int?) ?? 0;
@@ -1253,6 +1255,17 @@ class Conversation implements SeenState {
 
   int get peerSide => 1 - side;
 
+  /// The count in the header we last signed. It only grows, and is taken
+  /// from the clock so that it also grows after a restore from a backup.
+  int headerCount = 0;
+
+  /// The count of the newest signed header of theirs that we took; 0 while
+  /// they have not signed one. Once they sign, a header of theirs counts
+  /// only if it is signed and no older than this: whoever else can write
+  /// their side of the record, with an old invite code or as a relay, can
+  /// then neither change a header nor put an old one back unnoticed.
+  int peerHeaderCount = 0;
+
   /// The message another one names, if this phone still has it
   ChatMessage? find(MessageRef r) {
     for (var i = messages.length - 1; i >= 0; i--) {
@@ -1395,6 +1408,8 @@ class Conversation implements SeenState {
     'next_seq': nextSeq,
     'seen_floor': seenFloor,
     'slots': slots,
+    if (headerCount > 0) 'header_count': headerCount,
+    if (peerHeaderCount > 0) 'peer_header_count': peerHeaderCount,
     'seen_extra': seenExtra.toList(),
     'unread': unread,
     'archived': archived,
@@ -4023,22 +4038,51 @@ class ChatEngine extends ChangeNotifier {
     }
     final route = hidePresence ? null : _ownRoute?.blob;
     final ack = c.seenFloor;
-    List<int> encode(String? route) => utf8.encode(
-      jsonEncode({
-        'v': 3,
-        'next': c.nextSeq,
-        'route': route,
-        'id': KeyPair.fromString(c.identity).key.toString(),
-        'ack': ack,
-        'main': c.mainPage,
-        if (pages.isNotEmpty) 'pages': pages,
-      }),
-    );
-    var bytes = encode(route == null ? null : base64.encode(route));
+    final own = KeyPair.fromString(c.identity);
+    final id = own.key.toString();
+    c.headerCount = max(_nowMs(), c.headerCount + 1);
+    // Signed with the identity key: the record's writer key is not enough
+    // to say this, and the invitee's is in the invite code
+    Future<List<int>> encode(String? route) async {
+      final sig = await _cs.sign(
+        own.key,
+        own.secret,
+        Uint8List.fromList(
+          utf8.encode(
+            headerSignedText(
+              conversation: c.id,
+              side: c.side,
+              count: c.headerCount,
+              next: c.nextSeq,
+              ack: ack,
+              main: c.mainPage,
+              pages: {for (final e in c.pages.entries) e.key: e.value.key},
+              route: route,
+              id: id,
+            ),
+          ),
+        ),
+      );
+      return utf8.encode(
+        jsonEncode({
+          'v': 4,
+          'next': c.nextSeq,
+          'route': route,
+          'id': id,
+          'ack': ack,
+          'main': c.mainPage,
+          if (pages.isNotEmpty) 'pages': pages,
+          'c': c.headerCount,
+          'sig': base64.encode(sig.value.toBytes()),
+        }),
+      );
+    }
+
+    var bytes = await encode(route == null ? null : base64.encode(route));
     if (bytes.length > c.maxValue) {
       // Better reachable through the DHT only than not at all
       _log('${c.name}: route too large to publish; they will use the DHT');
-      bytes = encode(null);
+      bytes = await encode(null);
     }
     await _retry(
       'publish header',
@@ -5342,6 +5386,33 @@ class ChatEngine extends ChangeNotifier {
     }
   }
 
+  /// Why a contact's header is not to be believed as far as its signature
+  /// goes, or null if it is. Taking it moves [Conversation.peerHeaderCount].
+  Future<String?> _headerUnsigned(Conversation c, PeerHeader header) async {
+    final signature = header.signature;
+    final count = header.count;
+    if (signature == null || count == null) {
+      return c.peerHeaderCount > 0
+          ? 'it is not signed, and theirs have been'
+          : null;
+    }
+    final ok = await _cs.verify(
+      PublicKey.fromString(header.id),
+      Uint8List.fromList(utf8.encode(header.signedText(c.id, c.peerSide))),
+      Signature(
+        kind: cryptoKindVLD0,
+        value: BareSignature.fromBytes(signature),
+      ),
+    );
+    if (!ok) return 'its signature is not their identity key\'s';
+    if (count < c.peerHeaderCount) return 'it is older than one already read';
+    if (count > c.peerHeaderCount) {
+      c.peerHeaderCount = count;
+      unawaited(_saveProfile());
+    }
+    return null;
+  }
+
   /// Read the peer's side of the record: their route and any messages we lack.
   Future<void> _sync(Conversation c) async {
     if (!c.open) {
@@ -5375,6 +5446,22 @@ class ChatEngine extends ChangeNotifier {
       return;
     }
     final peerId = header.id;
+    if (c.peerIdentity != null && c.peerIdentity != peerId) {
+      if (!c.identityChanged) {
+        c.identityChanged = true;
+        _log('${c.name}: WARNING: identity changed; ignoring their side');
+        notifyListeners();
+      }
+      return;
+    }
+    // Their identity key has to have signed it, once they sign at all. An
+    // unsigned header is taken only from a contact who never signed one:
+    // an app from before signatures.
+    final problem = await _headerUnsigned(c, header);
+    if (problem != null) {
+      _badHeader(c, c.id, WireError(problem));
+      return;
+    }
     if (c.peerIdentity == null) {
       c.peerIdentity = peerId;
       await _updateSafetyCode(c);
@@ -5382,13 +5469,6 @@ class ChatEngine extends ChangeNotifier {
       await _saveProfile();
       notifyListeners();
       _offerHomeRelay();
-    } else if (c.peerIdentity != peerId) {
-      if (!c.identityChanged) {
-        c.identityChanged = true;
-        _log('${c.name}: WARNING: identity changed; ignoring their side');
-        notifyListeners();
-      }
-      return;
     }
     final route = header.route;
     if (route == null) {
