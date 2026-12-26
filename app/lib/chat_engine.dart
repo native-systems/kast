@@ -5615,9 +5615,18 @@ class ChatEngine extends ChangeNotifier {
   // -------------------------------------------------------- personal relay
 
   /// Why a relay that was being set up did not answer, for the user
-  String _unreached(Object e) => e is HandshakeException || e is TlsException
-      ? 'That relay does not answer over HTTPS. If it speaks plain '
-            'HTTP, put http:// in front of the address.'
+  String _unreached(Object e, String url) =>
+      e is HandshakeException || e is TlsException
+      // Plain HTTP is for a relay in the same network or behind Tor. To
+      // anywhere else it would send the setup key and the account's secret
+      // in the clear, and a failed handshake is just what someone in the
+      // middle would cause: never advised for a public address.
+      ? isLocalHost(Uri.tryParse(url)?.host ?? '')
+            ? 'That relay does not answer over HTTPS. If it speaks plain '
+                  'HTTP, put http:// in front of the address.'
+            : 'That relay could not be reached securely: its HTTPS '
+                  'connection failed. Check the address, and that the '
+                  'relay has a valid certificate.'
       : e is SocketException && e.message.contains('Tor')
       ? '${e.message}.'
       : 'Could not reach that relay';
@@ -5639,7 +5648,7 @@ class ChatEngine extends ChangeNotifier {
       }
     } on Object catch (e) {
       _log('relay $url: $e');
-      return _unreached(e);
+      return _unreached(e, url);
     }
     final secret = hexOf(await _cs.randomBytes(32));
     try {
@@ -5834,7 +5843,7 @@ class ChatEngine extends ChangeNotifier {
       }
     } on Object catch (e) {
       _log('relay $url: $e');
-      return _unreached(e);
+      return _unreached(e, url);
     }
     final secret = hexOf(await _cs.randomBytes(32));
     try {
@@ -7376,6 +7385,10 @@ class ChatEngine extends ChangeNotifier {
     await _checkAvatars();
     await _checkHeldPictures();
   }
+
+  /// For tests: what the user is told when a relay at [url] fails with [e]
+  @visibleForTesting
+  String unreached(Object e, String url) => _unreached(e, url);
 
   /// For tests: where the profile is kept
   @visibleForTesting
