@@ -2825,6 +2825,16 @@ class ChatEngine extends ChangeNotifier {
   /// What a notification may say about a message
   String _notice(String text) => hideNotificationText ? 'New message' : text;
 
+  /// The title of a notification about [c]. A contact's is the name the
+  /// user gave them; a group's name is what its creator chose, so with
+  /// the text hidden it is not shown either.
+  String _noticeTitle(Conversation c) =>
+      hideNotificationText && c.isGroup ? 'Group' : c.name;
+
+  /// For tests
+  @visibleForTesting
+  String noticeTitle(Conversation c) => _noticeTitle(c);
+
   // ------------------------------------------------------- extra encryption
   /// Whether messages can be sent under the conversation's extra layer; true
   /// when it has none
@@ -4575,7 +4585,7 @@ class ChatEngine extends ChangeNotifier {
         _native
             .invokeMethod<void>('notify', {
               'id': c.notificationId,
-              'title': c.name,
+              'title': _noticeTitle(c),
               'body': _notice(c.messages.last.summary),
             })
             .catchError((Object _) {}),
@@ -4975,7 +4985,7 @@ class ChatEngine extends ChangeNotifier {
         _native
             .invokeMethod<void>('notify', {
               'id': c.notificationId,
-              'title': c.name,
+              'title': _noticeTitle(c),
               'body': _notice('${m.name}: ${c.messages.last.summary}'),
             })
             .catchError((Object _) {}),
@@ -7125,7 +7135,7 @@ class ChatEngine extends ChangeNotifier {
         _native
             .invokeMethod<void>('notify', {
               'id': c.notificationId,
-              'title': c.name,
+              'title': _noticeTitle(c),
               'body': _notice(
                 '${from ?? c.name} reacted $emoji to “${m.summary}”',
               ),
