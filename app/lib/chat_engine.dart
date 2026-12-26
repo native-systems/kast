@@ -245,9 +245,12 @@ class ChatMessage {
           checked: j['pc'] == true,
           invite: j['gi'] as String?,
         )
-        ..reactions.addAll(
-          ((j['rt'] as Map?) ?? const {}).cast<String, String>(),
-        )
+        ..reactions.addAll({
+          // One kept by a version that took any short text is not shown
+          for (final e in ((j['rt'] as Map?) ?? const {}).entries)
+            if (e.key is String && e.value is String && isReaction(e.value))
+              e.key as String: e.value as String,
+        })
         ..reactedBy.addAll(
           ((j['rb'] as Map?) ?? const {}).cast<String, String>(),
         );
