@@ -6,8 +6,13 @@ import 'backup.dart';
 import 'chat_engine.dart';
 import 'usage.dart';
 
-/// Shortest passphrase accepted for a new backup
-const _minPassphrase = 8;
+/// Shortest passphrase accepted for a new backup, in characters. A backup
+/// file can be tried against guesses for as long as someone holds it, and
+/// what stands between a guess and the key is one pass of Argon2id: the
+/// passphrase has to carry the rest. A backup made before this was 12 opens
+/// with whatever it was saved with: nothing is asked of a passphrase that
+/// opens one.
+const _minPassphrase = 12;
 
 /// Ask for a passphrase: twice for a new backup, once to open one.
 Future<String?> _askPassphrase(BuildContext context, {required bool fresh}) =>
@@ -40,7 +45,7 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
 
   void _done() {
     final value = _first.text;
-    if (widget.fresh && value.length < _minPassphrase) {
+    if (widget.fresh && value.runes.length < _minPassphrase) {
       setState(() => _error = 'At least $_minPassphrase characters');
     } else if (widget.fresh && value != _second.text) {
       setState(() => _error = 'The two do not match');
@@ -74,6 +79,12 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
           autocorrect: false,
           decoration: InputDecoration(
             labelText: 'Passphrase',
+            helperText: widget.fresh
+                ? 'At least $_minPassphrase characters. Several words that '
+                      'do not belong together are better than a short '
+                      'jumble.'
+                : null,
+            helperMaxLines: 3,
             errorText: widget.fresh ? null : _error,
             suffixIcon: IconButton(
               tooltip: _show ? 'Hide' : 'Show',

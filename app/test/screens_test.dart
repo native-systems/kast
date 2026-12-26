@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart' hide EnginePhase;
+import 'package:kast_app/backup_page.dart';
 import 'package:kast_app/chat_engine.dart';
 import 'package:kast_app/extra_layer.dart';
 import 'package:kast_app/extra_pages.dart';
@@ -1095,6 +1096,50 @@ void main() {
       SystemChannels.platform,
       null,
     );
+    await _close(tester);
+  });
+
+  testWidgets('a new backup needs a passphrase of twelve characters', (
+    tester,
+  ) async {
+    final engine = _engine();
+    await _show(tester, engine, BackupPage(engine: engine));
+    await tester.tap(find.widgetWithText(FilledButton, 'Save a backup'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Choose a passphrase'), findsOneWidget);
+    expect(find.textContaining('At least 12 characters.'), findsOneWidget);
+    final first = find.widgetWithText(TextField, 'Passphrase');
+    final second = find.widgetWithText(TextField, 'Once more');
+    // Eleven, twice the same: not enough, and the dialog stays
+    await tester.enterText(first, 'elevenchars');
+    await tester.enterText(second, 'elevenchars');
+    await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+    await tester.pump();
+    expect(find.text('At least 12 characters'), findsOneWidget);
+    expect(find.text('Choose a passphrase'), findsOneWidget);
+    // Characters are counted, not the units they are stored in: six
+    // pictures are six, though they take twelve units. (Shown, as a field
+    // of dots cannot draw half a picture.)
+    await tester.tap(find.byTooltip('Show'));
+    await tester.pump();
+    await tester.enterText(first, '🙂🙂🙂🙂🙂🙂');
+    await tester.enterText(second, '🙂🙂🙂🙂🙂🙂');
+    await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+    await tester.pump();
+    expect(find.text('At least 12 characters'), findsOneWidget);
+    await tester.tap(find.byTooltip('Hide'));
+    await tester.pump();
+    // Twelve that do not match are told so, which means they were enough
+    await tester.enterText(first, 'twelve chars');
+    await tester.enterText(second, 'twelve char5');
+    await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+    await tester.pump();
+    expect(find.text('The two do not match'), findsOneWidget);
+    expect(find.text('At least 12 characters'), findsNothing);
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     await _close(tester);
   });
 
