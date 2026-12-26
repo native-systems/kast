@@ -305,7 +305,9 @@ class MainActivity : FlutterActivity() {
                         // Copy a received file into Downloads/Kast
                         "saveFile" -> {
                             val path = call.argument<String>("path")
-                            val name = call.argument<String>("name") ?: "file"
+                            // A contact chose the name: it is not to say
+                            // where the file goes, nor to hide what it is
+                            val name = Names.safe(call.argument<String>("name"))
                             if (path == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                                 result.success(false)
                             } else {
@@ -407,7 +409,7 @@ class MainActivity : FlutterActivity() {
                                             val mime: String
                                             val name: String
                                             if (given != null) {
-                                                name = given.replace(Regex("[/\\\\\\x00-\\x1f]"), "_").ifBlank { "file" }
+                                                name = Names.safe(given)
                                                 mime = types.getMimeTypeFromExtension(
                                                     name.substringAfterLast('.', "").lowercase()
                                                 ) ?: "application/octet-stream"
@@ -794,6 +796,8 @@ class MainActivity : FlutterActivity() {
                 var name = "file"
                 resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
                     ?.use { c -> if (c.moveToFirst()) c.getString(0)?.let { name = it } }
+                // Whoever serves the file chose its name
+                name = Names.safe(name)
                 dir.deleteRecursively()
                 dir.mkdirs()
                 val copy = java.io.File(dir, "upload")
@@ -926,7 +930,8 @@ class MainActivity : FlutterActivity() {
         } catch (e: Exception) {
             // A name is not owed
         }
-        name = name.substringAfterLast('/').replace(Regex("[\\\\\\x00-\\x1f]"), "_").ifBlank { "file" }
+        // The other app chose the name, and a contact is to receive it
+        name = Names.safe(name)
         return try {
             dir.mkdirs()
             val mime = resolver.getType(uri) ?: declared ?: ""
