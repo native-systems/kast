@@ -41,11 +41,10 @@ const _buildTime = String.fromEnvironment('KAST_BUILD_TIME');
 String _aboutVersionLine() {
   final build = [
     if (_buildCommit.isNotEmpty) _buildCommit,
-    if (_buildTime.isNotEmpty) 'built $_buildTime',
+    if (_buildTime.isNotEmpty) tr.maBuiltAt(_buildTime),
   ].join(' · ');
-  return build.isEmpty
-      ? 'Version $kastVersion'
-      : 'Version $kastVersion\n$build';
+  final version = tr.maVersion(kastVersion);
+  return build.isEmpty ? version : '$version\n$build';
 }
 
 const _brand = Color(0xFF1976D2);
@@ -445,8 +444,8 @@ String _time(BuildContext context, int ts) =>
 /// "Today", "Yesterday" or a date, for separators in a chat.
 String _dayLabel(BuildContext context, DateTime day) {
   final days = _day(DateTime.now()).difference(day).inDays;
-  if (days == 0) return 'Today';
-  if (days == 1) return 'Yesterday';
+  if (days == 0) return tr.maToday;
+  if (days == 1) return tr.maYesterday;
   return MaterialLocalizations.of(context).formatMediumDate(day);
 }
 
@@ -458,7 +457,7 @@ String _shortWhen(BuildContext context, int ts) {
 }
 
 void _showError(BuildContext context, Object e) {
-  final text = e is FormatException ? e.message : 'Something went wrong: $e';
+  final text = e is FormatException ? e.message : tr.maSomethingWrong('$e');
   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 }
 
@@ -618,7 +617,7 @@ class _NameSheetState extends State<_NameSheet> {
         autofocus: true,
         textCapitalization: TextCapitalization.words,
         textInputAction: TextInputAction.done,
-        decoration: _fieldDecoration(context, 'Name'),
+        decoration: _fieldDecoration(context, tr.maName),
         onChanged: (_) => setState(() {}),
         onSubmitted: (_) => _submit(),
       ),
@@ -659,19 +658,16 @@ Future<void> _connect(BuildContext context, ChatEngine engine) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Connect on a metered network?'),
-        content: const Text(
-          'This network is metered: mobile data, or Wi-Fi shared from a '
-          'phone. While connected, Kast uses about 7 MB per minute.',
-        ),
+        title: Text(tr.maMeteredConnectTitle),
+        content: Text(tr.maMeteredConnectBody),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
+            child: Text(tr.maCancel),
           ),
           FilledButton(
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Connect'),
+            child: Text(tr.maConnect),
           ),
         ],
       ),
@@ -707,7 +703,7 @@ Future<void> _changePicture(
           children: [
             ListTile(
               leading: const Icon(Icons.image_outlined),
-              title: const Text('Choose another picture'),
+              title: Text(tr.maChooseAnotherPicture),
               onTap: () => Navigator.of(context).pop('pick'),
             ),
             ListTile(
@@ -715,9 +711,7 @@ Future<void> _changePicture(
                 theirs ? Icons.account_circle_outlined : Icons.delete_outline,
               ),
               title: Text(
-                theirs
-                    ? 'Use the picture ${c.name} sent'
-                    : 'Remove the picture',
+                theirs ? tr.maUsePictureSent(c.name) : tr.maRemovePicture,
               ),
               onTap: () => Navigator.of(context).pop('clear'),
             ),
@@ -762,11 +756,11 @@ Future<void> _changePicture(
         error ??
             (choice == 'clear'
                 ? c.avatar != null
-                      ? 'Showing the picture ${c.name} sent'
-                      : 'Picture removed'
+                      ? tr.maShowingPictureSent(c.name)
+                      : tr.maPictureRemoved
                 : c.isGroup
-                ? 'Picture changed on this phone only'
-                : 'Picture changed on this phone only. ${c.name} is not told.'),
+                ? tr.maPictureChanged
+                : tr.maPictureChangedNotTold(c.name)),
       ),
     ),
   );
@@ -780,9 +774,9 @@ Future<void> _rename(
   final name = await _askName(
     context,
     icon: Icons.edit_outlined,
-    title: 'Rename contact',
-    hint: 'Only you see this name.',
-    action: 'Save',
+    title: tr.maRenameContact,
+    hint: tr.maOnlyYouSeeName,
+    action: tr.maSave,
     initial: c.name,
   );
   if (name == null || !context.mounted) return;
@@ -802,19 +796,14 @@ Future<bool> _delete(
   final ok = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
-      title: Text('Delete ${c.name}?'),
+      title: Text(tr.maDeleteTitle(c.name)),
       content: Text(
-        c.isGroup
-            ? 'The group and its messages are removed from this phone and '
-                  'cannot be recovered. If you are connected, the other '
-                  'members are told that you left.'
-            : 'The conversation and its messages are removed from this phone and '
-                  'cannot be recovered. ${c.name} is not told.',
+        c.isGroup ? tr.maDeleteGroupBody : tr.maDeleteContactBody(c.name),
       ),
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(false),
-          child: const Text('Cancel'),
+          child: Text(tr.maCancel),
         ),
         FilledButton(
           style: FilledButton.styleFrom(
@@ -822,7 +811,7 @@ Future<bool> _delete(
             foregroundColor: Theme.of(context).colorScheme.onError,
           ),
           onPressed: () => Navigator.of(context).pop(true),
-          child: const Text('Delete'),
+          child: Text(tr.maDelete),
         ),
       ],
     ),
@@ -865,15 +854,15 @@ Widget _conversationTile(
   final last = c.lastShown;
   final preview = last == null
       ? (c.isGroup
-            ? 'No messages yet'
+            ? tr.maNoMessagesYet
             : c.peerJoined
-            ? 'Say hello'
-            : 'Invite not accepted yet')
-      : '${last.mine
-            ? 'You: '
-            : last.from != null
-            ? '${memberLabel(last.from!)}: '
-            : ''}${shortOnion(last.summary)}';
+            ? tr.maSayHello
+            : tr.maInviteNotAccepted)
+      : last.mine
+      ? tr.maPreviewYou(shortOnion(last.summary))
+      : last.from != null
+      ? tr.maPreviewFrom(memberLabel(last.from!), shortOnion(last.summary))
+      : shortOnion(last.summary);
   final unread = c.unread > 0;
   final draft = unread ? '' : c.draft.trim();
   final row = ListTile(
@@ -893,7 +882,7 @@ Widget _conversationTile(
           : TextSpan(
               children: [
                 TextSpan(
-                  text: 'Draft: ',
+                  text: tr.maDraftPrefix,
                   style: TextStyle(
                     color: scheme.primary,
                     fontWeight: FontWeight.w600,
@@ -937,19 +926,19 @@ Widget _conversationTile(
     left: [
       _SwipeAction(
         c.archived ? Icons.unarchive_outlined : Icons.archive_outlined,
-        c.archived ? 'Unarchive' : 'Archive',
+        c.archived ? tr.maUnarchive : tr.maArchive,
         () => engine.setArchived(c, !c.archived),
       ),
     ],
     right: [
       _SwipeAction(
         Icons.edit_outlined,
-        'Rename',
+        tr.maRename,
         () => _rename(context, engine, c),
       ),
       _SwipeAction(
         Icons.delete_outline,
-        'Delete',
+        tr.maDelete,
         () => _delete(context, engine, c),
         danger: true,
       ),
@@ -1163,12 +1152,12 @@ class ArchivedPage extends StatelessWidget {
       final archived = engine.conversations.where((c) => c.archived).toList()
         ..sort((a, b) => b.lastActivity.compareTo(a.lastActivity));
       return Scaffold(
-        appBar: AppBar(title: const Text('Archived')),
+        appBar: AppBar(title: Text(tr.maArchived)),
         body: SafeArea(
           child: archived.isEmpty
               ? Center(
                   child: Text(
-                    'No archived conversations',
+                    tr.maNoArchived,
                     style: TextStyle(
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
@@ -1181,10 +1170,8 @@ class ArchivedPage extends StatelessWidget {
                       padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
                       child: Text(
                         engine.unarchiveOnMessage
-                            ? 'A conversation comes back to the main list when '
-                                  'a new message arrives in it.'
-                            : 'Conversations stay here when new messages '
-                                  'arrive. Settings can change that.',
+                            ? tr.maArchivedComeBack
+                            : tr.maArchivedStay,
                         style: TextStyle(
                           color: Theme.of(context).colorScheme.onSurfaceVariant,
                         ),
@@ -1205,12 +1192,11 @@ String _sharedSummary(SharedIn shared) {
   final ready = shared.files.where((f) => f.path != null).toList();
   final pictures = ready.where((f) => f.picture).length;
   final files = ready.length - pictures;
-  String count(int n, String one) => n == 1 ? '1 $one' : '$n ${one}s';
   return [
-    if (pictures > 0) count(pictures, 'picture'),
+    if (pictures > 0) tr.maPictureCount(pictures),
     if (files == 1) ready.firstWhere((f) => !f.picture).name,
-    if (files > 1) count(files, 'file'),
-    if (shared.text case final t?) '“$t”',
+    if (files > 1) tr.maFileCount(files),
+    if (shared.text case final t?) tr.maQuotedText(t),
   ].join(' · ');
 }
 
@@ -1229,7 +1215,7 @@ class ShareToPage extends StatelessWidget {
       final scheme = Theme.of(context).colorScheme;
       final choices = engine.shareChoices;
       return Scaffold(
-        appBar: AppBar(title: const Text('Send to…')),
+        appBar: AppBar(title: Text(tr.maSendTo)),
         body: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1249,7 +1235,7 @@ class ShareToPage extends StatelessWidget {
                       child: Padding(
                         padding: const EdgeInsets.all(40),
                         child: Text(
-                          'There is nobody to send this to yet.',
+                          tr.maNobodyToSendTo,
                           textAlign: TextAlign.center,
                           style: TextStyle(color: scheme.onSurfaceVariant),
                         ),
@@ -1268,9 +1254,7 @@ class ShareToPage extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
-                        subtitle: choices[i].isGroup
-                            ? const Text('Group')
-                            : null,
+                        subtitle: choices[i].isGroup ? Text(tr.maGroup) : null,
                         onTap: () => Navigator.of(context).pop(choices[i]),
                       ),
                     ),
@@ -1312,7 +1296,7 @@ class _ContactsPageState extends State<ContactsPage> {
       child: SearchBar(
         controller: _search,
         focusNode: _searchFocus,
-        hintText: 'Search',
+        hintText: tr.maSearch,
         elevation: const WidgetStatePropertyAll(0),
         backgroundColor: WidgetStatePropertyAll(scheme.surfaceContainerHigh),
         surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
@@ -1324,7 +1308,7 @@ class _ContactsPageState extends State<ContactsPage> {
         trailing: [
           if (_search.text.isNotEmpty)
             IconButton(
-              tooltip: 'Clear the search',
+              tooltip: tr.maClearSearch,
               icon: const Icon(Icons.close),
               onPressed: () {
                 _search.clear();
@@ -1350,7 +1334,7 @@ class _ContactsPageState extends State<ContactsPage> {
         Padding(
           padding: const EdgeInsets.fromLTRB(32, 56, 32, 32),
           child: Text(
-            'Nothing found for “${_search.text.trim()}”',
+            tr.maNothingFound(_search.text.trim()),
             textAlign: TextAlign.center,
             style: text.bodyLarge?.copyWith(color: scheme.onSurfaceVariant),
           ),
@@ -1365,17 +1349,16 @@ class _ContactsPageState extends State<ContactsPage> {
       ),
     );
     return [
-      if (found.conversations.isNotEmpty) heading('Conversations'),
+      if (found.conversations.isNotEmpty) heading(tr.maConversations),
       for (final c in found.conversations)
         _conversationTile(context, engine, c),
-      if (found.messages.isNotEmpty) heading('Messages'),
+      if (found.messages.isNotEmpty) heading(tr.maMessages),
       for (final hit in found.messages) _hitTile(context, hit, words),
       if (found.more)
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
           child: Text(
-            'Only the $searchMost most recent messages are listed; '
-            'add a word to narrow the search.',
+            tr.maOnlyMostRecent(searchMost),
             style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
           ),
         ),
@@ -1388,9 +1371,9 @@ class _ContactsPageState extends State<ContactsPage> {
     final text = Theme.of(context).textTheme;
     final m = hit.message;
     final who = m.mine
-        ? 'You: '
+        ? tr.maYouPrefix
         : m.from != null
-        ? '${memberLabel(m.from!)}: '
+        ? tr.maSenderPrefix(memberLabel(m.from!))
         : '';
     final (piece, at) = searchSnippet(hit.text, words);
     final plain = text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant);
@@ -1436,17 +1419,15 @@ class _ContactsPageState extends State<ContactsPage> {
     final name = await _askName(
       context,
       icon: Icons.qr_code_2,
-      title: 'Invite someone',
-      hint:
-          'Who are you inviting? Only you see this name. Next you get a '
-          'code for them to scan.',
-      action: 'Create invite',
+      title: tr.maInviteSomeone,
+      hint: tr.maWhoInviting,
+      action: tr.maCreateInvite,
     );
     if (name == null || !context.mounted) return;
     try {
       final code = await _withProgress(
         context,
-        'Creating a private conversation…',
+        tr.maCreatingConversation,
         () => engine.createInvite(name),
       );
       final c = engine.conversations.firstWhere((c) => c.invite == code);
@@ -1468,7 +1449,7 @@ class _ContactsPageState extends State<ContactsPage> {
     try {
       await _withProgress(
         context,
-        'Joining the conversation…',
+        tr.maJoiningConversation,
         () => engine.acceptInvite(name, code),
       );
       // The conversation this invite made, by the id the invite carries.
@@ -1491,9 +1472,9 @@ class _ContactsPageState extends State<ContactsPage> {
     final name = await _askName(
       context,
       icon: Icons.check_circle_outline,
-      title: 'Invite scanned',
-      hint: 'Whose invite is this? Only you see this name.',
-      action: 'Join conversation',
+      title: tr.maInviteScanned,
+      hint: tr.maWhoseInvite,
+      action: tr.maJoinConversation,
     );
     if (name == null || !context.mounted) return;
     await _join(context, name, code);
@@ -1510,9 +1491,8 @@ class _ContactsPageState extends State<ContactsPage> {
 
   Future<void> _newContact(BuildContext context, String choice) async {
     if (engine.link != Link.online) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Connect first to add a contact')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(tr.maConnectFirst)));
       return;
     }
     switch (choice) {
@@ -1532,22 +1512,17 @@ class _ContactsPageState extends State<ContactsPage> {
         .where((c) => !c.isGroup && c.peerJoined)
         .toList();
     if (contacts.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Add a contact first; groups are made of contacts'),
-        ),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(tr.maAddContactFirst)));
       return;
     }
     final result = await _showFormSheet<(String, List<Conversation>)>(
       context,
       _GroupSheet(
         contacts: contacts,
-        title: 'New group',
-        hint:
-            'Name the group and choose who to invite. They join '
-            'the next time they are connected.',
-        action: 'Create group',
+        title: tr.maNewGroup,
+        hint: tr.maNameGroupHint,
+        action: tr.maCreateGroup,
         askName: true,
       ),
     );
@@ -1555,7 +1530,7 @@ class _ContactsPageState extends State<ContactsPage> {
     try {
       final g = await _withProgress(
         context,
-        'Creating the group…',
+        tr.maCreatingGroup,
         () => engine.createGroup(result.$1, result.$2),
       );
       if (context.mounted) _openChat(context, engine, g);
@@ -1601,7 +1576,7 @@ class _ContactsPageState extends State<ContactsPage> {
                     width: 56,
                     child: Icon(Icons.archive_outlined),
                   ),
-                  title: const Text('Archived'),
+                  title: Text(tr.maArchived),
                   trailing: Text('$archived'),
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
@@ -1618,7 +1593,7 @@ class _ContactsPageState extends State<ContactsPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Conversations',
+                tr.maConversations,
                 style: text.headlineSmall?.copyWith(
                   fontSize: 26,
                   fontWeight: FontWeight.w600,
@@ -1629,7 +1604,7 @@ class _ContactsPageState extends State<ContactsPage> {
           ),
           actions: [
             PopupMenuButton<String>(
-              tooltip: 'New contact',
+              tooltip: tr.maNewContact,
               icon: const Icon(Icons.person_add_alt_1_outlined),
               position: PopupMenuPosition.under,
               onSelected: (choice) => _newContact(context, choice),
@@ -1637,32 +1612,32 @@ class _ContactsPageState extends State<ContactsPage> {
                 _choice(
                   'invite',
                   Icons.qr_code_2,
-                  'Invite someone',
-                  'Show a code for them to scan',
+                  tr.maInviteSomeone,
+                  tr.maShowCode,
                 ),
                 _choice(
                   'scan',
                   Icons.qr_code_scanner,
-                  'Scan an invite',
-                  'Use the camera on their code',
+                  tr.maScanInvite,
+                  tr.maUseCamera,
                 ),
                 _choice(
                   'paste',
                   Icons.content_paste,
-                  'Paste an invite code',
-                  'If they sent it to you as text',
+                  tr.maPasteInviteCode,
+                  tr.maIfSentAsText,
                 ),
                 const PopupMenuDivider(),
                 _choice(
                   'group',
                   Icons.group_add_outlined,
-                  'New group',
-                  'A conversation with several contacts',
+                  tr.maNewGroup,
+                  tr.maSeveralContacts,
                 ),
               ],
             ),
             IconButton(
-              tooltip: 'Settings',
+              tooltip: tr.maSettings,
               icon: const Icon(Icons.settings_outlined),
               onPressed: () => Navigator.of(context).push(
                 MaterialPageRoute<void>(
@@ -1714,23 +1689,23 @@ class _LinkLine extends StatelessWidget {
         _green,
         engine.viaRelay
             ? engine.homeRelayOverTor
-                  ? 'Connected via your relay · Tor'
-                  : 'Connected via your relay'
+                  ? tr.maConnectedRelayTor
+                  : tr.maConnectedRelay
             : engine.hasHomeRelay
-            ? 'Connected · relay paused'
-            : 'Connected',
+            ? tr.maConnectedRelayPaused
+            : tr.maConnected,
       ),
       Link.connecting when engine.relayDown => (
         scheme.error,
-        'Relay not reachable',
+        tr.maRelayNotReachable,
       ),
       Link.connecting => (
         const Color(0xFFE0A100),
-        engine.viaRelay ? 'Connecting to your relay…' : 'Connecting…',
+        engine.viaRelay ? tr.maConnectingRelay : tr.maConnecting,
       ),
-      Link.offline => (scheme.outline, 'Offline'),
-      Link.metered => (scheme.outline, 'Paused'),
-      Link.failed => (scheme.error, 'Could not start'),
+      Link.offline => (scheme.outline, tr.maOffline),
+      Link.metered => (scheme.outline, tr.maPaused),
+      Link.failed => (scheme.error, tr.maCouldNotStart),
     };
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -1813,8 +1788,8 @@ class _RateState extends State<_Rate> {
     final rate = _bytesPerSecond;
     if (rate == null) return const SizedBox.shrink();
     final text = rate >= 999500
-        ? '${(rate / 1e6).toStringAsFixed(1)} MB/s'
-        : '${(rate / 1000).round()} kB/s';
+        ? tr.maRateMegabytes((rate / 1e6).toStringAsFixed(1))
+        : tr.maRateKilobytes((rate / 1000).round());
     return Text(
       '  ·  $text',
       style: Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -1841,42 +1816,39 @@ class _LinkBanner extends StatelessWidget {
     switch (engine.link) {
       case Link.offline:
         icon = Icons.cloud_off_outlined;
-        message = 'You are offline. Messages will arrive when you reconnect.';
-        action = 'Go online';
+        message = tr.maYouAreOffline;
+        action = tr.maGoOnline;
         onAction = () => _connect(context, engine);
       case Link.metered when engine.meteredPolicy == MeteredPolicy.never:
         icon = Icons.data_saver_on_outlined;
-        message = 'Kast is set not to use metered networks.';
-        action = 'Settings';
+        message = tr.maMeteredOff;
+        action = tr.maSettings;
         onAction = () => Navigator.of(context).push(
           MaterialPageRoute<void>(builder: (_) => SettingsPage(engine: engine)),
         );
       case Link.metered:
         icon = Icons.data_saver_on_outlined;
         message = engine.meteredPolicy == MeteredPolicy.manual
-            ? 'Not connected: this network is metered.'
-            : 'Paused to save data on a metered network.';
-        action = 'Connect';
+            ? tr.maNotConnectedMetered
+            : tr.maPausedMetered;
+        action = tr.maConnect;
         onAction = () => _connect(context, engine);
       case Link.failed:
         icon = Icons.error_outline;
         message = engine.status;
       case Link.connecting when engine.relayDown:
         icon = Icons.dns_outlined;
-        message =
-            'Your relay at ${engine.homeRelayHost} is not answering. Nothing '
-            'is sent or received until it does; Kast keeps trying. Pause '
-            'it to connect without it meanwhile.';
-        action = 'Pause relay';
+        message = tr.maRelayNotAnsweringBanner(engine.homeRelayHost);
+        action = tr.maPauseRelay;
         onAction = () => engine.setRelayPaused(true);
       case Link.online when engine.metered && !engine.viaRelay:
         icon = Icons.data_usage;
-        message = 'Connected on a metered network.';
+        message = tr.maConnectedOnMetered;
         if (engine.meteredPolicy == MeteredPolicy.ask ||
             engine.meteredPolicy == MeteredPolicy.manual) {
           action = engine.meteredPolicy == MeteredPolicy.manual
-              ? 'Disconnect'
-              : 'Pause';
+              ? tr.maDisconnect
+              : tr.maPause;
           onAction = () => engine.setAllowMetered(false);
         }
       default:
@@ -1923,15 +1895,15 @@ class _ChatLinkStrip extends StatelessWidget {
     String? action;
     switch (engine.link) {
       case Link.offline:
-        message = 'Offline';
-        action = 'Go online';
+        message = tr.maOffline;
+        action = tr.maGoOnline;
       case Link.metered when engine.meteredPolicy == MeteredPolicy.never:
-        message = 'Not connected · metered networks are off';
+        message = tr.maStripMeteredOff;
       case Link.metered:
-        message = 'Not connected · metered network';
-        action = 'Connect';
+        message = tr.maStripMetered;
+        action = tr.maConnect;
       case Link.connecting when engine.relayDown:
-        message = 'Not connected · your relay is not answering';
+        message = tr.maStripRelayDown;
       default:
         return const SizedBox.shrink();
     }
@@ -2022,7 +1994,7 @@ class _GroupSheetState extends State<_GroupSheet> {
         TextField(
           controller: _name,
           textCapitalization: TextCapitalization.sentences,
-          decoration: _fieldDecoration(context, 'Group name'),
+          decoration: _fieldDecoration(context, tr.maGroupName),
           onChanged: (_) => setState(() {}),
         ),
         const SizedBox(height: 8),
@@ -2086,11 +2058,10 @@ class _EmptyState extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 24),
-            Text('No conversations yet', style: text.titleLarge),
+            Text(tr.maNoConversationsYet, style: text.titleLarge),
             const SizedBox(height: 8),
             Text(
-              'Kast sends messages straight between phones, with no server '
-              'in between. Add a contact with the button at the top.',
+              tr.maEmptyListBody,
               textAlign: TextAlign.center,
               style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
             ),
@@ -2172,7 +2143,7 @@ class _InvitePageState extends State<InvitePage> {
     if (conv.peerJoined && !_left && mounted) {
       _left = true;
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('${conv.name} joined')));
+          .showSnackBar(SnackBar(content: Text(tr.maContactJoined(conv.name))));
       _openChat(context, engine, conv, replace: true);
     }
   }
@@ -2183,13 +2154,13 @@ class _InvitePageState extends State<InvitePage> {
     final text = Theme.of(context).textTheme;
     final code = conv.invite ?? '';
     return Scaffold(
-      appBar: AppBar(title: Text('Invite ${conv.name}')),
+      appBar: AppBar(title: Text(tr.maInviteTitle(conv.name))),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.fromLTRB(32, 8, 32, 32),
           children: [
             Text(
-              'Ask ${conv.name} to open Kast, tap the add-contact button and scan this code.',
+              tr.maAskToScan(conv.name),
               textAlign: TextAlign.center,
               style: text.bodyLarge,
             ),
@@ -2207,7 +2178,7 @@ class _InvitePageState extends State<InvitePage> {
                   data: code,
                   size: 264,
                   backgroundColor: Colors.white,
-                  semanticsLabel: 'Invite QR code',
+                  semanticsLabel: tr.maInviteQrCode,
                 ),
               ),
             ),
@@ -2222,7 +2193,7 @@ class _InvitePageState extends State<InvitePage> {
                 ),
                 const SizedBox(width: 12),
                 Text(
-                  'Waiting for ${conv.name} to join…',
+                  tr.maWaitingToJoin(conv.name),
                   style: text.bodyMedium?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),
@@ -2233,17 +2204,14 @@ class _InvitePageState extends State<InvitePage> {
             Center(
               child: OutlinedButton.icon(
                 icon: const Icon(Icons.copy, size: 18),
-                label: const Text('Copy invite code'),
+                label: Text(tr.maCopyInviteCode),
                 onPressed: () async {
                   final timed = await copySecret(code);
                   if (!context.mounted) return;
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: Text(
-                        timed
-                            ? 'Invite code copied. The clipboard is cleared '
-                                  'in a minute.'
-                            : 'Invite code copied',
+                        timed ? tr.maInviteCopiedCleared : tr.maInviteCopied,
                       ),
                     ),
                   );
@@ -2252,8 +2220,7 @@ class _InvitePageState extends State<InvitePage> {
             ),
             const SizedBox(height: 16),
             Text(
-              'Only share this with ${conv.name}: whoever uses it first joins '
-              'the conversation.',
+              tr.maOnlyShareWith(conv.name),
               textAlign: TextAlign.center,
               style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
             ),
@@ -2288,9 +2255,8 @@ class _PasteSheetState extends State<_PasteSheet> {
     final text = data?.text?.trim() ?? '';
     if (!mounted) return;
     if (text.isEmpty) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('The clipboard is empty')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(tr.maClipboardEmpty)));
       return;
     }
     setState(() => _code.text = text);
@@ -2303,19 +2269,17 @@ class _PasteSheetState extends State<_PasteSheet> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const _SheetHeader(
+        _SheetHeader(
           icon: Icons.content_paste,
-          title: 'Paste an invite',
-          hint:
-              'Use the code your contact sent you. Only you see the name '
-              'you give them.',
+          title: tr.maPasteInvite,
+          hint: tr.maPasteInviteHint,
         ),
         TextField(
           controller: _name,
           autofocus: true,
           textCapitalization: TextCapitalization.words,
           textInputAction: TextInputAction.next,
-          decoration: _fieldDecoration(context, 'Their name'),
+          decoration: _fieldDecoration(context, tr.maTheirName),
           onChanged: (_) => setState(() {}),
         ),
         const SizedBox(height: 12),
@@ -2328,9 +2292,9 @@ class _PasteSheetState extends State<_PasteSheet> {
           style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
           decoration: _fieldDecoration(
             context,
-            'Invite code',
+            tr.maInviteCode,
             suffix: IconButton(
-              tooltip: 'Paste from clipboard',
+              tooltip: tr.maPasteFromClipboard,
               icon: const Icon(Icons.content_paste_go),
               onPressed: _pasteFromClipboard,
             ),
@@ -2343,7 +2307,7 @@ class _PasteSheetState extends State<_PasteSheet> {
           onPressed: ready
               ? () => Navigator.of(context).pop((_name.text, _code.text))
               : null,
-          child: const Text('Join conversation'),
+          child: Text(tr.maJoinConversation),
         ),
       ],
     );
@@ -2395,7 +2359,7 @@ class _ScanPageState extends State<ScanPage> {
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: Colors.black,
     appBar: AppBar(
-      title: const Text('Scan an invite'),
+      title: Text(tr.maScanInvite),
       backgroundColor: Colors.black,
       foregroundColor: Colors.white,
     ),
@@ -2403,12 +2367,11 @@ class _ScanPageState extends State<ScanPage> {
       fit: StackFit.expand,
       children: [
         if (_denied)
-          const Center(
+          Center(
             child: Padding(
               padding: EdgeInsets.all(32),
               child: Text(
-                'The camera is not available. Allow camera access for Kast in '
-                'the phone\'s settings, or paste the code instead.',
+                tr.maCameraUnavailable,
                 textAlign: TextAlign.center,
                 style: TextStyle(color: Colors.white),
               ),
@@ -2438,10 +2401,10 @@ class _ScanPageState extends State<ScanPage> {
             ),
           ),
         ),
-        const Align(
+        Align(
           alignment: Alignment(0, 0.75),
           child: Text(
-            'Point the camera at the invite code',
+            tr.maPointCamera,
             style: TextStyle(color: Colors.white, fontSize: 16),
           ),
         ),
@@ -2458,10 +2421,10 @@ class SettingsPage extends StatelessWidget {
   final ChatEngine engine;
 
   static String _policyLabel(MeteredPolicy p) => switch (p) {
-    MeteredPolicy.use => 'Use like any network',
-    MeteredPolicy.ask => 'Ask first',
-    MeteredPolicy.manual => 'Connect manually',
-    MeteredPolicy.never => 'Never use',
+    MeteredPolicy.use => tr.maPolicyUse,
+    MeteredPolicy.ask => tr.maPolicyAsk,
+    MeteredPolicy.manual => tr.maPolicyManual,
+    MeteredPolicy.never => tr.maPolicyNever,
   };
 
   String _meteredLabel() => _policyLabel(engine.meteredPolicy);
@@ -2590,39 +2553,21 @@ class SettingsPage extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 0, 24, 4),
               child: Text(
-                'On metered networks',
+                tr.maOnMeteredNetworks,
                 style: Theme.of(context).textTheme.titleLarge,
               ),
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
               child: Text(
-                'Mobile data, or Wi-Fi shared from a phone.',
+                tr.maMeteredExplained,
                 style: TextStyle(color: scheme.onSurfaceVariant),
               ),
             ),
-            option(
-              context,
-              MeteredPolicy.use,
-              'Connect and receive while closed exactly as on Wi-Fi.',
-            ),
-            option(
-              context,
-              MeteredPolicy.ask,
-              'Pause, then ask in the app or with a notification before '
-              'using the network.',
-            ),
-            option(
-              context,
-              MeteredPolicy.manual,
-              'Stay disconnected until you tap Connect in the app. Nothing '
-              'is received while Kast is closed.',
-            ),
-            option(
-              context,
-              MeteredPolicy.never,
-              'Stay disconnected until you are back on an unmetered network.',
-            ),
+            option(context, MeteredPolicy.use, tr.maPolicyUseHint),
+            option(context, MeteredPolicy.ask, tr.maPolicyAskHint),
+            option(context, MeteredPolicy.manual, tr.maPolicyManualHint),
+            option(context, MeteredPolicy.never, tr.maPolicyNeverHint),
             const SizedBox(height: 8),
           ],
         ),
@@ -2637,20 +2582,16 @@ class SettingsPage extends StatelessWidget {
         context: context,
         builder: (context) => AlertDialog(
           icon: const Icon(Icons.warning_amber_rounded),
-          title: const Text('Stay connected on metered networks?'),
-          content: const Text(
-            'Kast is set to stay connected while closed. With this choice it '
-            'will do so on mobile data and phone hotspots too, which uses '
-            'hundreds of megabytes per hour.',
-          ),
+          title: Text(tr.maStayOnMeteredTitle),
+          content: Text(tr.maStayOnMeteredBody),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(context).pop(false),
-              child: const Text('Cancel'),
+              child: Text(tr.maCancel),
             ),
             FilledButton(
               onPressed: () => Navigator.of(context).pop(true),
-              child: const Text('Use anyway'),
+              child: Text(tr.maUseAnyway),
             ),
           ],
         ),
@@ -2661,12 +2602,12 @@ class SettingsPage extends StatelessWidget {
   }
 
   String _backgroundLabel() => engine.backgroundReceive
-      ? 'Stay connected'
+      ? tr.maStayConnected
       : engine.checkMinutes == 0
-      ? 'Only when Kast is open'
+      ? tr.maOnlyWhenOpen
       : engine.checkMinutes == 60
-      ? 'Check every hour'
-      : 'Check every ${engine.checkMinutes} minutes';
+      ? tr.maCheckEveryHour
+      : tr.maCheckEveryMinutes(engine.checkMinutes);
 
   Future<void> _chooseBackground(BuildContext context) async {
     final scheme = Theme.of(context).colorScheme;
@@ -2703,34 +2644,23 @@ class SettingsPage extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
               child: Text(
-                'Receive while Kast is closed',
+                tr.maReceiveClosedTitle,
                 style: Theme.of(context).textTheme.titleLarge,
               ),
             ),
-            option(
-              context,
-              '0',
-              'Only when Kast is open',
-              'Messages wait until you open the app. Uses the least data.',
-            ),
+            option(context, '0', tr.maOnlyWhenOpen, tr.maOnlyWhenOpenHint),
             option(
               context,
               '20',
-              'Check every 20 minutes',
-              'Connects briefly, fetches messages and notifies you.',
+              tr.maCheckEveryMinutes(20),
+              tr.maCheckOftenHint,
             ),
-            option(
-              context,
-              '60',
-              'Check every hour',
-              'The same, less often. Android may delay checks while the '
-                  'phone is idle.',
-            ),
+            option(context, '60', tr.maCheckEveryHour, tr.maCheckHourHint),
             option(
               context,
               'always',
-              'Stay connected',
-              'Messages arrive at once. Uses hundreds of megabytes per hour.',
+              tr.maStayConnected,
+              tr.maStayConnectedHint,
             ),
             const SizedBox(height: 8),
           ],
@@ -2746,26 +2676,23 @@ class SettingsPage extends StatelessWidget {
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Stay connected?'),
+        title: Text(tr.maStayConnectedQuestion),
         icon: engine.meteredPolicy == MeteredPolicy.use
             ? const Icon(Icons.warning_amber_rounded)
             : null,
         content: Text(
-          'Messages will arrive and notify you at once while the app is '
-          'closed. Staying connected uses a lot of data, hundreds of '
-          'megabytes per hour, and more battery, so it is best kept '
-          'for Wi-Fi.'
-          '${engine.meteredPolicy == MeteredPolicy.use ? '\n\nMetered networks are set to "Use like any network", so this '
-                    'will also apply on mobile data and phone hotspots.' : ''}',
+          engine.meteredPolicy == MeteredPolicy.use
+              ? tr.maStayConnectedBodyMetered(_policyLabel(MeteredPolicy.use))
+              : tr.maStayConnectedBody,
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
+            child: Text(tr.maCancel),
           ),
           FilledButton(
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Stay connected'),
+            child: Text(tr.maStayConnected),
           ),
         ],
       ),
@@ -2790,7 +2717,7 @@ class SettingsPage extends StatelessWidget {
     builder: (context, _) {
       const pad = EdgeInsets.symmetric(horizontal: 20);
       return Scaffold(
-        appBar: AppBar(title: const Text('Settings')),
+        appBar: AppBar(title: Text(tr.maSettings)),
         body: SafeArea(
           child: ListView(
             children: [
@@ -2798,12 +2725,12 @@ class SettingsPage extends StatelessWidget {
                 contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
                 leading: _OwnAvatar(engine, radius: 26),
                 title: Text(
-                  engine.myName.isEmpty ? 'Your profile' : engine.myName,
+                  engine.myName.isEmpty ? tr.maYourProfile : engine.myName,
                 ),
                 subtitle: Text(
                   engine.myName.isEmpty && engine.myAvatarFile == null
-                      ? 'Add a name and a picture for your contacts to see'
-                      : 'Your name and picture, as your contacts see them',
+                      ? tr.maAddNameAndPicture
+                      : tr.maYourNameAndPicture,
                 ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.of(context).push(
@@ -2812,7 +2739,7 @@ class SettingsPage extends StatelessWidget {
                   ),
                 ),
               ),
-              _section(context, 'Connection'),
+              _section(context, tr.maConnection),
               if (engine.hasHomeRelay)
                 SwitchListTile(
                   contentPadding: pad,
@@ -2825,23 +2752,17 @@ class SettingsPage extends StatelessWidget {
                   ),
                   title: Text(
                     engine.relayPaused
-                        ? 'Your relay is paused'
+                        ? tr.maRelayPaused
                         : engine.link == Link.online
-                        ? 'Connected to your relay'
+                        ? tr.maConnectedToRelay
                         : engine.relayDown
-                        ? 'Your relay is not answering'
-                        : 'Connecting to your relay…',
+                        ? tr.maRelayNotAnswering
+                        : tr.maConnectingRelay,
                   ),
                   subtitle: Text(
                     engine.relayPaused
-                        ? 'This phone joins the network itself for now, as '
-                              'if no relay were set, with the settings '
-                              'below. Switch on to use your relay again.'
-                        : 'Kast stays connected to your relay, also while '
-                              'closed and on metered networks: it takes '
-                              'little data. Switch off to set the relay '
-                              'aside and connect without it, for instance '
-                              'when it is down.',
+                        ? tr.maRelayPausedHint
+                        : tr.maRelayActiveHint,
                   ),
                   value: !engine.relayPaused,
                   onChanged: engine.canSwitchConnection || engine.relayDown
@@ -2852,19 +2773,17 @@ class SettingsPage extends StatelessWidget {
                 SwitchListTile(
                   contentPadding: pad,
                   secondary: const Icon(Icons.cloud_outlined),
-                  title: const Text('Online'),
+                  title: Text(tr.maOnline),
                   subtitle: Text(switch (engine.link) {
-                    Link.online => 'Connected to the network',
-                    Link.connecting => 'Connecting…',
-                    Link.offline => 'Off: nothing is sent or received',
+                    Link.online => tr.maConnectedToNetwork,
+                    Link.connecting => tr.maConnecting,
+                    Link.offline => tr.maOffNothing,
                     Link.metered => switch (engine.meteredPolicy) {
-                      MeteredPolicy.never =>
-                        'Off: set not to use metered networks',
-                      MeteredPolicy.manual =>
-                        'Off on this metered network: switch on to connect',
-                      _ => 'Paused on a metered network: switch on to connect',
+                      MeteredPolicy.never => tr.maOffMeteredNever,
+                      MeteredPolicy.manual => tr.maOffMeteredManual,
+                      _ => tr.maPausedMeteredSwitch,
                     },
-                    Link.failed => 'Could not start',
+                    Link.failed => tr.maCouldNotStart,
                   }),
                   // Shows whether the app is on the network now, so that a
                   // metered pause reads as off and can be switched on by hand
@@ -2887,7 +2806,7 @@ class SettingsPage extends StatelessWidget {
                 ListTile(
                   contentPadding: pad,
                   leading: const Icon(Icons.notifications_active_outlined),
-                  title: const Text('Receive while closed'),
+                  title: Text(tr.maReceiveWhileClosed),
                   subtitle: Text(_backgroundLabel()),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => _chooseBackground(context),
@@ -2895,10 +2814,11 @@ class SettingsPage extends StatelessWidget {
                 ListTile(
                   contentPadding: pad,
                   leading: const Icon(Icons.data_saver_on_outlined),
-                  title: const Text('Metered networks'),
+                  title: Text(tr.maMeteredNetworks),
                   subtitle: Text(
-                    '${_meteredLabel()}'
-                    '${engine.metered ? ' · this network is metered' : ''}',
+                    engine.metered
+                        ? tr.maMeteredNow(_meteredLabel())
+                        : _meteredLabel(),
                   ),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => _chooseMetered(context),
@@ -2907,17 +2827,17 @@ class SettingsPage extends StatelessWidget {
               ListTile(
                 contentPadding: pad,
                 leading: const Icon(Icons.dns_outlined),
-                title: const Text('Personal relay'),
+                title: Text(tr.maPersonalRelay),
                 subtitle: Text(
                   !engine.hasHomeRelay
-                      ? 'None: this phone joins the network itself'
+                      ? tr.maNoRelay
                       : engine.link == Link.online
-                      ? 'In use: ${engine.homeRelayHost}'
+                      ? tr.maRelayInUse(engine.homeRelayHost)
                       : engine.relayPaused
-                      ? 'Paused: ${engine.homeRelayHost}'
+                      ? tr.maRelayPausedHost(engine.homeRelayHost)
                       : engine.relayDown
-                      ? 'Not answering: ${engine.homeRelayHost}'
-                      : 'Connecting: ${engine.homeRelayHost}',
+                      ? tr.maRelayNotAnsweringHost(engine.homeRelayHost)
+                      : tr.maRelayConnectingHost(engine.homeRelayHost),
                 ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.of(context).push(
@@ -2929,20 +2849,17 @@ class SettingsPage extends StatelessWidget {
               SwitchListTile(
                 contentPadding: pad,
                 secondary: const OnionIcon(),
-                title: const Text('Reach relays through Tor'),
+                title: Text(tr.maReachThroughTor),
                 subtitle: ValueListenableBuilder(
                   valueListenable: Tor.progress,
                   builder: (context, progress, _) => Text(
-                    'Your relay and your contacts’ relays then do not see '
-                    'this phone’s network address. Slower, and calls lag. '
-                    'A relay with an address ending in .onion is always '
-                    'reached this way.'
-                    '${engine.hasHomeRelay ? '' : ' Without a personal relay, the Veilid network still sees this phone’s address.'}'
-                    '${progress == null
-                        ? ''
-                        : progress < 100
-                        ? '\n\nTor is starting: $progress%'
-                        : '\n\nTor is connected.'}',
+                    [
+                      engine.hasHomeRelay ? tr.maTorBody : tr.maTorBodyNoRelay,
+                      if (progress != null)
+                        progress < 100
+                            ? tr.maTorStarting(progress)
+                            : tr.maTorConnected,
+                    ].join('\n\n'),
                   ),
                 ),
                 value: engine.relaysOverTor,
@@ -2951,21 +2868,19 @@ class SettingsPage extends StatelessWidget {
               SwitchListTile(
                 contentPadding: pad,
                 secondary: const Icon(Icons.visibility_off_outlined),
-                title: const Text('Hide when I’m online'),
-                subtitle: const Text(
-                  'Contacts always see you as away. Messages then do not '
-                  'arrive instantly: they reach you a few seconds later, and '
-                  'the sender sees one tick, not two.',
-                ),
+                title: Text(tr.maHideWhenOnline),
+                subtitle: Text(tr.maHideWhenOnlineHint),
                 value: engine.hidePresence,
                 onChanged: engine.setHidePresence,
               ),
               ListTile(
                 contentPadding: pad,
                 leading: const Icon(Icons.data_usage),
-                title: const Text('Data usage'),
+                title: Text(tr.maDataUsage),
                 subtitle: Text(
-                  'Today: ${usageBytes(engine.usage.last(1, DateTime.now()).total)}',
+                  tr.maUsageToday(
+                    usageBytes(engine.usage.last(1, DateTime.now()).total),
+                  ),
                 ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.of(context).push(
@@ -2974,7 +2889,7 @@ class SettingsPage extends StatelessWidget {
                   ),
                 ),
               ),
-              _section(context, 'Privacy and security'),
+              _section(context, tr.maPrivacySecurity),
               // Said plainly when the profile is not kept as promised
               if (engine.profileWarning case final warning?)
                 ListTile(
@@ -2985,54 +2900,41 @@ class SettingsPage extends StatelessWidget {
                   ),
                   title: Text(
                     engine.profileKept == ProfileKept.plain
-                        ? 'Stored without encryption'
-                        : 'Changes are not being saved',
+                        ? tr.maStoredUnencrypted
+                        : tr.maChangesNotSaved,
                   ),
                   subtitle: Text(warning),
                 ),
               SwitchListTile(
                 contentPadding: pad,
                 secondary: const Icon(Icons.notifications_off_outlined),
-                title: const Text('Hide message text in notifications'),
-                subtitle: const Text(
-                  'Notifications say who wrote, not what. Useful when the '
-                  'lock screen shows notifications.',
-                ),
+                title: Text(tr.maHideNotificationText),
+                subtitle: Text(tr.maHideNotificationTextHint),
                 value: engine.hideNotificationText,
                 onChanged: engine.setHideNotificationText,
               ),
               SwitchListTile(
                 contentPadding: pad,
                 secondary: const Icon(Icons.share_outlined),
-                title: const Text('Suggest contacts when sharing'),
-                subtitle: const Text(
-                  'When you share something from another app, Android '
-                  'offers the contacts you wrote with last. Their names and '
-                  'pictures are given to the phone’s system for that, and '
-                  'also appear when the Kast icon is pressed long.',
-                ),
+                title: Text(tr.maSuggestContacts),
+                subtitle: Text(tr.maSuggestContactsHint),
                 value: engine.shareContacts,
                 onChanged: engine.setShareContacts,
               ),
               SwitchListTile(
                 contentPadding: pad,
                 secondary: const Icon(Icons.screenshot_monitor_outlined),
-                title: const Text('Block screenshots'),
-                subtitle: const Text(
-                  'Kast cannot be captured or recorded, and its preview in '
-                  'the list of recent apps is blank.',
-                ),
+                title: Text(tr.maBlockScreenshots),
+                subtitle: Text(tr.maBlockScreenshotsHint),
                 value: engine.blockScreenshots,
                 onChanged: engine.setBlockScreenshots,
               ),
               ListTile(
                 contentPadding: pad,
                 leading: const Icon(Icons.key_outlined),
-                title: const Text('OpenPGP key'),
+                title: Text(tr.maPgpKey),
                 subtitle: Text(
-                  engine.pgpInfo == null
-                      ? 'None. Needed only for extra encryption with OpenPGP.'
-                      : engine.pgpInfo!.user,
+                  engine.pgpInfo == null ? tr.maNoPgpKey : engine.pgpInfo!.user,
                 ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.of(context).push(
@@ -3041,17 +2943,13 @@ class SettingsPage extends StatelessWidget {
                   ),
                 ),
               ),
-              const ListTile(
+              ListTile(
                 contentPadding: pad,
                 leading: Icon(Icons.enhanced_encryption_outlined),
-                title: Text('Extra encryption'),
-                subtitle: Text(
-                  'A second layer with a shared secret, post-quantum keys or '
-                  'OpenPGP keys is set per contact, from the menu of a '
-                  'conversation.',
-                ),
+                title: Text(tr.maExtraEncryption),
+                subtitle: Text(tr.maExtraEncryptionHint),
               ),
-              _section(context, 'Appearance'),
+              _section(context, tr.maAppearance),
               ListTile(
                 contentPadding: pad,
                 leading: const Icon(Icons.palette_outlined),
@@ -3068,39 +2966,28 @@ class SettingsPage extends StatelessWidget {
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => _chooseLanguage(context),
               ),
-              _section(context, 'Conversations'),
+              _section(context, tr.maConversations),
               SwitchListTile(
                 contentPadding: pad,
                 secondary: const Icon(Icons.link),
-                title: const Text('Open links with a tap'),
-                subtitle: const Text(
-                  'A web address in a message is underlined and opens when '
-                  'tapped, after a question. When off, addresses are plain '
-                  'text, and a long press on the message offers to open '
-                  'them.',
-                ),
+                title: Text(tr.maOpenLinks),
+                subtitle: Text(tr.maOpenLinksHint),
                 value: engine.tapLinks,
                 onChanged: engine.setTapLinks,
               ),
               SwitchListTile(
                 contentPadding: pad,
                 secondary: const Icon(Icons.unarchive_outlined),
-                title: const Text('Unarchive on new message'),
-                subtitle: const Text(
-                  'An archived conversation returns to the main list when a '
-                  'message arrives in it. When off, it stays archived and '
-                  'you are still notified.',
-                ),
+                title: Text(tr.maUnarchiveOnMessage),
+                subtitle: Text(tr.maUnarchiveOnMessageHint),
                 value: engine.unarchiveOnMessage,
                 onChanged: engine.setUnarchiveOnMessage,
               ),
               ListTile(
                 contentPadding: pad,
                 leading: const Icon(Icons.settings_backup_restore),
-                title: const Text('Backup'),
-                subtitle: const Text(
-                  'Save or restore conversations, contacts and settings',
-                ),
+                title: Text(tr.maBackup),
+                subtitle: Text(tr.maBackupHint),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
@@ -3108,34 +2995,28 @@ class SettingsPage extends StatelessWidget {
                   ),
                 ),
               ),
-              _section(context, 'Advanced'),
+              _section(context, tr.maAdvanced),
               SwitchListTile(
                 contentPadding: pad,
                 secondary: const Icon(Icons.route_outlined),
-                title: const Text('Show delivery details'),
-                subtitle: const Text(
-                  'Under each message, show how it travelled and how long it took.',
-                ),
+                title: Text(tr.maShowDelivery),
+                subtitle: Text(tr.maShowDeliveryHint),
                 value: engine.showDetails,
                 onChanged: engine.setShowDetails,
               ),
               SwitchListTile(
                 contentPadding: pad,
                 secondary: const Icon(Icons.bug_report_outlined),
-                title: const Text('Write a debug log'),
-                subtitle: const Text(
-                  'Copies the activity log to the phone’s system log, with '
-                  'the names of your contacts in it. For troubleshooting '
-                  'with a computer; leave off otherwise.',
-                ),
+                title: Text(tr.maDebugLog),
+                subtitle: Text(tr.maDebugLogHint),
                 value: engine.debugLog,
                 onChanged: engine.setDebugLog,
               ),
               ListTile(
                 contentPadding: pad,
                 leading: const Icon(Icons.receipt_long_outlined),
-                title: const Text('Activity log'),
-                subtitle: const Text('What the app is doing on the network'),
+                title: Text(tr.maActivityLog),
+                subtitle: Text(tr.maActivityLogHint),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
@@ -3143,48 +3024,30 @@ class SettingsPage extends StatelessWidget {
                   ),
                 ),
               ),
-              _section(context, 'About'),
-              const ListTile(
+              _section(context, tr.maAbout),
+              ListTile(
                 contentPadding: pad,
                 leading: Icon(Icons.lock_outline),
-                title: Text('Private by design'),
-                subtitle: Text(
-                  'Messages are end-to-end encrypted and travel peer to peer '
-                  'over the Veilid network. There are no accounts and no '
-                  'servers. Your conversations are stored encrypted on this '
-                  'phone and are left out of backups.',
-                ),
+                title: Text(tr.maPrivateByDesign),
+                subtitle: Text(tr.maPrivateByDesignBody),
               ),
-              const ListTile(
+              ListTile(
                 contentPadding: pad,
                 leading: Icon(Icons.image_outlined),
-                title: Text('How pictures and files travel'),
-                subtitle: Text(
-                  'Pictures and files go over Veilid, up to 8 MB each. With '
-                  'a contact who uses a relay of yours or theirs, they go '
-                  'through it instead, much faster. See Personal relay '
-                  'above, and the contact’s details.',
-                ),
+                title: Text(tr.maHowFilesTravel),
+                subtitle: Text(tr.maHowFilesTravelBody),
               ),
-              const ListTile(
+              ListTile(
                 contentPadding: pad,
                 leading: Icon(Icons.verified_user_outlined),
-                title: Text('Not yet independently reviewed'),
-                subtitle: Text(
-                  'Kast is new. Its encryption has not been audited by anyone '
-                  'outside the project, so do not rely on it yet where your '
-                  'safety depends on it. The project’s SECURITY document lists '
-                  'what it protects and where the protection stops.',
-                ),
+                title: Text(tr.maNotReviewed),
+                subtitle: Text(tr.maNotReviewedBody),
               ),
               ListTile(
                 contentPadding: pad,
                 leading: const Icon(Icons.offline_share_outlined),
-                title: const Text('Share Kast'),
-                subtitle: const Text(
-                  'Give this app to someone beside you, without the '
-                  'internet, and see how to check it',
-                ),
+                title: Text(tr.maShareKast),
+                subtitle: Text(tr.maShareKastHint),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
@@ -3216,24 +3079,19 @@ class LogPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: const Text('Activity log'),
+      title: Text(tr.maActivityLog),
       actions: [
         Builder(
           builder: (context) => IconButton(
-            tooltip: 'Copy the log',
+            tooltip: tr.maCopyLog,
             icon: const Icon(Icons.copy_outlined),
             onPressed: () async {
               await Clipboard.setData(
                 ClipboardData(text: engine.log.join('\n')),
               );
               if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text(
-                      'Log copied. Read it before you send it to anyone.',
-                    ),
-                  ),
-                );
+                ScaffoldMessenger.of(context)
+                    .showSnackBar(SnackBar(content: Text(tr.maLogCopied)));
               }
             },
           ),
@@ -3445,7 +3303,7 @@ class _ChatPageState extends State<ChatPage> {
         unawaited(File(done.$1).delete().then((_) {}, onError: (Object _) {}));
       }
       ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Nothing was recorded')));
+          .showSnackBar(SnackBar(content: Text(tr.maNothingRecorded)));
       return;
     }
     final (path, ms) = done;
@@ -3526,9 +3384,8 @@ class _ChatPageState extends State<ChatPage> {
     final excess = engine.excessBytes(conv, text, reply: _replyTo != null);
     if (excess > 0) {
       // Leave the text in the field so it can be shortened or split
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Message too long by about $excess characters')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(tr.maTooLong(excess))));
       return;
     }
     _textController.clear();
@@ -3548,9 +3405,8 @@ class _ChatPageState extends State<ChatPage> {
       );
     } on PlatformException {
       if (camera && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('The camera could not be opened')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(tr.maCameraNotOpened)));
       }
       return;
     }
@@ -3573,7 +3429,7 @@ class _ChatPageState extends State<ChatPage> {
       final send = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: Text('Send to ${conv.name}?'),
+          title: Text(tr.maSendToName(conv.name)),
           content: ClipRRect(
             borderRadius: BorderRadius.circular(12),
             child: Image.file(File(path), height: 260, fit: BoxFit.contain),
@@ -3581,11 +3437,11 @@ class _ChatPageState extends State<ChatPage> {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel'),
+              child: Text(tr.maCancel),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('Send'),
+              child: Text(tr.maSend),
             ),
           ],
         ),
@@ -3614,7 +3470,7 @@ class _ChatPageState extends State<ChatPage> {
       context: context,
       builder: (context) => AlertDialog(
         title: Text(
-          ready.isEmpty ? 'Nothing to send' : 'Send to ${conv.name}?',
+          ready.isEmpty ? tr.maNothingToSend : tr.maSendToName(conv.name),
         ),
         content: SingleChildScrollView(
           child: Column(
@@ -3657,7 +3513,10 @@ class _ChatPageState extends State<ChatPage> {
                 Padding(
                   padding: const EdgeInsets.only(top: 6),
                   child: Text(
-                    '${f.name}: ${f.error ?? 'could not be read'}',
+                    switch (f.error) {
+                      final error? => tr.maFileError(f.name, error),
+                      null => tr.maFileUnreadable(f.name),
+                    },
                     style: text.bodySmall?.copyWith(
                       color: Theme.of(context).colorScheme.error,
                     ),
@@ -3667,7 +3526,7 @@ class _ChatPageState extends State<ChatPage> {
                 Padding(
                   padding: const EdgeInsets.only(top: 6),
                   child: Text(
-                    '${shared.more} more left out: ten at a time at most',
+                    tr.maMoreLeftOut(shared.more),
                     style: text.bodySmall,
                   ),
                 ),
@@ -3677,12 +3536,12 @@ class _ChatPageState extends State<ChatPage> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: Text(ready.isEmpty ? 'Close' : 'Cancel'),
+            child: Text(ready.isEmpty ? tr.maClose : tr.maCancel),
           ),
           if (ready.isNotEmpty)
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('Send'),
+              child: Text(tr.maSend),
             ),
         ],
       ),
@@ -3693,7 +3552,7 @@ class _ChatPageState extends State<ChatPage> {
         if (!_sendingPicture) {
           setState(() {
             _sendingPicture = true;
-            _pictureNote = 'Connecting…';
+            _pictureNote = tr.maConnecting;
           });
         }
         await Future<void>.delayed(const Duration(milliseconds: 500));
@@ -3717,20 +3576,20 @@ class _ChatPageState extends State<ChatPage> {
           children: [
             ListTile(
               leading: const Icon(Icons.photo_camera_outlined),
-              title: const Text('Camera'),
-              subtitle: const Text('Take a photo and send it'),
+              title: Text(tr.maCamera),
+              subtitle: Text(tr.maCameraHint),
               onTap: () => Navigator.of(context).pop('camera'),
             ),
             ListTile(
               leading: const Icon(Icons.image_outlined),
-              title: const Text('Picture'),
-              subtitle: const Text('Scaled down, shown in the conversation'),
+              title: Text(tr.maPicture),
+              subtitle: Text(tr.maPictureHint),
               onTap: () => Navigator.of(context).pop('picture'),
             ),
             ListTile(
               leading: const Icon(Icons.insert_drive_file_outlined),
-              title: const Text('File'),
-              subtitle: const Text('Any file up to 8 MB, sent as it is'),
+              title: Text(tr.maFile),
+              subtitle: Text(tr.maFileHint),
               onTap: () => Navigator.of(context).pop('file'),
             ),
             const SizedBox(height: 8),
@@ -3764,16 +3623,16 @@ class _ChatPageState extends State<ChatPage> {
       context: context,
       builder: (context) => AlertDialog(
         icon: const Icon(Icons.insert_drive_file_outlined),
-        title: Text('Send to ${conv.name}?'),
+        title: Text(tr.maSendToName(conv.name)),
         content: Text('$name\n${_size(size)}', textAlign: TextAlign.center),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+            child: Text(tr.maCancel),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Send'),
+            child: Text(tr.maSend),
           ),
         ],
       ),
@@ -3790,10 +3649,10 @@ class _ChatPageState extends State<ChatPage> {
     setState(() {
       _sendingPicture = true;
       _pictureNote = voiceMs != null
-          ? 'Sending voice message…'
+          ? tr.maSendingVoice
           : fileName == null
-          ? 'Sending picture…'
-          : 'Sending file…';
+          ? tr.maSendingPicture
+          : tr.maSendingFile;
     });
     // Whatever goes as a picture, from wherever it came (chosen here,
     // shared by another app, forwarded), goes as its pixels and nothing
@@ -3860,13 +3719,13 @@ class _ChatPageState extends State<ChatPage> {
             Icon(Icons.hourglass_top, size: 40, color: scheme.primary),
             const SizedBox(height: 16),
             Text(
-              '${conv.name} has not joined yet',
+              tr.maNotJoinedYet(conv.name),
               style: text.titleMedium,
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 8),
             Text(
-              'You can write as soon as they scan your invite.',
+              tr.maCanWriteAfterScan,
               textAlign: TextAlign.center,
               style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
             ),
@@ -3874,7 +3733,7 @@ class _ChatPageState extends State<ChatPage> {
               const SizedBox(height: 20),
               FilledButton.tonalIcon(
                 icon: const Icon(Icons.qr_code_2),
-                label: const Text('Show invite'),
+                label: Text(tr.maShowInvite),
                 onPressed: _showInvite,
               ),
             ],
@@ -3896,10 +3755,8 @@ class _ChatPageState extends State<ChatPage> {
             const SizedBox(height: 12),
             Text(
               conv.isGroup
-                  ? 'Only the members of ${conv.name} can read what is '
-                        'written here.\nSay hello.'
-                  : 'Messages here are end-to-end encrypted.\n'
-                        'Say hello to ${conv.name}.',
+                  ? tr.maEmptyGroupChat(conv.name)
+                  : tr.maEmptyChat(conv.name),
               textAlign: TextAlign.center,
               style: TextStyle(color: scheme.onSurfaceVariant),
             ),
@@ -4065,7 +3922,7 @@ class _ChatPageState extends State<ChatPage> {
           actions: [
             if (conv.extraKind != null)
               IconButton(
-                tooltip: 'Extra encryption is on',
+                tooltip: tr.maExtraEncryptionOn,
                 icon: Icon(
                   Icons.enhanced_encryption,
                   color: engine.extraReady(conv) ? _green : scheme.error,
@@ -4078,12 +3935,12 @@ class _ChatPageState extends State<ChatPage> {
               ),
             if (conv.relayOn && !conv.isGroup)
               IconButton(
-                tooltip: 'Call',
+                tooltip: tr.maCall,
                 icon: const Icon(Icons.call_outlined),
                 onPressed: _call,
               ),
             IconButton(
-              tooltip: conv.isGroup ? 'Group details' : 'Contact details',
+              tooltip: conv.isGroup ? tr.maGroupDetails : tr.maContactDetails,
               icon: const Icon(Icons.info_outline),
               onPressed: _details,
             ),
@@ -4165,7 +4022,7 @@ class _ChatPageState extends State<ChatPage> {
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
                           IconButton(
-                            tooltip: 'Attach a picture or a file',
+                            tooltip: tr.maAttachTooltip,
                             icon: const Icon(Icons.attach_file),
                             // Stays enabled while reconnecting after the picker
                             onPressed:
@@ -4187,14 +4044,14 @@ class _ChatPageState extends State<ChatPage> {
                               textCapitalization: TextCapitalization.sentences,
                               decoration: InputDecoration(
                                 hintText: canSend
-                                    ? 'Message'
+                                    ? tr.maMessageHint
                                     : closed
-                                    ? 'You are no longer in this group'
+                                    ? tr.maNoLongerInGroup
                                     : !extraReady
-                                    ? 'Finish setting up extra encryption'
+                                    ? tr.maFinishExtra
                                     : conv.peerJoined
-                                    ? 'Waiting for network'
-                                    : 'Waiting for ${conv.name}',
+                                    ? tr.maWaitingNetwork
+                                    : tr.maWaitingFor(conv.name),
                                 filled: true,
                                 fillColor: scheme.surfaceContainerHigh,
                                 isDense: true,
@@ -4223,13 +4080,13 @@ class _ChatPageState extends State<ChatPage> {
                             child: _hasText
                                 ? IconButton.filled(
                                     key: const ValueKey('send'),
-                                    tooltip: 'Send',
+                                    tooltip: tr.maSend,
                                     icon: const Icon(Icons.send_rounded),
                                     onPressed: canSend ? _send : null,
                                   )
                                 : IconButton.filled(
                                     key: const ValueKey('mic'),
-                                    tooltip: 'Record a voice message',
+                                    tooltip: tr.maRecordVoice,
                                     icon: const Icon(Icons.mic_rounded),
                                     onPressed:
                                         !closed &&
