@@ -177,7 +177,9 @@ String pgpGenerate((String user, String passphrase) a) {
         type: KeyType.ecc,
         curve: Ecc.ed25519,
       ).armor();
-    } on RangeError {
+    } on Object {
+      // Also when the new key's own secret starts with a zero byte, which
+      // the library refuses with a plain Exception
       if (attempt == 4) rethrow;
     }
   }
