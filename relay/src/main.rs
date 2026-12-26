@@ -50,7 +50,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::Semaphore;
 
 use http::{Answer, Content, Request, Response, Upgrade};
@@ -143,6 +143,7 @@ struct Relay {
     lanes: Mutex<HashMap<String, Lanes>>,
     /// Places for uploads being received
     uploads: Arc<Semaphore>,
+    guesses: Guesses,
 }
 
 /// The largest request to the node: a value, in base64, and its envelope
@@ -165,6 +166,10 @@ const OPS: usize = 8;
 /// Call connections one account may have passed on at once: two for a call,
 /// and two that may linger from the call before
 const PASSING_EACH: usize = 4;
+/// Wrong setup keys the relay takes in `GUESS_WINDOW`, from everybody
+/// together, before it stops looking at setup keys until the time is over
+const GUESSES: u32 = 10;
+const GUESS_WINDOW: Duration = Duration::from_secs(60);
 /// How long a phone may take nothing of what its listening connection says
 const LISTEN_WRITE: Duration = Duration::from_secs(30);
 
@@ -221,6 +226,35 @@ impl Drop for Place {
                 taken.remove(&self.holder);
             }
         }
+    }
+}
+
+/// Wrong setup keys, counted for the whole relay and not for each address:
+/// behind a proxy or a hidden service every client has the same one
+struct Guesses {
+    most: u32,
+    window: Duration,
+    /// When the count began, and the count
+    wrong: Mutex<(Instant, u32)>,
+}
+
+impl Guesses {
+    fn new(most: u32, window: Duration) -> Self {
+        Self { most, window, wrong: Mutex::new((Instant::now(), 0)) }
+    }
+
+    /// Whether too many wrong keys came lately for another to be looked at
+    fn spent(&self) -> bool {
+        let wrong = hold(&self.wrong);
+        wrong.0.elapsed() < self.window && wrong.1 >= self.most
+    }
+
+    fn wrong(&self) {
+        let mut wrong = hold(&self.wrong);
+        if wrong.0.elapsed() >= self.window {
+            *wrong = (Instant::now(), 0);
+        }
+        wrong.1 += 1;
     }
 }
 
@@ -365,8 +399,16 @@ impl Relay {
         if dir.is_dir() {
             return (200, "exists".into());
         }
-        if self.setup_key.is_some() && !self.account_given(req) && !self.setup_given(req) {
-            return (403, "this relay needs its setup key to create a channel".into());
+        // An account holder needs no setup key, and is not kept waiting by
+        // those who guess at it
+        if self.setup_key.is_some() && !self.account_given(req) {
+            match self.setup_given(req) {
+                Ok(true) => {}
+                Ok(false) => {
+                    return (403, "this relay needs its setup key to create a channel".into())
+                }
+                Err(reply) => return reply,
+            }
         }
         let count = fs::read_dir(&self.dir)
             .map(|d| d.flatten().filter(|e| is_hex(&e.file_name().to_string_lossy(), 64)).count())
@@ -380,13 +422,25 @@ impl Relay {
         }
     }
 
-    /// Whether the request carries the relay's setup key
-    fn setup_given(&self, req: &Request) -> bool {
+    /// Whether the request carries the relay's setup key. After too many
+    /// wrong ones, from anybody, no key is looked at for a while: the answer
+    /// is then `429`, for the right key as well.
+    fn setup_given(&self, req: &Request) -> Result<bool, Reply> {
         let Some(key) = &self.setup_key else {
-            return false;
+            return Ok(false);
         };
         let given = req.header("X-Kast-Setup").unwrap_or_default().trim();
-        same(&hex(&Sha256::digest(given)), &hex(&Sha256::digest(key)))
+        if given.is_empty() {
+            return Ok(false);
+        }
+        if self.guesses.spent() {
+            return Err((429, "too many wrong setup keys: try again in a minute".into()));
+        }
+        let right = same(&hex(&Sha256::digest(given)), &hex(&Sha256::digest(key)));
+        if !right {
+            self.guesses.wrong();
+        }
+        Ok(right)
     }
 
     /// Whether the request carries the secret of an account on this relay.
@@ -435,8 +489,12 @@ impl Relay {
         if self.setup_key.is_none() {
             return (403, "this relay takes no accounts: it has no setup key".into());
         }
-        if !self.setup_given(req) {
-            return (403, "this relay needs its setup key to create an account".into());
+        match self.setup_given(req) {
+            Ok(true) => {}
+            Ok(false) => {
+                return (403, "this relay needs its setup key to create an account".into())
+            }
+            Err(reply) => return reply,
         }
         let count = fs::read_dir(self.accounts()).map(|d| d.count()).unwrap_or(0);
         if count >= self.max_accounts {
@@ -966,6 +1024,7 @@ fn run(args: Args) -> Result<(), String> {
         passing: Limit::new(args.max_calls * 2, PASSING_EACH),
         lanes: Mutex::default(),
         uploads: Arc::new(Semaphore::new(UPLOADS)),
+        guesses: Guesses::new(GUESSES, GUESS_WINDOW),
     });
     relay.sweep();
     // A hidden service is handed its connections on a port of this machine

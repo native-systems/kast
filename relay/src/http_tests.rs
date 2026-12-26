@@ -60,6 +60,7 @@ impl Running {
             passing: Limit::new(32, PASSING_EACH),
             lanes: Mutex::default(),
             uploads: Arc::new(Semaphore::new(UPLOADS)),
+            guesses: Guesses::new(GUESSES, GUESS_WINDOW),
         };
         change(&mut relay);
         let relay = Arc::new(relay);
@@ -682,6 +683,66 @@ fn an_account_does_not_write_as_another_one_over_http() {
     let reply = json!({ "op": "reply", "call": "7", "message": "" });
     assert_eq!(relay.node(3, reply), json!({ "ok": null }));
     assert!(relay.network.state().replies.is_empty());
+}
+
+#[test]
+fn wrong_setup_keys_are_counted_for_everybody() {
+    let relay = Running::with(Limits::default(), |relay| {
+        relay.guesses = Guesses::new(5, Duration::from_secs(600));
+    });
+    let addr = relay.addr();
+    relay.account(7);
+    let right = || ("X-Kast-Setup", SETUP.to_owned());
+    let guess = |n: usize| ("X-Kast-Setup", format!("guess {n}"));
+    let account = |n: u8| format!("/a/{}", channel(n));
+    let c = |n: u8| format!("/c/{}", channel(n));
+    // No key at all is not a guess
+    for _ in 0..20 {
+        assert_eq!(ask(addr, "PUT", &c(1), &[bearer(1)], None).status, 403);
+        assert_eq!(ask(addr, "PUT", &account(8), &[bearer(8)], None).status, 403);
+    }
+    assert_eq!(ask(addr, "PUT", &c(1), &[bearer(1), right()], None).status, 201);
+    // Wrong keys are, whether for a channel or for an account: each new
+    // connection could be anybody
+    for n in 0..5 {
+        let path = if n % 2 == 0 { c(2) } else { account(8) };
+        let secret = if n % 2 == 0 { bearer(2) } else { bearer(8) };
+        let got = ask(addr, "PUT", &path, &[secret, guess(n)], None);
+        assert_eq!(got.status, 403, "guess {n}");
+    }
+    // After that not even the right key is looked at
+    for _ in 0..3 {
+        let got = ask(addr, "PUT", &account(8), &[bearer(8), right()], None);
+        assert_eq!(got.status, 429);
+        assert_eq!(got.text(), "too many wrong setup keys: try again in a minute");
+        assert_eq!(ask(addr, "PUT", &c(2), &[bearer(2), right()], None).status, 429);
+        assert_eq!(ask(addr, "PUT", &c(2), &[bearer(2), guess(99)], None).status, 429);
+    }
+    assert!(!relay.dir.join(channel(2)).exists());
+    assert!(!relay.dir.join("accounts").join(channel(8)).exists());
+    // What needs no setup key goes on: what exists, and an account holder
+    assert_eq!(ask(addr, "PUT", &c(1), &[bearer(1), guess(100)], None).status, 200);
+    assert_eq!(ask(addr, "PUT", &account(7), &[bearer(7)], None).status, 200);
+    let holder = ("X-Kast-Account", secret(7));
+    assert_eq!(ask(addr, "PUT", &c(3), &[bearer(3), holder], None).status, 201);
+    assert_eq!(ask(addr, "GET", "/", &[], None).status, 200);
+}
+
+#[test]
+fn wrong_setup_keys_are_forgotten_after_a_while() {
+    let guesses = Guesses::new(2, Duration::from_secs(1));
+    assert!(!guesses.spent());
+    guesses.wrong();
+    assert!(!guesses.spent());
+    guesses.wrong();
+    assert!(guesses.spent());
+    std::thread::sleep(Duration::from_millis(1100));
+    assert!(!guesses.spent());
+    // And counted from nothing again
+    guesses.wrong();
+    assert!(!guesses.spent());
+    guesses.wrong();
+    assert!(guesses.spent());
 }
 
 #[test]
