@@ -4349,9 +4349,12 @@ impl Chat {
     async fn run(&mut self) -> AnyResult<()> {
         self.print_safety_code();
         self.publish_route().await?;
+        // What waited before this run is said again; what comes now is said
+        // as it comes
+        let waited: Vec<String> = self.contact.invites.iter().map(|i| i.gid.clone()).collect();
         self.sync().await?;
         self.watch_peer().await;
-        for invite in &self.contact.invites {
+        for invite in self.contact.invites.iter().filter(|i| waited.contains(&i.gid)) {
             status(format!(
                 "{} invited you to the group \"{}\"; {}",
                 self.name,
