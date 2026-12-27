@@ -1,12 +1,15 @@
-// The keys of a group's messages: a new one for every message.
+// The keys of a group's messages: every member makes their own, and hands
+// them to the others.
 //
-// Members of a group often have no conversation with each other, only with its
-// creator. So the creator makes a secret now and then, and sends it to each
-// member in their one-to-one conversation, which has a ratchet of its own.
-// What is written while one secret is in use is an epoch. From the secret every
-// member works out a chain for each writer, and deletes it. A chain gives each
-// message its key and only goes forward: whoever takes a phone later finds no
-// key of a message that phone has read.
+// A member's messages have keys from a chain that only goes forward, as in
+// the one-to-one ratchet. A chain begins an epoch, which is the member's own
+// affair: nobody else has to be there. Each of the others is given the chain
+// as it stands, sealed in a box that waits in the member's record.
+//
+// A box is sealed to one-time keys the reader publishes, an offer: an X25519
+// key, used with a new key for every box, and an ML-KEM-768 key, whose secret
+// is used once and then moves on box by box. Offers are replaced as well, so
+// whoever copied a phone's keys once loses the thread on both sides.
 //
 // The Linux client has the same in src/group_keys.rs, and both have the same
 // test of the values.
@@ -15,84 +18,227 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' show sha256;
+
 import 'ratchet.dart';
 
 /// Separates these keys and texts from any other use
-const groupKeysDomain = 'kast-g2';
+const groupDomain = 'kast-g3';
 
-/// Epochs kept for messages that may still come: more than two months of
-/// daily ones, for a phone that was away
+/// Epochs of one writer kept for messages that may still come
 const maxEpochs = 64;
 
-/// Secrets of epochs that cannot be divided yet
-const maxFresh = 64;
+/// Boxes waiting for one reader; the oldest give way, and what was written
+/// with their keys is lost to a reader who was away for that long
+const maxBoxes = 16;
 
-/// A writer's chain at the start of an epoch
-Uint8List groupChain(Uint8List secret, String gid, int epoch, String tag) =>
-    hkdf(Uint8List(32), secret, '$groupKeysDomain|chain|$gid|$epoch|$tag', 32);
+/// Our own offers kept, the published one included: a box may have been
+/// sealed to the one before
+const maxOffers = 3;
 
-/// What a group message is bound to: the group, the record it is stored in,
-/// by its tag, and its place in the keys
-Uint8List groupMessageAad({
-  required String gid,
-  required String head,
-  required int epoch,
-  required String writer,
-  required int first,
-  required int seq,
-}) => utf8.encode('$groupKeysDomain|msg|$gid|$head|$epoch|$writer|$first|$seq');
+/// How far a box can be ahead of the last one opened
+const _maxBoxSteps = 4096;
 
-/// One writer's keys in an epoch
-class GroupChain {
-  GroupChain(this._chain, {this.first, this._next, Map<int, Uint8List>? kept})
-    : _kept = kept ?? {};
+/// What a member goes by: a short form of their signing key in the group,
+/// the same through every move to a new record
+String memberTag(String public) =>
+    '${sha256.convert(utf8.encode('kast-member|$public'))}'.substring(0, 16);
 
-  factory GroupChain.fromJson(Map<String, dynamic> j) => GroupChain(
-    base64.decode(j['c'] as String),
-    first: j['f'] as int?,
-    next: j['n'] as int?,
-    kept: {
+/// What an offer is named by
+String offerId(KeyOffer offer) =>
+    '${sha256.convert(utf8.encode(offer.text))}'.substring(0, 16);
+
+/// What a group message is bound to: its writer, not the record, so that it
+/// stays the same message when the writer moves
+Uint8List groupMessageAad(String gid, String writer, int epoch, int seq) =>
+    utf8.encode('$groupDomain|msg|$gid|$writer|$epoch|$seq');
+
+Uint8List _bytes(Object? j) => base64.decode(j as String);
+
+/// A writer's keys from some message on: what a box holds
+class Grant {
+  const Grant(this.epoch, this.chain, this.head, this.next);
+
+  factory Grant.fromJson(Map<String, dynamic> j) =>
+      Grant(j['e'] as int, _bytes(j['c']), _bytes(j['h']), j['n'] as int);
+
+  Map<String, dynamic> toJson() => {
+    'e': epoch,
+    'c': base64.encode(chain),
+    'h': base64.encode(head),
+    'n': next,
+  };
+
+  factory Grant._unpack(int epoch, Uint8List b) {
+    if (b.length != 72) throw const RatchetError('a box holds no keys');
+    final n = ByteData.sublistView(b, 64);
+    final next = n.getUint32(0) * 0x100000000 + n.getUint32(4);
+    if (next < 1 || next > 1 << 53) {
+      throw const RatchetError('a box begins nowhere');
+    }
+    return Grant(epoch, b.sublist(0, 32), b.sublist(32, 64), next);
+  }
+
+  Uint8List _pack() {
+    final n = ByteData(8)
+      ..setUint32(0, next ~/ 0x100000000)
+      ..setUint32(4, next % 0x100000000);
+    return Uint8List.fromList([...chain, ...head, ...n.buffer.asUint8List()]);
+  }
+
+  /// A time in milliseconds that only grows
+  final int epoch;
+  final Uint8List chain;
+
+  /// What the members' part of the writer's header is sealed with
+  final Uint8List head;
+
+  /// The number of the message the chain stands at
+  final int next;
+}
+
+/// A sealed grant
+class KeyBox {
+  const KeyBox(this.step, this.epoch, this.public, this.nonce, this.body);
+
+  factory KeyBox.fromJson(List<dynamic> j) => KeyBox(
+    j[0] as int,
+    j[1] as int,
+    j[2] as String,
+    _bytes(j[3]),
+    _bytes(j[4]),
+  );
+
+  List<dynamic> toJson() => [
+    step,
+    epoch,
+    public,
+    base64.encode(nonce),
+    base64.encode(body),
+  ];
+
+  final int step;
+  final int epoch;
+  final String public;
+  final Uint8List nonce;
+  final Uint8List body;
+}
+
+/// Boxes for one reader, sealed to one of their offers
+class Parcel {
+  Parcel(this.offer, this.link, this.carried, this.boxes);
+
+  factory Parcel.fromJson(Map<String, dynamic> j) => Parcel(
+    j['o'] as String,
+    j['l'] as String,
+    j['c'] == null ? null : _bytes(j['c']),
+    [for (final b in j['b'] as List) KeyBox.fromJson(b as List)],
+  );
+
+  Map<String, dynamic> toJson() => {
+    'o': offer,
+    'l': link,
+    if (carried case final c?) 'c': base64.encode(c),
+    'b': [for (final b in boxes) b.toJson()],
+  };
+
+  final String offer;
+
+  /// What the secret in [carried] is named by, once that is gone too
+  final String link;
+
+  /// The ML-KEM ciphertext; gone once the reader is known to have used it
+  Uint8List? carried;
+  final List<KeyBox> boxes;
+}
+
+/// What we keep for one reader of ours
+class _Reader {
+  _Reader();
+
+  factory _Reader.fromJson(Map<String, dynamic> j) => _Reader()
+    ..key = j['k'] == null ? null : _bytes(j['k'])
+    ..step = (j['s'] as int?) ?? 0
+    ..parcels.addAll([
+      for (final p in (j['p'] as List?) ?? const [])
+        Parcel.fromJson(p as Map<String, dynamic>),
+    ])
+    ..owed.addAll([
+      for (final o in (j['owed'] as List?) ?? const [])
+        Grant.fromJson(o as Map<String, dynamic>),
+    ]);
+
+  Map<String, dynamic> toJson() => {
+    if (key case final k?) 'k': base64.encode(k),
+    's': step,
+    if (parcels.isNotEmpty) 'p': [for (final p in parcels) p.toJson()],
+    if (owed.isNotEmpty) 'owed': [for (final o in owed) o.toJson()],
+  };
+
+  /// Oldest first; the last one is what [key] goes on in
+  final List<Parcel> parcels = [];
+
+  /// What the next box to the last parcel's offer is sealed with
+  Uint8List? key;
+  int step = 0;
+
+  /// To be boxed once we have read their offer
+  final List<Grant> owed = [];
+}
+
+/// A writer's epoch as a reader holds it
+class _Held {
+  _Held(this.epoch, this.start, this.head, this._chain, this._next, this._kept);
+
+  factory _Held.of(Grant g) =>
+      _Held(g.epoch, g.next, g.head, g.chain, g.next, {});
+
+  factory _Held.fromJson(Map<String, dynamic> j) => _Held(
+    j['e'] as int,
+    j['b'] as int,
+    _bytes(j['h']),
+    _bytes(j['c']),
+    j['n'] as int,
+    {
       for (final e in ((j['kept'] as Map?) ?? const {}).entries)
-        int.parse(e.key as String): base64.decode(e.value as String),
+        int.parse(e.key as String): _bytes(e.value),
     },
   );
 
   Map<String, dynamic> toJson() => {
+    'e': epoch,
+    'b': start,
+    'h': base64.encode(head),
     'c': base64.encode(_chain),
-    'f': ?first,
-    'n': ?_next,
+    'n': _next,
     if (_kept.isNotEmpty)
       'kept': {
         for (final e in _kept.entries) '${e.key}': base64.encode(e.value),
       },
   };
 
+  final int epoch;
+
+  /// The first message we can read in it
+  final int start;
+  final Uint8List head;
   Uint8List _chain;
-
-  /// The number of the first message in this chain; null while it is unused
-  int? first;
-
-  /// The number the chain stands at
-  int? _next;
+  int _next;
 
   /// Keys of messages passed over
   final Map<int, Uint8List> _kept;
 
   /// The key of message [seq], and what makes it used up. Nothing changes
   /// before that is called.
-  (Uint8List, void Function()) at(int seq, int from) {
-    if (from > seq || first != null && first != from) {
-      throw const RatchetError('its chain does not begin where it says');
+  (Uint8List, void Function()) at(int seq) {
+    if (_kept[seq] case final key?) return (key, () => _kept.remove(seq));
+    if (seq < _next) throw RatchetError('the key of #$seq is gone');
+    if (seq - _next > maxChainSteps) {
+      throw RatchetError('#$seq is too far ahead');
     }
-    if (_kept[seq] case final key?) {
-      return (key, () => _kept.remove(seq));
-    }
-    var n = _next ?? from;
-    if (seq < n) throw RatchetError('the key of #$seq is gone');
-    if (seq - n > maxChainSteps) throw RatchetError('#$seq is too far ahead');
     var chain = _chain;
     final passed = <int, Uint8List>{};
-    for (; n < seq; n++) {
+    for (var n = _next; n < seq; n++) {
       final (key, next) = advanceChain(chain);
       if (seq - n <= maxKeptKeys) passed[n] = key;
       chain = next;
@@ -101,7 +247,6 @@ class GroupChain {
     return (
       key,
       () {
-        first = from;
         _chain = next;
         _next = seq + 1;
         _kept.addAll(passed);
@@ -111,78 +256,63 @@ class GroupChain {
       },
     );
   }
-
-  void _forget(int floor) => _kept.removeWhere((seq, _) => seq <= floor);
 }
 
-/// The chains made from one secret
-class GroupEpoch {
-  GroupEpoch(this.epoch, this.mine, this.chains);
+/// What we hold of one writer
+class _Writer {
+  _Writer();
 
-  factory GroupEpoch.fromJson(Map<String, dynamic> j) =>
-      GroupEpoch(j['e'] as int, j['mine'] as String?, {
-        for (final e in (j['chains'] as Map).entries)
-          e.key as String: GroupChain.fromJson(e.value as Map<String, dynamic>),
-      });
+  factory _Writer.fromJson(Map<String, dynamic> j) => _Writer()
+    ..got = (j['got'] as int?) ?? 0
+    ..links.addAll({
+      for (final e in ((j['links'] as Map?) ?? const {}).entries)
+        e.key as String: (
+          (e.value as List)[0] as String,
+          _bytes((e.value as List)[1]),
+          (e.value as List)[2] as int,
+        ),
+    })
+    ..epochs.addAll([
+      for (final e in (j['epochs'] as List?) ?? const [])
+        _Held.fromJson(e as Map<String, dynamic>),
+    ]);
 
   Map<String, dynamic> toJson() => {
-    'e': epoch,
-    'mine': ?mine,
-    'chains': {for (final e in chains.entries) e.key: e.value.toJson()},
+    'got': got,
+    if (links.isNotEmpty)
+      'links': {
+        for (final e in links.entries)
+          e.key: [e.value.$1, base64.encode(e.value.$2), e.value.$3],
+      },
+    'epochs': [for (final e in epochs) e.toJson()],
   };
 
-  /// Which epoch this is: a time in milliseconds that only grows
-  final int epoch;
+  /// The newest epoch we were given: what our header confirms
+  int got = 0;
 
-  /// The tag our own chain goes by; null if the creator does not list us
-  String? mine;
+  /// By the name of a secret they sent: the offer of ours it came with, the
+  /// key of the next box, and its number
+  final Map<String, (String, Uint8List, int)> links = {};
 
-  /// By the tag of the record each writer had when the epoch was made
-  final Map<String, GroupChain> chains;
-
-  /// Whether anything was written with it
-  bool get used => chains.values.any((c) => c.first != null);
+  /// Newest first
+  final List<_Held> epochs = [];
 }
 
-/// Creator only: a secret some members have still to be sent
-class OwedSecret {
-  OwedSecret(this.epoch, this.secret, this.to);
-
-  factory OwedSecret.fromJson(Map<String, dynamic> j) => OwedSecret(
-    j['e'] as int,
-    j['s'] as String,
-    (j['to'] as List).cast<String>().toSet(),
-  );
-
-  Map<String, dynamic> toJson() => {
-    'e': epoch,
-    's': secret,
-    'to': [...to],
-  };
-
-  final int epoch;
-
-  /// Base64
-  final String secret;
-
-  /// The conversations with those members, by id
-  final Set<String> to;
-}
-
-/// How a message's epoch stands to the ones we have
+/// How a message's epoch stands to the keys we have of its writer
 enum EpochStanding {
   /// We have its keys
   here,
 
-  /// Its secret has not reached us, or we cannot use it yet
+  /// They have not reached us
   ahead,
 
-  /// From before we were given any: before we joined, or before a backup
-  before,
-
-  /// It passed us by
+  /// They passed us by
   missed,
 }
+
+/// What a reader's header says that decides what they are given: their
+/// offer, null if it could not be read, and the epoch of ours they have
+typedef ReaderState = ({KeyOffer? offer, int got});
 
 /// Everything one phone keeps of a group's message keys. A backup has none
 /// of it.
@@ -193,245 +323,414 @@ class GroupKeys {
     // Nothing kept: this comes from a backup
     if (j == null) return GroupKeys()..lost = true;
     final keys = GroupKeys()
-      ..since = (j['since'] as int?) ?? 0
       ..lost = j['lost'] == true
-      ..due = j['due'] == true
-      ..asked = (j['asked'] as int?) ?? -1
-      ..told = (j['told'] as int?) ?? 0;
-    for (final e in (j['epochs'] as List?) ?? const []) {
-      keys.epochs.add(GroupEpoch.fromJson(e as Map<String, dynamic>));
+      .._used = j['used'] == true;
+    if (j['own'] case final Map<String, dynamic> own) {
+      keys._own = Grant.fromJson(own);
     }
-    for (final e in ((j['fresh'] as Map?) ?? const {}).entries) {
-      keys._fresh[int.parse(e.key as String)] = base64.decode(
-        e.value as String,
+    for (final o in (j['offers'] as List?) ?? const []) {
+      final m = o as Map<String, dynamic>;
+      keys._offers.add((OwnOffer.fromJson(m), m['at'] as int));
+    }
+    for (final e in ((j['to'] as Map?) ?? const {}).entries) {
+      keys._to[e.key as String] = _Reader.fromJson(
+        e.value as Map<String, dynamic>,
       );
     }
-    for (final o in (j['owed'] as List?) ?? const []) {
-      keys.owed.add(OwedSecret.fromJson(o as Map<String, dynamic>));
+    for (final e in ((j['from'] as Map?) ?? const {}).entries) {
+      keys._from[e.key as String] = _Writer.fromJson(
+        e.value as Map<String, dynamic>,
+      );
     }
     return keys;
   }
 
   Map<String, dynamic> toJson() => {
-    'epochs': [for (final e in epochs) e.toJson()],
-    if (_fresh.isNotEmpty)
-      'fresh': {
-        for (final e in _fresh.entries) '${e.key}': base64.encode(e.value),
-      },
-    if (owed.isNotEmpty) 'owed': [for (final o in owed) o.toJson()],
-    'since': since,
+    if (_own case final own?) 'own': own.toJson(),
+    if (_used) 'used': true,
     if (lost) 'lost': true,
-    if (due) 'due': true,
-    if (asked >= 0) 'asked': asked,
-    'told': told,
+    'offers': [
+      for (final (o, at) in _offers) {...o.toJson(), 'at': at},
+    ],
+    'to': {for (final e in _to.entries) e.key: e.value.toJson()},
+    'from': {for (final e in _from.entries) e.key: e.value.toJson()},
   };
 
-  /// Newest first
-  final List<GroupEpoch> epochs = [];
-
-  /// Secrets not divided into chains yet, by epoch
-  final Map<int, Uint8List> _fresh = {};
-
-  /// Creator only: what members have still to be sent
-  final List<OwedSecret> owed = [];
-
-  /// The first epoch we were given; 0 before that
-  int since = 0;
+  /// Our own chain, as it stands
+  Grant? _own;
+  bool _used = false;
 
   /// We had keys before, which a backup did not bring back
   bool lost = false;
 
-  /// Creator only: a new epoch has to be made
-  bool due = false;
+  /// Newest first, with when each was made
+  final List<(OwnOffer, int)> _offers = [];
+  final Map<String, _Reader> _to = {};
+  final Map<String, _Writer> _from = {};
 
-  /// The epoch the creator's header named when we last asked for keys
-  int asked = -1;
+  bool get canWrite => _own != null;
+  int get epoch => _own?.epoch ?? 0;
 
-  /// The newest epoch the creator's header has named
-  int told = 0;
+  /// What the members' part of our own header is sealed with
+  Uint8List? get headKey => _own?.head;
 
-  int get newest => epochs.isEmpty ? 0 : epochs.first.epoch;
+  /// Whether our epoch began before [time] and was written in
+  bool worn(int time) => _used && epoch < time;
 
-  /// The epoch we write in: the newest that is known to have us in it
-  GroupEpoch? get _current => epochs.where((e) => e.mine != null).firstOrNull;
+  /// The offer we publish
+  KeyOffer? get offer => _offers.firstOrNull?.$1.offer;
 
-  /// Whether there are keys to write with
-  bool get canWrite => _current != null;
+  /// Those who were given our present keys, or will be
+  Iterable<String> get readers => _to.keys;
 
-  /// The tags the newest epoch was made for: what the creator's header says
-  Iterable<String> get writers =>
-      epochs.isEmpty ? const [] : epochs.first.chains.keys;
+  /// Confirmations for our header: the newest epoch we have of each writer
+  Map<String, int> get got => {
+    for (final e in _from.entries)
+      if (e.value.got > 0) e.key: e.value.got,
+  };
 
-  /// Whether the newest epoch began before [time] and was written in
-  bool worn(int time) =>
-      epochs.isNotEmpty && epochs.first.epoch < time && epochs.first.used;
-
-  /// Write in none of the epochs so far: the group moved
-  void stopWriting() {
-    for (final e in epochs) {
-      e.mine = null;
+  /// Publish a new offer if there is none, or if the present one was made
+  /// before [time] and used. Whether there is a new one. One that was
+  /// replaced before [time] is forgotten: with it, whoever recorded the boxes
+  /// sealed to it could still open them.
+  Future<bool> renewOffer(RatchetCrypto crypto, int now, int time) async {
+    while (_offers.length > 1 && _offers[_offers.length - 2].$2 < time) {
+      _offers.removeLast();
+      _dropLinks();
     }
-  }
-
-  /// Whether a secret waits for the creator's header
-  bool get waiting => _fresh.isNotEmpty;
-
-  /// Whether the creator has made keys that did not reach us
-  bool get behind => _fresh.isEmpty && (!canWrite || told > newest);
-
-  /// A number for a new epoch, above every one known
-  int nextEpoch(int now) =>
-      [now, newest + 1, told + 1, ..._fresh.keys.map((e) => e + 1)].reduce(max);
-
-  /// The creator sent a secret. Whether it is news.
-  bool take(int epoch, Uint8List secret) {
-    if (epoch <= newest || _fresh.containsKey(epoch)) return false;
-    if (_fresh.length >= maxFresh) _fresh.remove(_fresh.keys.reduce(min));
-    _fresh[epoch] = secret;
-    if (since == 0 || epoch < since && epochs.isEmpty) since = epoch;
+    if (_offers.isNotEmpty) {
+      final (last, at) = _offers.first;
+      final id = offerId(last.offer);
+      if (at >= time ||
+          !_from.values.any((w) => w.links.values.any((l) => l.$1 == id))) {
+        return false;
+      }
+    }
+    _offers.insert(0, (await OwnOffer.make(crypto), now));
+    if (_offers.length > maxOffers) _offers.length = maxOffers;
+    _dropLinks();
     return true;
   }
 
-  /// The creator's header names epoch [told] and the tags it was made for,
-  /// [listed]: work out the chains of every secret up to there, for them
-  /// and for the writers in [known] besides, and delete the secrets. [own]
-  /// are the tags we may go by. Only of [told] is it known which of them
-  /// the others take ours to be, so an epoch before it is not written in.
-  /// Whether anything changed.
-  bool divide({
-    required String gid,
-    required int told,
-    required Set<String> listed,
-    required Set<String> known,
-    required List<String> own,
-  }) {
-    if (told > this.told) this.told = told;
-    final ready = _fresh.keys.where((e) => e <= told).toList()..sort();
-    for (final epoch in ready) {
-      final secret = _fresh.remove(epoch)!;
-      if (epoch <= newest) continue;
-      epochs.insert(
-        0,
-        GroupEpoch(
-          epoch,
-          epoch == told ? own.where(listed.contains).firstOrNull : null,
-          {
-            for (final tag in {...listed, ...known, ...own})
-              tag: GroupChain(groupChain(secret, gid, epoch, tag)),
-          },
-        ),
-      );
-      secret.fillRange(0, secret.length, 0);
+  /// Forget what belongs to offers that are gone
+  void _dropLinks() {
+    final ids = {for (final (o, _) in _offers) offerId(o.offer)};
+    for (final w in _from.values) {
+      w.links.removeWhere((_, l) => !ids.contains(l.$1));
     }
-    if (epochs.length > maxEpochs) epochs.length = maxEpochs;
-    return ready.isNotEmpty;
+    _from.removeWhere((_, w) => w.links.isEmpty && w.epochs.isEmpty);
   }
 
-  EpochStanding standing(int epoch) {
-    if (epochs.any((e) => e.epoch == epoch)) return EpochStanding.here;
-    if (_fresh.containsKey(epoch) || since == 0) return EpochStanding.ahead;
-    if (epoch < since) return EpochStanding.before;
-    return epoch > newest ? EpochStanding.ahead : EpochStanding.missed;
+  /// Begin an epoch of ours from 64 random bytes. [next] is the number of
+  /// the first message to be sealed in it.
+  void begin(Uint8List random, {required int now, required int next}) {
+    _own = Grant(
+      max(now, epoch + 1),
+      random.sublist(0, 32),
+      random.sublist(32, 64),
+      next,
+    );
+    _used = false;
   }
 
-  /// Encrypt our message [seq] for the record with the tag [head]. The keys
-  /// have to be saved before it leaves.
+  /// See that everyone in [readers], by tag, has our keys or a box with
+  /// them, and nobody else is given any more. The keys have to be saved
+  /// before the boxes are published. Whether there are new boxes.
+  Future<bool> share(
+    RatchetCrypto crypto, {
+    required String gid,
+    required String me,
+    required Map<String, ReaderState> readers,
+  }) async {
+    final own = _own;
+    if (own == null) return false;
+    _to.removeWhere((tag, _) => !readers.containsKey(tag));
+    (String, String)? pair;
+    var made = false;
+    for (final MapEntry(key: tag, value: state) in readers.entries) {
+      final r = _to.putIfAbsent(tag, _Reader.new);
+      // Two parcels with one epoch: which of them they opened is not known,
+      // so neither is gone on with
+      final again = {
+        for (final p in r.parcels.take(max(0, r.parcels.length - 1)))
+          for (final b in p.boxes) b.epoch,
+      };
+      for (final p in r.parcels) {
+        final before = p.boxes.length;
+        final unsure =
+            p == r.parcels.last &&
+            p.boxes.any((b) => b.epoch <= state.got && again.contains(b.epoch));
+        p.boxes.removeWhere((b) => b.epoch <= state.got);
+        if (unsure) r.key = null;
+        if (p.boxes.length < before && !unsure) p.carried = null;
+      }
+      final last = r.parcels.lastOrNull;
+      r.parcels.removeWhere((p) => p.boxes.isEmpty && p != last);
+      r.owed.removeWhere((g) => g.epoch <= state.got);
+      final offer = state.offer;
+      final id = offer == null ? null : offerId(offer);
+      final under = r.parcels.any(
+        (p) =>
+            (id == null || p.offer == id) &&
+            p.boxes.any((b) => b.epoch == own.epoch),
+      );
+      if (state.got < own.epoch &&
+          !under &&
+          !r.owed.any((g) => g.epoch == own.epoch)) {
+        r.owed.add(own);
+      }
+      if (offer == null || id == null || r.owed.isEmpty) continue;
+      if (r.parcels.lastOrNull?.offer != id || r.key == null) {
+        final (carried, secret) = await crypto.encapsulate(
+          base64.decode(offer.kem),
+        );
+        r
+          ..parcels.removeWhere((p) => p.boxes.isEmpty)
+          ..parcels.add(Parcel(id, _linkId(carried), carried, []))
+          ..key = hkdf(
+            Uint8List(32),
+            secret,
+            '$groupDomain|link|$gid|$me|$tag|$id',
+            32,
+          )
+          ..step = 0;
+      }
+      pair ??= await crypto.newPair();
+      final agreed = await crypto.agree(pair.$2, offer.public);
+      for (final g in r.owed) {
+        final (key, next) = advanceChain(r.key!);
+        final text = _boxText(gid, me, tag, id, g.epoch, r.step, pair.$1);
+        final (nonce, body) = await crypto.seal(
+          hkdf(agreed, key, text, 32),
+          g._pack(),
+          utf8.encode(text),
+        );
+        r.parcels.last.boxes.add(KeyBox(r.step, g.epoch, pair.$1, nonce, body));
+        r
+          ..key = next
+          ..step += 1;
+        made = true;
+      }
+      r.owed.clear();
+      while (r.parcels.fold(0, (n, p) => n + p.boxes.length) > maxBoxes) {
+        _dropOldest(r);
+      }
+    }
+    return made;
+  }
+
+  static String _linkId(Uint8List carried) =>
+      '${sha256.convert(carried)}'.substring(0, 16);
+
+  static String _boxText(
+    String gid,
+    String from,
+    String to,
+    String offer,
+    int epoch,
+    int step,
+    String public,
+  ) => '$groupDomain|box|$gid|$from|$to|$offer|$epoch|$step|$public';
+
+  void _dropOldest(_Reader r) {
+    r.parcels.firstWhere((p) => p.boxes.isNotEmpty).boxes.removeAt(0);
+    final last = r.parcels.last;
+    r.parcels.removeWhere((p) => p.boxes.isEmpty && p != last);
+  }
+
+  /// The boxes as they are published, in [room] bytes at most: whoever has
+  /// the most waiting gives up their oldest first.
+  Uint8List boxes(int room) {
+    for (;;) {
+      final out = utf8.encode(
+        jsonEncode({
+          for (final e in _to.entries)
+            if (e.value.parcels.any((p) => p.boxes.isNotEmpty))
+              e.key: [
+                for (final p in e.value.parcels)
+                  if (p.boxes.isNotEmpty) p.toJson(),
+              ],
+        }),
+      );
+      if (out.length <= room) return out;
+      int waiting(_Reader r) => r.parcels.fold(0, (n, p) => n + p.boxes.length);
+      _dropOldest(_to.values.reduce((a, b) => waiting(b) > waiting(a) ? b : a));
+    }
+  }
+
+  /// Open the boxes [writer] has for us. Null if none held anything new;
+  /// else the number of the first message we can read, if we could read
+  /// none of theirs before, or 0.
+  Future<int?> open(
+    RatchetCrypto crypto, {
+    required String gid,
+    required String me,
+    required String writer,
+    required List<Parcel> parcels,
+  }) async {
+    final w = _from[writer] ?? _Writer();
+    final first = w.epochs.isEmpty;
+    var news = false;
+    for (final p in parcels) {
+      final own = _offers
+          .map((o) => o.$1)
+          .where((o) => offerId(o.offer) == p.offer)
+          .firstOrNull;
+      if (own == null) continue;
+      final known = w.links[p.link];
+      Uint8List at;
+      var step = 0;
+      if (known != null) {
+        if (known.$1 != p.offer) continue;
+        (_, at, step) = known;
+      } else {
+        final carried = p.carried;
+        if (carried == null || _linkId(carried) != p.link) continue;
+        final secret = await crypto.decapsulate(own.seed, carried);
+        at = hkdf(
+          Uint8List(32),
+          secret,
+          '$groupDomain|link|$gid|$writer|$me|${p.offer}',
+          32,
+        );
+      }
+      for (final b in p.boxes) {
+        if (b.step < step || b.step - step > _maxBoxSteps) continue;
+        var key = at;
+        for (var n = step; n < b.step; n++) {
+          key = advanceChain(key).$2;
+        }
+        final (box, next) = advanceChain(key);
+        final text = _boxText(
+          gid,
+          writer,
+          me,
+          p.offer,
+          b.epoch,
+          b.step,
+          b.public,
+        );
+        final Grant grant;
+        try {
+          grant = Grant._unpack(
+            b.epoch,
+            await crypto.open(
+              hkdf(await crypto.agree(own.pair, b.public), box, text, 32),
+              b.nonce,
+              b.body,
+              utf8.encode(text),
+            ),
+          );
+        } on Object catch (_) {
+          continue;
+        }
+        at = next;
+        step = b.step + 1;
+        w.links[p.link] = (p.offer, at, step);
+        if (grant.epoch <= w.got) continue;
+        w.epochs.insert(0, _Held.of(grant));
+        if (w.epochs.length > maxEpochs) w.epochs.removeLast();
+        w.got = grant.epoch;
+        news = true;
+      }
+    }
+    if (!news) return null;
+    _from[writer] = w;
+    return first ? w.epochs.last.start : 0;
+  }
+
+  /// What the members' part of [writer]'s header is sealed with in [epoch]
+  Uint8List? headKeyOf(String writer, int epoch) =>
+      _from[writer]?.epochs.where((e) => e.epoch == epoch).firstOrNull?.head;
+
+  /// Whether we can read anything of [writer]
+  bool reads(String writer) => _from[writer]?.epochs.isNotEmpty ?? false;
+
+  EpochStanding standing(String writer, int epoch) {
+    final w = _from[writer];
+    if (w == null || epoch > w.got) return EpochStanding.ahead;
+    return w.epochs.any((e) => e.epoch == epoch)
+        ? EpochStanding.here
+        : EpochStanding.missed;
+  }
+
+  /// Encrypt our message [seq]. The keys have to be saved before it leaves.
   Future<Map<String, dynamic>> seal(
     RatchetCrypto crypto, {
     required String gid,
-    required String head,
+    required String me,
     required int seq,
     required Uint8List plain,
   }) async {
-    final epoch = _current;
-    final mine = epoch?.mine;
-    if (epoch == null || mine == null) {
+    final own = _own;
+    if (own == null) {
       throw const RatchetError('there are no keys to write with yet');
     }
-    final chain = epoch.chains[mine]!;
-    final first = chain.first ?? seq;
-    final (key, use) = chain.at(seq, first);
-    use();
+    if (seq < own.next) throw RatchetError('the key of #$seq is gone');
+    if (seq - own.next > maxChainSteps) {
+      throw RatchetError('#$seq is too far ahead');
+    }
+    var chain = own.chain;
+    for (var n = own.next; n < seq; n++) {
+      chain = advanceChain(chain).$2;
+    }
+    final (key, next) = advanceChain(chain);
+    _own = Grant(own.epoch, next, own.head, seq + 1);
+    _used = true;
     final (nonce, body) = await crypto.seal(
       key,
       plain,
-      groupMessageAad(
-        gid: gid,
-        head: head,
-        epoch: epoch.epoch,
-        writer: mine,
-        first: first,
-        seq: seq,
-      ),
+      groupMessageAad(gid, me, own.epoch, seq),
     );
     return {
-      'gk': 2,
-      'e': epoch.epoch,
-      'w': mine,
-      'f': first,
+      'gk': 3,
+      'e': own.epoch,
       'n': base64.encode(nonce),
       'c': base64.encode(body),
     };
   }
 
-  /// Decrypt message [seq] as stored in the record with the tag [head].
-  /// Whether its writer may go by the tag it names is the caller's to check.
-  Future<Uint8List> open(
+  /// Decrypt message [seq] of [writer]
+  Future<Uint8List> openMessage(
     RatchetCrypto crypto, {
     required String gid,
-    required String head,
+    required String writer,
     required int seq,
     required int epoch,
-    required String writer,
-    required int first,
     required Uint8List nonce,
     required Uint8List body,
   }) async {
-    final chain = epochs
+    final held = _from[writer]?.epochs
         .where((e) => e.epoch == epoch)
-        .firstOrNull
-        ?.chains[writer];
-    if (chain == null) {
-      throw const RatchetError('its writer was not in the group then');
-    }
-    final (key, use) = chain.at(seq, first);
+        .firstOrNull;
+    if (held == null) throw const RatchetError('its keys are not here');
+    final (key, use) = held.at(seq);
     final plain = await crypto.open(
       key,
       nonce,
       body,
-      groupMessageAad(
-        gid: gid,
-        head: head,
-        epoch: epoch,
-        writer: writer,
-        first: first,
-        seq: seq,
-      ),
+      groupMessageAad(gid, writer, epoch, seq),
     );
     use();
     return plain;
   }
 
-  /// Everything up to [floor] of the writer who goes by [tags] was read:
-  /// drop the keys that nothing can come for any more
-  void tidy(Iterable<String> tags, int floor) {
-    var past = false;
+  /// Everything of [writer] up to [floor] was read: drop the keys that
+  /// nothing can come for any more
+  void tidy(String writer, int floor) {
+    final epochs = _from[writer]?.epochs;
+    if (epochs == null) return;
+    final past = epochs.indexWhere((e) => floor >= e.start - 1);
+    if (past >= 0) epochs.length = past + 1;
     for (final e in epochs) {
-      for (final tag in tags) {
-        final chain = e.chains[tag];
-        if (chain == null) continue;
-        if (past) {
-          e.chains.remove(tag);
-          continue;
-        }
-        chain._forget(floor);
-      }
-      // They turned to this epoch, and nothing from before it is missing
-      past |= tags.any((t) {
-        final first = e.chains[t]?.first;
-        return first != null && floor >= first - 1;
-      });
+      e._kept.removeWhere((seq, _) => seq <= floor);
     }
-    epochs.removeWhere((e) => e.chains.isEmpty);
   }
+
+  /// [writer] is gone from the group. What the next box of theirs would be
+  /// opened with stays, for as long as the offer it belongs to: they may
+  /// turn out not to have been removed.
+  void forget(String writer) => _from[writer]
+    ?..epochs.clear()
+    ..got = 0;
 }

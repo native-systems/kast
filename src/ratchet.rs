@@ -125,6 +125,16 @@ impl OwnOffer {
         let (seed, kem) = with.new_kem()?;
         Ok(Self { pair, seed, offer: KeyOffer { k, m: data_encoding::BASE64.encode(&kem) } })
     }
+
+    /// What the holder of `public` agreed on with the X25519 key
+    pub(crate) fn agree(&self, with: &impl Primitives, public: &str) -> AnyResult<Key> {
+        with.agree(&self.pair, public)
+    }
+
+    /// The secret sent to the ML-KEM key
+    pub(crate) fn decapsulate(&self, with: &impl Primitives, carried: &[u8]) -> AnyResult<Key> {
+        with.decapsulate(&self.seed, carried)
+    }
 }
 
 /// What the side that starts a session says of it: all public.
@@ -474,13 +484,13 @@ impl Session {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::cell::Cell;
 
     /// Stands in for Veilid's cryptography, and gives the same every time.
     /// The app's test has the same.
-    struct Fake {
+    pub(crate) struct Fake {
         name: &'static str,
         made: Cell<u32>,
     }
@@ -504,7 +514,7 @@ mod tests {
     }
 
     impl Fake {
-        fn new(name: &'static str) -> Self {
+        pub(crate) fn new(name: &'static str) -> Self {
             Self { name, made: Cell::new(0) }
         }
         fn next(&self, what: &str) -> Key {

@@ -35,17 +35,21 @@ PeerHeader peer(
   bool Function(String)? ours,
 }) => PeerHeader.parse(data, per: per, sent: sent, ours: ours ?? (_) => false);
 
+const _me = '0123456789abcdef';
+
 GroupHeader member(
   Map<String, Object?> json, {
-  int per = 127,
+  int per = 114,
   int sent = 10,
-  String? ourRecord,
   bool Function(String)? ours,
 }) => GroupHeader.parse(
-  bytes(json),
+  bytes({
+    'b': jsonEncode({'v': 4, 'c': 5, ...json}),
+    's': base64.encode(List.filled(64, 1)),
+  }),
   per: per,
   sent: sent,
-  ourRecord: ourRecord ?? rk(1),
+  me: _me,
   ours: ours ?? (_) => false,
 );
 
@@ -325,238 +329,200 @@ void main() {
   });
 
   group('a group member header', () {
+    final hash = 'ab' * 32;
+
     test('as an honest member writes it', () {
       final h = member({
-        'next': 9,
-        'acks': {rk(1): 4, rk(2): 1},
+        'next': 5,
         'first': 3,
-        'left': true,
+        'acks': {_me: 7, 'fedcba9876543210': 99},
+        'got': {_me: 1000},
+        'e': 2000,
+        'o': 'fedcba9876543210',
+        'k': [2, hash],
+        'x': {'n': base64.encode(List.filled(24, 0)), 'c': 'AQID'},
       });
-      expect(h.next, 9);
-      expect(h.ack, 4);
-      expect(h.first, 3);
-      expect(h.left, isTrue);
-      expect(h.sealed, isNull);
+      expect((h.next, h.first, h.count, h.epoch), (5, 3, 5, 2000));
+      expect((h.ack, h.got), (7, 1000));
+      expect((h.left, h.over), (false, false));
+      expect(h.gone, isEmpty);
+      expect((h.boxes!.count, h.boxes!.hash), (2, hash));
+      expect(h.sealed, [1, 2, 3]);
+      final last = member({
+        'next': 5,
+        'over': true,
+        'gone': [_me],
+      });
+      expect(last.over, isTrue);
+      expect(last.gone, {_me});
+      expect((last.epoch, last.offer, last.boxes), (0, null, null));
     });
 
-    test('starts no later than where it is', () {
-      expect(member({'next': 9, 'first': 9}).first, 9);
-      expect(() => member({'next': 9, 'first': 10}), isWireError);
-      expect(
-        () => member({'next': 9, 'first': 4611686018427387904}),
-        isWireError,
-      );
-      expect(() => member({'next': 9, 'first': 0}), isWireError);
-      expect(() => member({'next': 9, 'first': '3'}), isWireError);
-      expect(member({'next': 9}).first, 1);
-    });
-
-    test('cannot confirm more of ours than was sent', () {
-      expect(
-        () => member({
-          'next': 2,
-          'acks': {rk(1): 11},
-        }, sent: 10),
-        isWireError,
-      );
-      expect(
-        () => member({
-          'next': 2,
-          'acks': {rk(1): 'all'},
-        }),
-        isWireError,
-      );
-      expect(() => member({'next': 2, 'acks': 5}), isWireError);
-      // What it says of others is their business
-      expect(
-        member({
-          'next': 2,
-          'acks': {rk(2): 4611686018427387904},
-        }).ack,
-        0,
-      );
-      // The error does not carry our record's key into a log
-      try {
-        member({
-          'next': 2,
-          'acks': {rk(1): -1},
-        });
-        fail('accepted');
-      } on WireError catch (e) {
-        expect(e.message, isNot(contains(rk(1))));
-      }
-    });
-
-    test('the same limits as any header on next and pages', () {
-      expect(() => member({'next': 4611686018427387904}), isWireError);
-      expect(
-        () => member({
-          'next': 5,
-          'pages': {'3': rk(4)},
-        }),
-        isWireError,
-      );
-      expect(() => member({}), isWireError);
-    });
-
-    test('a sealed part is a nonce and a body', () {
-      final h = member({
-        'next': 2,
-        'x': {
-          'gk': 1,
-          'n': base64.encode(List.filled(24, 0)),
-          'c': base64.encode([1, 2, 3]),
+    test('with anything else in it is refused', () {
+      for (final bad in <Map<String, Object?>>[
+        {},
+        {'next': 0},
+        {'v': 3},
+        {'c': 0},
+        {'c': null},
+        {'first': 6},
+        {'first': 0},
+        {
+          'acks': {_me: 11},
         },
-      });
-      expect(h.sealed!.nonce.length, 24);
-      expect(h.sealed!.body, [1, 2, 3]);
-      expect(
-        () => member({
-          'next': 2,
-          'x': {'gk': 1, 'n': 'AAAA', 'c': 'AAAA'},
-        }),
-        isWireError,
+        {
+          'acks': {_me: -1},
+        },
+        {'acks': 'x'},
+        {
+          'got': {_me: 'x'},
+        },
+        {'e': -1},
+        {'o': 'x'},
+        {'o': 7},
+        {'k': 'x'},
+        {
+          'k': [0, hash],
+        },
+        {
+          'k': [groupBoxSlots + 1, hash],
+        },
+        {
+          'k': [1, 'short'],
+        },
+        {'gone': 'x'},
+        {'x': 'sealed'},
+        {
+          'x': {'n': 'AAAA', 'c': 'AAAA'},
+        },
+        {
+          'pages': {'0': 'x'},
+        },
+        {
+          'pages': {'3': rk(4)},
+        },
+      ]) {
+        final json = bad.isEmpty ? bad : {'next': 5, ...bad};
+        expect(() => member(json), isWireError, reason: '$bad');
+      }
+      GroupHeader raw(Object? j) => GroupHeader.parse(
+        bytes(j),
+        per: 114,
+        sent: 1,
+        me: _me,
+        ours: (_) => false,
       );
-      expect(() => member({'next': 2, 'x': 'sealed'}), isWireError);
-      // Not sealed: for the engine to refuse in a group that has a key
-      expect(member({'next': 2, 'x': <String, Object?>{}}).sealed, isNull);
+      expect(() => raw({'b': '{', 's': 'AAAA'}), isWireError);
+      expect(() => raw({'b': 7}), isWireError);
+      expect(() => raw([1]), isWireError);
+    });
+
+    test('is signed for its record, with its text as it was written', () {
+      // The Linux client has this same case
+      expect(
+        GroupHeader.signedText('gid', 'VLD0:HHHH:EEEE', '{"v":4}'),
+        'kast-g3|head|gid|VLD0:HHHH|{"v":4}',
+      );
     });
   });
 
-  group('a member list', () {
-    GroupPrivate list(Object? json, {bool Function(String)? ours}) =>
-        GroupPrivate.parse(json, ours: ours ?? (_) => false);
-
-    test('as the creator writes it', () {
-      final p = list({
-        'name': 'Hiking',
-        'members': [
-          {'h': rk(2), 'n': 'Maya'},
-          {'h': rk(3), 'n': 'Jonas', 'w': '0123456789abcdef'},
-        ],
-        'removed': [rk(9)],
-        'moved': 'ab' * 32,
+  group('what a member publishes beside the header', () {
+    test('where they go on, and what their list is', () {
+      GroupPrivate read(Object? j) => GroupPrivate.decode(bytes(j));
+      final p = read({
+        'to': rk(3),
+        'l': [1, 'ab' * 32],
+        'd': 'cd' * 16,
       });
-      expect(p.name, 'Hiking');
-      expect(p.members.map((m) => m.name), ['Maya', 'Jonas']);
-      expect(p.members[1].was, '0123456789abcdef');
-      expect(p.removed, [rk(9)]);
-      expect(p.moved, 'ab' * 32);
+      expect((p.to, p.list!.count, p.digest), (rk(3), 1, 'cd' * 16));
+      for (final bad in [
+        {'to': 'x'},
+        {
+          'l': [groupListSlots + 1, 'ab' * 32],
+        },
+        {'d': 7},
+        'x',
+      ]) {
+        expect(() => read(bad), isWireError, reason: '$bad');
+      }
     });
 
-    test('names records, and not ours', () {
-      expect(
-        () => list({
-          'members': [
-            {'h': 'nonsense', 'n': 'x'},
-          ],
+    test('a list names records', () {
+      final (said, heads) = groupListOf(
+        bytes({
+          'say': [1, 'x'],
+          'at': {_me: rk(3), 'other': 'ignored'},
         }),
-        isWireError,
       );
-      expect(
-        () => list({
-          'members': [
-            {'n': 'x'},
-          ],
-        }),
-        isWireError,
-      );
-      expect(
-        () => list({
-          'members': ['x'],
-        }),
-        isWireError,
-      );
-      expect(() => list({'members': 'x'}), isWireError);
-      expect(
-        () => list({
-          'members': [
-            {'h': rk(5), 'n': 'x'},
-          ],
-        }, ours: (k) => sameRecord(k, rk(5, secret: true))),
-        isWireError,
-      );
+      expect(said, hasLength(2));
+      expect(heads, {_me: rk(3)});
+      for (final bad in [
+        {'say': <Object>[]},
+        {'say': 'x', 'at': <String, Object>{}},
+        {
+          'say': <Object>[],
+          'at': {_me: 'x'},
+        },
+        {
+          'say': <Object>[],
+          'at': {for (var i = 0; i <= maxMembers; i++) '$i': rk(i)},
+        },
+      ]) {
+        expect(() => groupListOf(bytes(bad)), isWireError);
+      }
     });
 
-    test('is not longer than a group can be', () {
-      expect(
-        () => list({
-          'members': [
-            for (var i = 0; i <= maxMembers; i++) {'h': rk(i), 'n': 'm$i'},
-          ],
-        }),
-        isWireError,
-      );
-      expect(
-        list({
-          'members': [
-            for (var i = 0; i < maxMembers; i++) {'h': rk(i), 'n': 'm$i'},
-          ],
-        }).members.length,
-        maxMembers,
-      );
-    });
-
-    test('has each record once', () {
-      final p = list({
-        'members': [
-          {'h': rk(2), 'n': 'Maya'},
-          {'h': rk(2, secret: true), 'n': 'Maya again'},
+    test('boxes are boxes, and an offer is an offer', () {
+      final nonce = base64.encode(List.filled(24, 0));
+      final public = 'VLD0:${'k' * 42}A';
+      Map<String, Object?> with_(List<Object?> box, {Object? carried}) => {
+        _me: [
+          {
+            'o': _me,
+            'l': _me,
+            'c': ?carried,
+            'b': [box],
+          },
         ],
-      });
-      expect(p.members.map((m) => m.name), ['Maya']);
-    });
-
-    test('has names that fit a line', () {
-      final p = list({
-        'members': [
-          {'h': rk(2), 'n': '  Ma\nya\u202e \u0000 '},
-          {'h': rk(3), 'n': 'x' * 1000},
-          {'h': rk(4), 'n': ''},
-        ],
-      });
-      expect(p.members[0].name, 'Ma ya');
-      expect(p.members[1].name.length, maxMemberNameLength);
-      expect(p.members[2].name, '');
+      };
+      final good = [0, 1000, public, nonce, 'AQID'];
+      final read = groupBoxesFor(_me, bytes(with_(good)));
+      expect(read.single.boxes.single.body, [1, 2, 3]);
+      expect(groupBoxesFor('fedcba9876543210', bytes(with_(good))), isEmpty);
+      for (final bad in [
+        with_([0, 1000]),
+        with_([-1, 1000, public, nonce, 'AQID']),
+        with_([0, 1000, 'x', nonce, 'AQID']),
+        with_([0, 1000, public, 'AAAA', 'AQID']),
+        with_(good, carried: 'AAAA'),
+        {_me: 'x'},
+        {
+          _me: List.filled(100, {'o': _me, 'l': _me, 'b': <Object>[]}),
+        },
+      ]) {
+        expect(() => groupBoxesFor(_me, bytes(bad)), isWireError);
+      }
+      expect(() => groupOfferOf(bytes({'k': public, 'm': 'x'})), isWireError);
       expect(
-        () => list({
-          'members': [
-            {'h': rk(2), 'n': 'x' * 5000},
-          ],
-        }),
-        isWireError,
-      );
-      expect(
-        () => list({
-          'members': [
-            {'h': rk(2), 'n': 5},
-          ],
-        }),
-        isWireError,
+        groupOfferOf(
+          bytes({'k': public, 'm': base64.encode(List.filled(1184, 1))}),
+        ).public,
+        public,
       );
     });
 
-    test('has tags, proofs and removals of the right shape', () {
-      expect(
-        () => list({
-          'members': [
-            {'h': rk(2), 'n': 'x', 'w': 'not a tag'},
-          ],
-        }),
-        isWireError,
-      );
-      expect(() => list({'moved': 'short'}), isWireError);
-      expect(() => list({'moved': 7}), isWireError);
-      expect(
-        () => list({
-          'removed': ['x'],
-        }),
-        isWireError,
-      );
-      expect(() => list({'removed': 'x'}), isWireError);
-      expect(() => list('x'), isWireError);
-      expect(() => list(null), isWireError);
-      expect(list(<String, Object?>{}).members, isEmpty);
+    test('a message says its epoch', () {
+      final nonce = base64.encode(List.filled(24, 0));
+      final good = {'gk': 3, 'e': 1000, 'n': nonce, 'c': 'AQID'};
+      expect(GroupMessage.decode(bytes(good)).epoch, 1000);
+      for (final bad in [
+        {...good, 'gk': 2},
+        {...good, 'e': 0},
+        {...good, 'n': 'AAAA'},
+        {'e': 1},
+      ]) {
+        expect(() => GroupMessage.decode(bytes(bad)), isWireError);
+      }
     });
   });
 
@@ -646,14 +612,16 @@ void main() {
   });
 
   group('a group control message', () {
-    final key = base64.encode(List.filled(32, 9));
+    final key = 'VLD0:${'k' * 42}A';
+    final by = 'VLD0:${'b' * 42}A';
     Map<String, Object?> invite([Map<String, Object?> change = const {}]) => {
       't': 'invite',
       'gid': 'abcdef0123456789',
       'name': 'Hiking',
-      'admin': rk(4),
+      'creator': key,
+      'by': by,
+      'head': rk(4),
       'slots': 128,
-      'key': key,
       ...change,
     };
 
@@ -661,19 +629,29 @@ void main() {
       final i = GroupCtl.parse(invite()) as GroupInvitation;
       expect(i.gid, 'abcdef0123456789');
       expect(i.title, 'Hiking');
-      expect(i.admin, rk(4));
+      expect((i.creator, i.by, i.head), (key, by, rk(4)));
       expect(i.slots, 128);
-      expect(i.key, key);
     });
 
     test('slots are a count of subkeys a record can have', () {
-      // 0 and 1 leave no room for a message: both divided by zero
-      for (final n in [0, 1, -1, 1025, 4611686018427387904, '128', 1.5]) {
+      // Fewer leave no room for keys and messages
+      for (final n in [
+        0,
+        1,
+        minGroupSlots - 1,
+        -1,
+        1025,
+        4611686018427387904,
+        '128',
+        1.5,
+      ]) {
         expect(() => GroupCtl.parse(invite({'slots': n})), isWireError);
       }
       expect(
-        (GroupCtl.parse(invite({'slots': 2})) as GroupInvitation).slots,
-        2,
+        (GroupCtl.parse(
+          invite({'slots': minGroupSlots}),
+        ) as GroupInvitation).slots,
+        minGroupSlots,
       );
       expect(
         (GroupCtl.parse(invite({'slots': 1024})) as GroupInvitation).slots,
@@ -700,52 +678,27 @@ void main() {
     });
 
     test('records and keys are records and keys', () {
-      expect(() => GroupCtl.parse(invite({'admin': 'x'})), isWireError);
-      expect(() => GroupCtl.parse(invite({'admin': null})), isWireError);
-      expect(() => GroupCtl.parse(invite({'key': 'AAAA'})), isWireError);
-      expect(() => GroupCtl.parse(invite({'key': 5})), isWireError);
-      expect(
-        (GroupCtl.parse(invite({'key': null})) as GroupInvitation).key,
-        isNull,
-      );
+      for (final field in ['creator', 'by', 'head']) {
+        for (final bad in ['x', null, 7]) {
+          expect(() => GroupCtl.parse(invite({field: bad})), isWireError);
+        }
+      }
       expect(() => GroupCtl.parse(invite({'gid': 'a b'})), isWireError);
       expect(() => GroupCtl.parse(invite({'gid': 'x' * 65})), isWireError);
       expect(() => GroupCtl.parse(invite({'gid': null})), isWireError);
     });
 
-    test('join and move name a record', () {
-      final j = GroupCtl.parse({
-        't': 'join',
-        'gid': 'g1',
-        'head': rk(5),
-      }) as GroupJoin;
-      expect(j.head, rk(5));
-      expect(
-        () => GroupCtl.parse({'t': 'join', 'gid': 'g1', 'head': 'x'}),
-        isWireError,
-      );
-      expect(() => GroupCtl.parse({'t': 'join', 'gid': 'g1'}), isWireError);
-      final m = GroupCtl.parse({
-        't': 'move',
-        'gid': 'g1',
-        'admin': rk(6),
-        'key': key,
-      }) as GroupMove;
-      expect(m.admin, rk(6));
-      expect(m.key, key);
-      expect(
-        () => GroupCtl.parse({'t': 'move', 'gid': 'g1', 'admin': 6}),
-        isWireError,
-      );
-      expect(
-        () => GroupCtl.parse({
-          't': 'move',
-          'gid': 'g1',
-          'admin': rk(6),
-          'key': 'short',
-        }),
-        isWireError,
-      );
+    test('a reply names a record and a key', () {
+      final good = {'t': 'join', 'gid': 'g1', 'head': rk(5), 'i': key};
+      final j = GroupCtl.parse(good) as GroupJoin;
+      expect((j.head, j.public), (rk(5), key));
+      for (final bad in [
+        {...good, 'head': 'x'},
+        {...good, 'i': 'x'},
+        {'t': 'join', 'gid': 'g1', 'head': rk(5)},
+      ]) {
+        expect(() => GroupCtl.parse(bad), isWireError);
+      }
     });
 
     test('a kind from a later version is known as that', () {
@@ -1199,80 +1152,6 @@ void signedHeaderTests() {
       }
       expect(outcome, isNotNull);
     });
-  });
-
-  test('the text a group header vouches for is the same everywhere', () {
-    // The Linux client has these same cases
-    expect(
-      groupHeaderText(
-        head: 'VLD0:HHHH:EEEE',
-        count: 1766700000000,
-        next: 42,
-        main: 2,
-        pages: {10: 'VLD0:QQQQ:FFFF', 3: 'VLD0:PPPP:EEEE'},
-        acks: {'VLD0:BBBB:EEEE': 7, 'VLD0:AAAA:EEEE': 40},
-        first: 5,
-        left: true,
-      ),
-      'kast-g1|VLD0:HHHH|1766700000000|42|2|'
-      '3=VLD0:PPPP:EEEE,10=VLD0:QQQQ:FFFF|'
-      'VLD0:AAAA:EEEE=40,VLD0:BBBB:EEEE=7|5|1',
-    );
-    expect(
-      groupHeaderText(
-        head: 'VLD0:HHHH',
-        count: 5,
-        next: 1,
-        main: null,
-        pages: const {},
-        acks: const {},
-        first: 1,
-        left: false,
-      ),
-      'kast-g1|VLD0:HHHH|5|1||||1|0',
-    );
-  });
-
-  test('a group header says what its open part has to be, or does not', () {
-    GroupPrivate parse(Map<String, Object?> more) =>
-        GroupPrivate.parse({'name': 'team', ...more}, ours: (_) => false);
-    final digest = base64.encode(List.filled(32, 9));
-    expect(parse({}).digest, isNull);
-    expect(parse({}).count, isNull);
-    final vouched = parse({'hc': 12, 'hd': digest});
-    expect(vouched.count, 12);
-    expect(vouched.digest, List.filled(32, 9));
-    for (final more in <Map<String, Object?>>[
-      {'hc': 12},
-      {'hd': digest},
-      {'hc': 0, 'hd': digest},
-      {'hc': '12', 'hd': digest},
-      {'hc': 12, 'hd': base64.encode(List.filled(31, 9))},
-      {'hc': 12, 'hd': 9},
-    ]) {
-      expect(() => parse(more), isWireError, reason: '$more');
-    }
-  });
-
-  test('the text of a group header as it was read', () {
-    final header = GroupHeader.parse(
-      utf8.encode(
-        jsonEncode({
-          'v': 3,
-          'next': 4,
-          'acks': {'VLD0:BBBB': 2, 'VLD0:AAAA': 3},
-          'first': 2,
-        }),
-      ),
-      per: 63,
-      sent: 9,
-      ourRecord: 'VLD0:AAAA',
-      ours: (_) => false,
-    );
-    expect(
-      header.digestText('VLD0:HHHH:EEEE', 8),
-      'kast-g1|VLD0:HHHH|8|4|||VLD0:AAAA=3,VLD0:BBBB=2|2|0',
-    );
   });
 
   test('the text signed where each side has a record of its own', () {

@@ -226,131 +226,135 @@ signs is still checked in the same way.
 
 ## Groups
 
-A group has no shared record. Each member owns a record that the others read,
-and the list of members' records travels to each member through their
-encrypted one-to-one conversations.
+A group has no shared record and no server. Each member owns a record that the
+others read. Nobody has to be online for the others to write, to let someone
+in or to renew their keys: what one member leaves for another waits in the
+network, like a message.
+
+**Who may do what.** The person who makes a group is its *creator*, and can
+appoint *admins*. The creator and the admins invite people and remove members.
+Only the creator appoints admins, takes that back, and removes an admin.
+Members can do none of this.
 
 **Joining.** An invitation makes nothing by itself: it waits, in the inviter's
 conversation, until the user answers it (Join or Decline in the app, `kast
 group-join` or `kast group-decline` in the Linux client), and declining sends
-nothing. At most eight per contact are kept.
+nothing. At most eight per contact are kept. Whoever joins can write once the
+device of the person who invited them has let them in. The others need not be
+there.
 
-**Names.** A member is identified by their head record, not by a name. The
-names are given by the group's creator, and nothing checks them; the app's
-group details say so. The app publishes for each member the name that member
-chose for themselves when it knows it, shows names that are unique in the
-group and never "You", and gives a member a contact's picture only where this
-phone recorded that they are that contact, not because the names match.
+**Members and names.** Each member makes an Ed25519 key pair for the group and
+is identified by it, not by a name. The names are given by whoever invited
+them, and nothing checks them; the app's group details say so. The app
+publishes for each member the name they chose for themselves when it knows it,
+shows names that are unique in the group and never "You", and gives a member
+a contact's picture only where this phone recorded that they are that
+contact, not because the names match.
 
-**A key for every message.** Members often have no conversation with each
-other, only with the creator, so the keys come from there. The creator makes a
-random 256-bit secret and sends it to each member in their one-to-one
-conversation, which has a ratchet of its own. The time one secret is in use is
-an *epoch*. From the secret each member works out one chain of keys per
-writer, and deletes the secret. A chain moves on through HMAC-SHA256 with
-every message and cannot be turned back, and each message is sealed with its
-own key (XChaCha20-Poly1305), with its pictures' and files' keys inside it.
+**The list of members** is not kept by anyone in particular. It follows from
+statements such as "add this key", "remove this member" or "this member is an
+admin", each signed with the key of whoever makes it. Every member keeps all
+of them and passes them on. The invitation, which comes over an encrypted
+one-to-one conversation, carries the creator's public key, and all authority
+is checked back to it. If two admins act at the same moment both statements
+count, and the creator has the last word on who is an admin. Whoever was
+removed stays removed: to come back they join anew, with a new key.
 
-A new epoch begins when
+**A key for every message.** Every member makes the keys for their own
+messages: a chain that moves on through HMAC-SHA256 with every message and
+cannot be turned back. Each message is sealed with its own key
+(XChaCha20-Poly1305), with its pictures' and files' keys inside it.
 
-- the group is made, or someone joins;
-- a member is removed or has left;
-- the creator restored a backup, or a member who lost their keys asks;
-- the current one is more than a day old and was used, the next time the
-  creator's device has the group open.
+The member hands the chain, as it stands at that moment, to each of the
+others: sealed in a *box* that waits in the member's record. A box is sealed
+to one-time keys that its reader publishes, an X25519 key and an ML-KEM-768
+key, and opens only for whoever holds both. So whoever joins gets no key of an
+earlier message.
 
-The creator's header names the current epoch and the writers it was made for,
-and a member writes only in the epoch named there.
+A member begins a new chain, by their own device alone,
 
-**The group key.** The invitation also carries a random 256-bit key that stays
-the same until the group next moves. It seals no messages, only the private
-part of each header: the **members and their names**, the **group's name**,
-the list of **removed members**, the **current epoch** and the **proof of a
-move**. Whoever obtains it can read those, and no message.
+- when someone was removed or has left;
+- when the present one is more than a day old and was used;
+- after a restored backup.
 
-Each sealed value is bound to the group, to the record it is written in and
-to its kind, and a message also to its epoch, writer and number, so it cannot
-be replayed in another member's record or passed off as a header. Nothing
-unsealed is accepted.
+The one-time keys are replaced when they are an hour old and were used, and
+deleted an hour after that.
+
+**Headers** are signed with the member's key in the group. The list of
+members, their names and where a member goes on after a removal are sealed in
+them for the members.
 
 What stays readable to whoever holds a record's key, such as a personal
-relay: the message counter, the read confirmations (which name the other
-members' records, not the members), the keys of extra pages, and whether the
-member left.
+relay: the message counter; the tags of the members (short forms of their
+keys, not their names), how far this member has read each of them and which
+keys they have; the keys of extra pages; whether the member left, and the
+tags of those they moved away from. Read confirmations are published in groups
+whatever the presence setting says.
 
 What this gives and does not give:
 
-- **Forward secrecy.** A phone taken today does not hold the keys of messages
-  it has read. As in a conversation, the history it shows is not protected,
-  and the key of a message that has not arrived is kept until it does.
-- **Recovery is slow.** Someone who copied a member's keys once can follow
-  the group until the next epoch: about a day while the group is in use and
-  the creator's device is running, and without limit while it is not. Whoever
-  also copied that member's one-to-one keys must first be shut out of the
-  conversation with the creator, as described under
-  [Keys that change](#keys-that-change).
-- **Everything rests on the creator**, who makes every secret. If the creator
-  is away, messages still each have their own key, but nobody can be let in,
-  and no new epoch begins.
-- **Secrets wait on the creator's device.** Until a member has been sent the
-  secret of an epoch, the creator keeps it. Whoever takes that device in the
-  meantime can work out the keys of every message of that epoch.
+- **Forward secrecy, with a delay.** A phone taken today does not hold the
+  keys of the messages it has read. But someone who had also recorded the
+  records from the network can, with the one-time keys still on the phone,
+  open the boxes of the last hour or two of use, and with them the messages
+  written since those boxes were made. While the app is not running nothing
+  is deleted, so what was current when it last ran stays open. The history the
+  phone shows is not protected, and the key of a message that has not arrived
+  is kept until it does.
+- **Recovery is slow.** Someone who copied a member's keys once can read each
+  of the others until that one begins a new chain, about a day while they use
+  the group, and can go on reading only if they still have one-time keys that
+  are in use. A member who does not come online renews nothing.
+- **Resistance to a quantum computer** covers what messages say, since
+  ML-KEM-768 is part of every box. The signatures do not resist one.
 - Someone who joins cannot read what was written before.
-- Holding a record's key is not enough to read a group or to write in
-  it. A personal relay holds those keys and none of the others.
-- A member cannot write as another member, since the records have different
-  owners. Messages carry no signature of their own, so this rests on the
-  record's owner key: every member can work out every writer's keys, and one
-  who also obtained another's record keys could write as them.
+- Holding a record's key is not enough to read a group or to write in it. A
+  personal relay holds those keys and none of the others.
+- **Messages are not signed one by one.** Every reader of a member holds that
+  member's chain, so a member who also obtained the keypair of another's
+  record, from their personal relay for example, could put messages there in
+  their name.
+- **An admin is trusted with who reads the group.** They can let in anyone,
+  who then reads all that follows. The app shows who is in it.
+- A member who is away for long can lose messages: at most 16 boxes wait for
+  each reader, fewer in a large group.
 - The extra encryption layer does not apply to groups.
 - **Groups made with earlier versions are closed.** Their history stays
   readable on the phone, and nothing is sent or received in them.
 
 ### Removing a member, and leaving
 
-A removed member still holds the keys of the current epoch and of every record
-the group used. So
-when the creator removes someone, or sees that someone left, the group
-**moves to new records**:
+A removed member still holds the keys the others were writing with, and the
+keys of their records. So each of the others, when their device learns of the
+removal, **goes on by itself in a new record with new keys**:
 
-1. The creator makes a new head record and writes two things in the old
-   one, which only the creator can write: the list of removed members, and
-   `moved`, the SHA-256 of `kast-move|<new record key>`. The hash shows that
-   a move happened and lets it be checked, without revealing the new record.
-2. The creator makes a new group key and a new epoch, and sends them, with
-   the new record's key, to each remaining member through their one-to-one
-   conversation, signed and encrypted like any message. The members stop
-   writing in the epochs before it.
-3. A member's app acts on it only if it came over the conversation with the
-   creator, through which the invitation arrived, and the creator's old record
-   carries the matching `moved` value. Word of a move from anyone else is
-   ignored, so no other contact can lead a member away to records of their
-   own. The app then makes a new head record for itself and sends its key back to the
-   creator the same way.
-4. The creator lists the new records in the new header. Each entry carries a
-   16-character tag, the start of the SHA-256 of the member's old record
-   key, so that others can tell which old record it replaces.
+1. The admin's device signs the statement and passes it on in its record. The
+   others find it there, or with any other member who has it.
+2. Each device begins a new chain, hands it to those who remain, and makes a
+   new record.
+3. In its old record it writes a last header, which says that it goes on
+   elsewhere and whom it leaves behind. Where to is sealed with the new keys.
+4. The others read the old record to its end and go on in the new one. A
+   member is recognised by their key, which stays the same.
 
 Message numbers continue across the move, and nothing is copied: what each
-device already received stays on that device. Until a member has followed,
-the others keep reading that member's old record, so messages written during
-the move are not lost. Messages written to an old record are still readable
-by the removed member, by design of the old keys; this window closes for
-each member as they follow, which needs them to come online.
+device already received stays on that device. Someone leaving has the same
+effect.
 
 What this does and does not give:
 
-- The removed member, even with a modified client, cannot read what is
-  written to the new records. They were never told the new records, the
-  new group key or the secret of the new epoch.
-- They keep everything they received before, and can still read what a
-  member who has not yet followed writes.
-- A member who leaves triggers the same move, but only once the creator's
-  device has seen it. If the creator never comes back online, the group never
-  moves.
-- If the creator leaves, the group ends: nobody else can move it.
-- The removed member can see, from the old record, that they were removed
-  and that the group moved.
+- The removed member, even with a modified client, cannot read what is written
+  to the new records. They were never told the records or given the keys.
+- **It is not instant.** What a member writes before their device has seen the
+  removal can still be read by the one who was removed. The app looks for
+  news whenever it is connected.
+- They keep everything they received before.
+- What the removed member wrote last may not reach someone who learns of the
+  removal first.
+- If the creator leaves or never comes back, the group goes on with its
+  admins. Without any admin it goes on too, but nobody can be added or removed.
+- The removed member can see, from the old records, that they were removed
+  and when each of the others moved on.
 
 ## Pictures
 
@@ -475,16 +479,16 @@ address at which your contacts reach you directly.
 | One-to-one messages, pictures, files | cannot read: sealed with a key agreed between the two identities |
 | Anything under the extra layer | cannot read |
 | Calls | cannot hear: sealed with a key sent in the conversation |
-| Group messages, group pictures and files, member names, the group's name | cannot read: sealed with keys that travel only inside one-to-one messages |
-| Group headers | can read: message counters, read confirmations by record, the keys of extra pages, whether you left. On each message: its epoch and its writer's tag |
+| Group messages, group pictures and files, member names, the group's name | cannot read: sealed with keys that each member hands to the others, sealed to one-time keys of theirs |
+| Group headers | can read: message counters, the tags of the members with what you have read of each and which keys you have, the keys of extra pages, whether you left, whom you moved away from. On each message: its epoch |
 | Conversation headers | can read: message counters, read confirmations, routes, public identity keys, the keys of extra pages |
 | Who you talk to, when, how much | sees all of it, for every conversation, and your phone's address |
 | Forging a one-to-one message from you | cannot: it lacks your identity key |
 | Putting its own key in place of a contact's | cannot: the inviter's key is in the invite code, and the invitee's announcement needs the code's secret |
-| Posting in a group as you, or removing members | cannot: it lacks the keys, and the app accepts nothing unsealed |
+| Posting in a group as you, or removing members | cannot: it lacks your signing key in the group and the message keys |
 | Withholding, delaying, dropping | can, in both directions, without either side being able to tell at once |
 | Damaging your records | can: it could overwrite a header or a message with rubbish; your contact's app would reject it, and the conversation would stall |
-| Changing the counts in your headers | cannot go unnoticed: a conversation's header is signed with your identity key, and a group header's counts are vouched for by its sealed part, which needs the group's key |
+| Changing the counts in your headers | cannot go unnoticed: a conversation's header is signed with your identity key, and a group header with your signing key in that group |
 
 A relay run by someone else is therefore someone who can map your contacts,
 and see how large and how active your groups are. Kast's relay is built to be run by its user. The
@@ -756,11 +760,11 @@ pictures and files of conversations.
   was made are not shown on your side. Messages received after it are
   fetched again only as far as the network still holds them. A group whose
   records were replaced after the backup (a member was removed, or you left)
-  is closed, because the keys of its new records were never in the backup.
-  Other groups get new message keys: the creator's phone makes a new epoch
-  after a restore, and any other member's asks the creator for one, and can
-  write once the creator's device has answered. Group messages from before
-  that which had not been read stay unreadable.
+  is closed, because the keys of its new records were never in the backup;
+  ask to be removed and invited again. In other groups the restored phone
+  makes new keys of its own at once, and each of the others hands it theirs
+  again the next time they are online. Group messages from before that which
+  had not been read stay unreadable.
 - **One phone at a time.** Nothing stops a backup from being restored on two
   phones. Both would then write as you into the same records and overwrite
   each other; contacts would see messages missing. A backup is also a way
@@ -817,9 +821,10 @@ roughly in order of weight.
    starts is Kast's own. See [Keys that change](#keys-that-change) for what
    it leaves out, and [docs/TESTING.md](docs/TESTING.md#keys-that-change).
 3. **Groups are weaker** than one-to-one conversations: no signature per
-   message, keys that recover from a theft only when a new epoch begins, and
-   a creator whose device must be online for that. The way groups change
-   keys is Kast's own design, not a published one.
+   message, keys that recover from a theft only when each member has renewed
+   theirs, and a removal that each member's device carries out when it next
+   comes online. The way groups hand out keys and agree on their members is
+   Kast's own combination of known parts, not a published protocol.
 4. **There is no official signed release.** A release build without a signing
    key stops; it is signed with Android's debug key only when
    `KAST_DEBUG_SIGNED=1` asks for that, and anyone who has that key can make an
@@ -847,7 +852,7 @@ roughly in order of weight.
     relay can withhold, replay or drop what it carries.
 11. **Large groups are untried.** The changing keys were used on the real
     network with four members at most, for minutes: see
-    [docs/TESTING.md](docs/TESTING.md#keys-that-change-in-groups).
+    [docs/TESTING.md](docs/TESTING.md#groups-without-a-fixed-centre).
 12. **The personal relay has been tried only briefly**: see
     [docs/TESTING.md](docs/TESTING.md#personal-relay). The relay's HTTPS
     side was never exercised, and neither was a relay under load or one
@@ -870,8 +875,8 @@ rejection of a wrong signer or recipient (`cargo test`, and `flutter test` in
 `app/`). The ratchet and the groups' keys are each tested in both languages
 against one digest, and two or three
 app engines talk over a stand-in for the network, through lost keys,
-restored backups and an interruption. There are 356 tests of the app, among them tests that give
-`wire.dart` hostile input, 70 of the Linux client and 58 of the relay, which
+restored backups and an interruption. There are 353 tests of the app, among them tests that give
+`wire.dart` hostile input, 77 of the Linux client and 58 of the relay, which
 include a suite that attacks its HTTP server running in the test process.
 
 After the security changes of December 2026 the Linux client held a

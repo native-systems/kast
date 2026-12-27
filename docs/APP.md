@@ -165,15 +165,16 @@ Settings → **Your profile** sets the name and picture your contacts see. They
 are sent to each contact inside the encrypted conversation; a contact keeps the
 name they gave you unless they choose yours from the contact details.
 
-The members of a group are shown under names its creator gives them, which
+The members of a group are shown under names given by whoever invited them, which
 nothing checks, and the details say so. Only a member shown with a contact's
 picture or colours is known to be that contact.
 
-In a group's details, the creator can **remove a member**. The removed person
-keeps what they already received; the group then moves to new keys that they
-are not given, so they can read nothing that follows. The same happens when
-someone **leaves**, which is what deleting a group does for a member. Each
-remaining member follows the move the next time they are connected, and a
+In a group's details, the creator can make a member an **admin**, and the
+creator and the admins can invite people and **remove a member**. The removed
+person keeps what they already received. Each of the others then goes on with
+new keys that they are not given, as soon as that member's app has seen the
+removal; what is written after that they cannot read. The same happens when
+someone **leaves**, which is what deleting a group does for a member. A
 notice in the conversation says when it happened.
 
 New messages slide in, the picture in the header grows into the details page,

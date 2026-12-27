@@ -706,7 +706,7 @@ void main() {
     await tester.scrollUntilVisible(note, 200);
     expect(
       tester.widget<Text>(note).data,
-      contains('given by the group’s creator'),
+      contains('given by whoever invited them'),
     );
     expect(find.text('“You” (a member)'), findsOneWidget);
     await _close(tester);
@@ -1173,7 +1173,7 @@ void main() {
       side: 0,
       identity: '',
       slots: 64,
-      group: GroupState(title: 'Trip', admin: 'VLD0:$_c')..key = 'a2V5',
+      group: GroupState(title: 'Trip'),
     );
     final now = messageProtection(group());
     expect(now, contains('With a key of its own'));

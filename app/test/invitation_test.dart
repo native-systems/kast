@@ -43,19 +43,23 @@ Map<String, dynamic> wire(Map<String, Object?> more) => jsonDecode(
   }),
 ) as Map<String, dynamic>;
 
+/// A key in a group, a different one for each [n]
+String _public(int n) => 'VLD0:${'$n'.padLeft(42, 'k')}A';
+
 Map<String, dynamic> invitation(
   String gid, {
   Object? name = 'Hiking',
   Object? slots = 128,
-  int admin = 50,
+  int head = 50,
 }) => wire({
   'g': {
     't': 'invite',
     'gid': gid,
     'name': name,
-    'admin': rk(admin),
+    'creator': _public(50),
+    'by': _public(51),
+    'head': rk(head),
     'slots': slots,
-    'key': base64.encode(List.filled(32, 5)),
   },
 });
 
@@ -91,7 +95,7 @@ void main() {
       expect(m.summary, 'Invitation to the group “Hiking”');
       expect(m.answerable, isFalse);
       expect(maya.invites.keys, ['g1']);
-      expect(maya.invites['g1']!.admin, rk(50));
+      expect(maya.invites['g1']!.head, rk(50));
       expect(maya.invites['g1']!.slots, 128);
       expect(engine.invitationOpen(maya, m), isTrue);
     });
@@ -141,7 +145,7 @@ void main() {
     );
 
     test('to a group at one of our own records is no invitation', () async {
-      await engine.receive(maya, invitation('g1', admin: 1));
+      await engine.receive(maya, invitation('g1', head: 1));
       expect(maya.invites, isEmpty);
       expect(maya.messages, isEmpty);
     });
@@ -162,10 +166,10 @@ void main() {
     });
 
     test('again for the same group takes the place of the earlier', () async {
-      await engine.receive(maya, invitation('g1', admin: 50));
-      await engine.receive(maya, invitation('g1', admin: 60));
+      await engine.receive(maya, invitation('g1', head: 50));
+      await engine.receive(maya, invitation('g1', head: 60));
       expect(maya.invites.length, 1);
-      expect(maya.invites['g1']!.admin, rk(60));
+      expect(maya.invites['g1']!.head, rk(60));
       expect(engine.invitationOpen(maya, maya.messages.first), isFalse);
       expect(engine.invitationOpen(maya, maya.messages.last), isTrue);
     });
@@ -225,11 +229,12 @@ void main() {
         GroupInvite(
           gid: 'g1',
           title: 'Hiking',
-          admin: rk(50),
+          creator: _public(50),
+          by: _public(51),
+          head: rk(50),
           slots: 128,
           seq: 4,
           ts: 9,
-          key: base64.encode(List.filled(32, 5)),
         ),
       );
       final saved =
@@ -237,20 +242,25 @@ void main() {
       final back = Conversation.fromJson(saved);
       expect(back.invites['g1']!.title, 'Hiking');
       expect(back.invites['g1']!.seq, 4);
-      expect(back.invites['g1']!.key, isNotNull);
+      expect(back.invites['g1']!.creator, _public(50));
+      expect(back.invites['g1']!.by, _public(51));
       // What does not hold as an invitation is not one after a restart
       (saved['invites'] as List)
         ..add({
           'gid': 'g2',
           'name': 'x',
-          'admin': 'nonsense',
+          'creator': _public(50),
+          'by': _public(51),
+          'head': 'nonsense',
           'seq': 1,
           'ts': 1,
         })
         ..add({
           'gid': 'g3',
           'name': 'x',
-          'admin': rk(51),
+          'creator': _public(50),
+          'by': _public(51),
+          'head': rk(51),
           'slots': 0,
           'seq': 1,
           'ts': 1,
@@ -345,7 +355,9 @@ void main() {
           GroupInvite(
             gid: 'g1',
             title: 'Hiking',
-            admin: rk(50),
+            creator: _public(50),
+            by: _public(51),
+            head: rk(50),
             slots: 128,
             seq: 3,
             ts: 1750000000000,

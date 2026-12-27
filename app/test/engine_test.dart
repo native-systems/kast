@@ -7,7 +7,8 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart' hide EnginePhase;
 import 'package:kast_app/chat_engine.dart';
-import 'package:kast_app/group_move.dart';
+import 'package:kast_app/group_keys.dart';
+import 'package:kast_app/group_roster.dart';
 import 'package:kast_app/wire.dart';
 import 'package:veilid/veilid.dart';
 
@@ -100,173 +101,72 @@ void main() {
         });
   });
 
-  group('word that a group moved', () {
-    // We are a member; Ana created the group and Ben is another member, and
-    // both are contacts of ours
-    late Conversation ana;
-    late Conversation ben;
-    late Conversation g;
-    late ChatEngine engine;
-    final key = base64.encode(List.filled(32, 5));
-
-    setUp(() {
-      ana = contact('Ana', 1);
-      ben = contact('Ben', 2);
-      g = groupOf('g1', own: 10, admin: 11);
-      g.group!.members[rk(11)] = GroupMember(
-        head: rk(11),
-        name: 'Ana',
-        via: ana.id,
-      );
-      g.group!.members[rk(12)] = GroupMember(head: rk(12), name: 'Ben');
-      engine = engineWith([ana, ben, g]);
-    });
-
-    Map<String, dynamic> move(int to) => wire({
-      'g': {'t': 'move', 'gid': 'g1', 'admin': rk(to), 'key': key},
-    });
-
-    test('is taken from the creator', () async {
-      await engine.receive(ana, move(20));
-      expect(g.group!.pendingMove, {
-        'admin': rk(20),
-        'via': ana.id,
-        'key': key,
-      });
-    });
-
-    test('is not taken from another member', () async {
-      // Ben knows the real new record as well as we will; with his word
-      // taken, our reply would go to him and the creator would never get it
-      await engine.receive(ben, move(20));
-      expect(g.group!.pendingMove, isNull);
-      // And the creator's own word still counts afterwards
-      await engine.receive(ana, move(20));
-      expect(g.group!.pendingMove!['via'], ana.id);
-    });
-
-    test('is not taken from a contact who is not in the group', () async {
-      final eve = contact('Eve', 3);
-      engine.conversations.add(eve);
-      await engine.receive(eve, move(20));
-      expect(g.group!.pendingMove, isNull);
-    });
-
-    test('goes by the conversation, not by a name, once it is known', () async {
-      // A contact renamed to the creator's name is still not the creator
-      final eve = contact('Ana', 3);
-      engine.conversations.add(eve);
-      await engine.receive(eve, move(20));
-      expect(g.group!.pendingMove, isNull);
-    });
-
-    test('a group from before conversations were noted goes by name', () async {
-      g.group!.members[rk(11)] = GroupMember(head: rk(11), name: 'Ana');
-      await engine.receive(ben, move(20));
-      expect(g.group!.pendingMove, isNull);
-      await engine.receive(ana, move(20));
-      expect(g.group!.pendingMove!['via'], ana.id);
-    });
-
-    test('is not taken to a record already in use', () async {
-      // Our own head, a member's, the creator's present one, a contact's
-      for (final to in [10, 12, 11, 1]) {
-        await engine.receive(ana, move(to));
-        expect(g.group!.pendingMove, isNull, reason: 'to ${rk(to)}');
-      }
-    });
-  });
-
   group('a reply to a group invitation', () {
-    // We created the group; Ben is a member, Cy was invited
+    // Ana created the group and we are an admin; Ben is a member, Cy was
+    // invited. That an honest reply is taken is tried in keys_test.dart.
     late Conversation ben;
     late Conversation cy;
     late Conversation g;
     late ChatEngine engine;
+    final own = 'VLD0:${'o' * 42}A:${'s' * 42}A';
+    String public(String letter) => 'VLD0:${letter * 42}A';
 
     setUp(() {
       ben = contact('Ben', 2);
       cy = contact('Cy', 3);
       g = groupOf('g1', own: 10, admin: 10);
-      g.group!.members[rk(12)] = GroupMember(
+      final group = g.group!
+        ..pair = own
+        ..roster = Roster('g1', public('a'));
+      group.roster!
+        ..say(
+          Statement(
+            author: memberTag(public('a')),
+            kind: 'admin',
+            count: 1,
+            public: public('o'),
+          ),
+        )
+        ..say(
+          Statement(
+            author: memberTag(public('a')),
+            kind: 'remove',
+            count: 2,
+            subject: memberTag(public('d')),
+          ),
+        );
+      group.members[rk(12)] = GroupMember(
         head: rk(12),
+        public: public('b'),
         name: 'Ben',
         via: ben.id,
       );
-      g.group!.invited[cy.id] = 'Cy';
+      group.invited[cy.id] = 'Cy';
       engine = engineWith([ben, cy, g]);
     });
 
-    Map<String, dynamic> join(int head) => wire({
-      'g': {'t': 'join', 'gid': 'g1', 'head': rk(head)},
-    });
-
-    test('adds the one who was invited', () async {
-      await engine.receive(cy, join(13));
-      expect(g.group!.members[rk(13)]!.name, 'Cy');
-      expect(g.group!.members[rk(13)]!.via, cy.id);
-      expect(g.group!.invited, isEmpty);
-    });
-
-    test('from someone who was not invited does nothing', () async {
-      await engine.receive(ben, join(13));
-      expect(g.group!.members.keys, [rk(12)]);
-      expect(g.group!.invited, {cy.id: 'Cy'});
-    });
-
-    test('cannot name another member\'s record', () async {
-      await engine.receive(cy, join(12));
-      expect(g.group!.members[rk(12)]!.name, 'Ben');
-      expect(g.group!.members[rk(12)]!.via, ben.id);
-      expect(g.group!.members.length, 1);
-      // The invitation stands: an honest reply is still taken
-      expect(g.group!.invited, {cy.id: 'Cy'});
-      await engine.receive(cy, join(13));
-      expect(g.group!.members[rk(13)]!.name, 'Cy');
-    });
-
-    test('cannot name a record of ours', () async {
-      // The group's own head, and the record of a conversation
-      for (final head in [10, 2]) {
-        await engine.receive(cy, join(head));
-        expect(g.group!.members.keys, [rk(12)], reason: rk(head));
+    test('is not taken from someone who was not invited, nor with what is '
+        'somebody\'s already', () async {
+      expect(g.group!.isAdmin, isTrue);
+      for (final (from, head, key, why) in [
+        (ben, 13, 'c', 'not invited'),
+        (cy, 12, 'c', 'the record of another member'),
+        (cy, 10, 'c', 'our record in the group'),
+        (cy, 2, 'c', 'the record of a conversation'),
+        (cy, 13, 'b', 'the key of another member'),
+        (cy, 13, 'o', 'our key'),
+        (cy, 13, 'd', 'the key of someone who was removed'),
+      ]) {
+        await engine.receive(
+          from,
+          wire({
+            'g': {'t': 'join', 'gid': 'g1', 'head': rk(head), 'i': public(key)},
+          }),
+        );
+        expect(g.group!.members.keys, [rk(12)], reason: why);
+        // The invitation stands: an honest reply is still taken
+        expect(g.group!.invited, {cy.id: 'Cy'}, reason: why);
       }
-    });
-
-    test('cannot name a record that left with the last move, or was '
-        'removed', () async {
-      g.group!.old[rk(30)] = GroupMember(head: rk(30), name: 'Dee');
-      g.group!.removed.add(rk(31));
-      await engine.receive(cy, join(30));
-      await engine.receive(cy, join(31));
-      expect(g.group!.members.keys, [rk(12)]);
-      expect(g.group!.old[rk(30)]!.name, 'Dee');
-    });
-
-    test('after a move takes the place of the sender only', () async {
-      // The group moved: Ben and Dee are awaited at their new records
-      g.group!.members.clear();
-      g.group!.invited.clear();
-      final dee = contact('Dee', 4);
-      engine.conversations.add(dee);
-      g.group!.old[rk(12)] = GroupMember(head: rk(12), name: 'Ben');
-      g.group!.old[rk(14)] = GroupMember(head: rk(14), name: 'Dee');
-      g.group!.moving[ben.id] = headTag(rk(12));
-      g.group!.moving[dee.id] = headTag(rk(14));
-      // Dee arrives first; Ben then claims Dee's new record
-      await engine.receive(dee, join(24));
-      await engine.receive(ben, join(24));
-      expect(g.group!.members[rk(24)]!.name, 'Dee');
-      expect(g.group!.members[rk(24)]!.was, headTag(rk(14)));
-      expect(g.group!.members.length, 1);
-      // Nor Dee's old one, nor his own old one
-      await engine.receive(ben, join(14));
-      await engine.receive(ben, join(12));
-      expect(g.group!.members.length, 1);
-      expect(g.group!.moving, {ben.id: headTag(rk(12))});
-      await engine.receive(ben, join(22));
-      expect(g.group!.members[rk(22)]!.name, 'Ben');
-      expect(g.group!.members[rk(22)]!.was, headTag(rk(12)));
     });
   });
 

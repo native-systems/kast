@@ -801,6 +801,8 @@ Future<bool> _delete(
             ? 'The group and its messages are removed from this phone and '
                   'cannot be recovered. If you are connected, the other '
                   'members are told that you left.'
+                  '${_lastAdmin(c) ? ' You are its only admin: nobody will be '
+                            'able to add or remove members any more.' : ''}'
             : 'The conversation and its messages are removed from this phone and '
                   'cannot be recovered. ${c.name} is not told.',
       ),
@@ -5082,6 +5084,17 @@ class _LatestButton extends StatelessWidget {
   }
 }
 
+/// Whether a group would be left without anyone to manage it
+bool _lastAdmin(Conversation c) {
+  final group = c.group;
+  final roster = group?.roster;
+  return group != null &&
+      roster != null &&
+      !group.closed &&
+      group.isAdmin &&
+      !group.members.values.any((m) => !m.left && roster.isAdmin(m.tag));
+}
+
 /// What protects a message of [conv], as message details say it.
 String messageProtection(Conversation conv) {
   final group = conv.group;
@@ -5093,8 +5106,8 @@ String messageProtection(Conversation conv) {
     return 'With the one key the group had in an earlier version, or by the '
         'keys of its records alone. Not signed per message.';
   }
-  return 'With a key of its own (XChaCha20-Poly1305), from a secret that the '
-      'group’s creator sent its members one by one. Not signed per message: '
+  return 'With a key of its own (XChaCha20-Poly1305), which its writer handed '
+      'to each member: X25519 and ML-KEM-768. Not signed per message: '
       'that it comes from this member rests on their record, which only they '
       'can write.';
 }
@@ -5243,11 +5256,11 @@ class _ReplyStrip extends StatelessWidget {
 }
 
 /// The contact that the member called [name] in [group] is known to be on
-/// this phone, or null. A name says nothing: the group's creator gives the
-/// members their names, and could give a stranger the name of someone the
+/// this phone, or null. A name says nothing: whoever invites a member
+/// gives them their name, and could give a stranger the name of someone the
 /// user knows. What counts is what this phone recorded itself: the
-/// conversation a member joined through, in a group made here, and the one
-/// the invitation came through, for the creator of a group joined. A
+/// conversation a member joined through, if we invited them, and the one
+/// our own invitation came through. A
 /// message carries its sender's name alone, so where two members have the
 /// same name and are not the same contact, neither is taken for one.
 Conversation? memberContact(
@@ -5258,7 +5271,7 @@ Conversation? memberContact(
   final state = group.group;
   if (state == null) return null;
   final ways = {
-    for (final m in [...state.members.values, ...state.old.values])
+    for (final m in state.members.values)
       if (m.name == name) m.via,
   };
   if (ways.length != 1 || ways.single == null) return null;
@@ -5484,14 +5497,10 @@ class _PictureViewState extends State<_PictureView> {
       return ('From an earlier version · make the group again', false);
     }
     if (!conv.ready) {
-      return ('Waiting for keys from the group’s creator', false);
+      return ('Waiting to be let in by whoever invited you', false);
     }
     final waiting = group.invited.length;
-    // Members still on their way to the group's new records count too
-    final count =
-        group.members.values.where((m) => !m.left).length +
-        group.old.length +
-        1;
+    final count = group.members.values.where((m) => !m.left).length + 1;
     return (
       '$count ${count == 1 ? 'member' : 'members'}'
           '${waiting > 0 ? ' · $waiting invited' : ''}',
@@ -6821,6 +6830,60 @@ class _DetailsPageState extends State<DetailsPage> {
     ];
   }
 
+  /// What we may do about a member; null if nothing
+  Widget? _memberMenu(GroupMember m) {
+    final group = conv.group!;
+    final appoint =
+        group.isCreator && !group.closed && !m.left && m.public != null;
+    final remove = engine.canRemove(conv, m);
+    if (!appoint && !remove) return null;
+    final admin = group.roster!.isAdmin(m.tag);
+    return PopupMenuButton<VoidCallback>(
+      tooltip: 'Options for ${m.name}',
+      onSelected: (run) => run(),
+      itemBuilder: (_) => [
+        if (appoint)
+          PopupMenuItem(
+            value: () => _setAdmin(m, admin: !admin),
+            child: Text(admin ? 'No longer an admin' : 'Make an admin'),
+          ),
+        if (remove)
+          PopupMenuItem(
+            value: () => _removeMember(m),
+            child: const Text('Remove from the group'),
+          ),
+      ],
+    );
+  }
+
+  Future<void> _setAdmin(GroupMember m, {required bool admin}) async {
+    if (admin) {
+      final sure = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text('Make ${m.name} an admin?'),
+          content: Text(
+            '${m.name} can then invite people and remove members, also while '
+            'you are not connected. Whoever they invite reads everything '
+            'written from then on.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Make an admin'),
+            ),
+          ],
+        ),
+      );
+      if (!(sure ?? false)) return;
+    }
+    unawaited(engine.setAdmin(conv, m, admin: admin));
+  }
+
   Future<void> _removeMember(GroupMember m) async {
     final sure = await showDialog<bool>(
       context: context,
@@ -6859,7 +6922,15 @@ class _DetailsPageState extends State<DetailsPage> {
 
   List<Widget> _group() {
     final group = conv.group!;
-    final isAdmin = group.admin == conv.record;
+    final isAdmin = group.isAdmin && !group.closed;
+    final roster = group.roster;
+    String? role(GroupMember m) => m.left
+        ? 'Left the group'
+        : group.createdBy(m)
+        ? 'Created the group'
+        : roster != null && roster.isAdmin(m.tag)
+        ? 'Admin'
+        : null;
     final sent = conv.messages.where((m) => m.mine).length;
     return [
       _section('Members'),
@@ -6870,25 +6941,22 @@ class _DetailsPageState extends State<DetailsPage> {
           child: Icon(Icons.person, size: 20),
         ),
         title: const Text('You'),
-        subtitle: isAdmin ? const Text('Created the group') : null,
+        subtitle: group.isCreator
+            ? const Text('Created the group')
+            : isAdmin
+            ? const Text('Admin')
+            : null,
       ),
-      for (final m in [...group.members.values, ...group.old.values])
+      for (final m in group.members.values)
         ListTile(
           contentPadding: _pad,
           leading: _MemberAvatar(engine, conv, m.name, member: m),
           title: Text(memberLabel(m.name)),
-          subtitle: m.left
-              ? const Text('Left the group')
-              : m.head == group.admin
-              ? const Text('Created the group')
-              : null,
-          trailing: isAdmin
-              ? IconButton(
-                  tooltip: 'Remove from the group',
-                  icon: const Icon(Icons.person_remove_outlined),
-                  onPressed: () => _removeMember(m),
-                )
-              : null,
+          subtitle: switch (role(m)) {
+            final text? => Text(text),
+            null => null,
+          },
+          trailing: _memberMenu(m),
         ),
       for (final e in group.invited.entries)
         ListTile(
@@ -6915,10 +6983,11 @@ class _DetailsPageState extends State<DetailsPage> {
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
         child: Text(
           isAdmin
-              ? 'The members see each other under the names you have for '
-                    'them as contacts.'
-              : 'The names of the members are given by the group’s '
-                    'creator, and nothing checks them. Only a member shown '
+              ? 'The members see those you invited under the names you '
+                    'have for them as contacts. Admins can invite and '
+                    'remove members; only the creator can appoint admins.'
+              : 'The names of the members are given by whoever invited '
+                    'them, and nothing checks them. Only a member shown '
                     'with a contact’s picture or colours is known to be '
                     'that contact; a name alone does not make someone the '
                     'person you know by it.',
@@ -6948,7 +7017,8 @@ class _DetailsPageState extends State<DetailsPage> {
           'Only the members can read messages, pictures, files and each '
               'other’s names; a relay cannot. Whoever joins later cannot '
               'read what was said before. When someone leaves or is '
-              'removed, the group moves to new records and new keys. '
+              'removed, each member goes on in a new record with new '
+              'keys, the next time they are connected. '
               'Messages are not signed one by one, and extra encryption '
               'does not apply.',
         )
@@ -6957,7 +7027,7 @@ class _DetailsPageState extends State<DetailsPage> {
           Icons.lock_open_outlined,
           'From an earlier version',
           'What was said is kept. Nothing more is sent or received here: '
-              'its creator has to make the group again.',
+              'somebody has to make the group again.',
         ),
       _key('Your record in this group', _public(conv.record)),
       for (final m in group.members.values)
@@ -7306,8 +7376,9 @@ class _ProfilePageState extends State<ProfilePage> {
                 'Your name and picture are sent to each of your contacts '
                 'inside your encrypted conversations, and to nobody else. '
                 'Contacts keep the name they gave you unless they choose '
-                'yours. Group members see you under the name the group’s '
-                'creator uses for you.',
+                'yours. Group members see you under the name whoever invited '
+                'you uses for you, and in a group you create, under your own '
+                'name.',
                 style: text.bodyMedium?.copyWith(
                   color: scheme.onSurfaceVariant,
                 ),

@@ -49,73 +49,83 @@ completely the ring is used again. At most eight extra records are kept per
 side, about 1,000 unread messages; beyond that the oldest page is given up and
 the reader is told that older messages are no longer available.
 
-**Groups.** A group has no shared record. Every member owns a *head* record laid
-out like one side of a conversation (header, ring, extra pages), and reads the
-heads of the others. The creator's header carries the member list. An
-invitation is a control message sent over the existing one-to-one conversation
-with a contact. It is kept there until the user answers; on Join the contact's
-app creates its head and replies with its key, and the creator adds it to the
-list, where the other members find it. Declining sends nothing. A member is
-identified by their head record; the names in the list are the creator's.
-A move is taken only from the conversation the invitation came through. Each header
-confirms how far its writer has read every other member, which is what lets
-pages be released. A head record can only be written by its owner and only be
-read by someone who has its key, which members receive through their encrypted
-one-to-one conversations. Group messages travel through the DHT only, without
-the direct route.
+**Groups.** A group has no shared record. Every member owns a record of 128
+subkeys, which only they can write, and reads those of the others:
 
-**Group keys.** A record key is known to whoever stores or fetches the record
-for a member, a personal relay in particular, so it is not what keeps a group
-private. Two kinds of key do that:
+| Subkeys | Content |
+| --- | --- |
+| 0 | the header |
+| 1 | the *offer*: one-time public keys `{"k": X25519, "m": ML-KEM-768}` |
+| 2 to 9 | *boxes*: the member's keys, sealed for each of the others |
+| 10 to 13 | the list of members, sealed |
+| 14 to 127 | the ring of messages; extra pages as in a conversation |
 
-- The *group key*, random, sent with the invitation. It seals the private
-  part of every header (member list, name, removed members, move proof,
-  current epoch) as `{"gk":1,"n":nonce,"c":sealed}`, with
-  `kast-group|h|<group id>|<tag of the head record>` as associated data.
-- The *message keys* (`app/lib/group_keys.dart`, `src/group_keys.rs`; both are
-  tested against the same digest). The creator makes a 32-byte secret per
-  *epoch* and sends it to each member over their conversation, as the control
-  message `{"t":"epoch","gid","e","s"}`. Each member derives one chain per
-  writer with HKDF-SHA256, under `kast-g2|chain|<group id>|<epoch>|<tag>`, and
-  deletes the secret. The chain then moves on as in the one-to-one ratchet.
+A member has an Ed25519 key pair for the group. Their *tag*, the first 16 hex
+digits of the SHA-256 of `kast-member|<public key>`, names them everywhere,
+through every change of record. Group messages travel through the DHT only,
+without the direct route.
 
-An epoch is the time in milliseconds, or one more than the highest known. The
-private part of the creator's header holds `ep`: the epoch `e` and the tags `w`
-of the writers it was made for. A secret is turned into chains only once that
-header names its epoch or a later one, so that all members do it for the same
-writers, and a member writes only in an epoch that was named.
+An invitation is a control message over the one-to-one conversation with a
+contact: `{"t":"invite","gid","name","creator","by","head","slots"}`, with the
+public keys of the creator and of the inviter, and the inviter's record. It is
+kept there until the user answers. On Join the contact's app makes its key
+pair and record, publishes its offer, and replies `{"t":"join","gid","head",
+"i"}`. Declining sends nothing. The inviter's app then signs the statement
+that adds them and seals keys to their offer. An inviter who changed records
+meanwhile sends the invitation again; from someone who has joined already it
+is taken as word of the new record.
 
-A message is stored as `{"gk":2,"e","w","f","n","c"}`: epoch, the writer's tag
-in it, the number of the first message in that chain, nonce and ciphertext. The
-associated data is
-`kast-g2|msg|<group id>|<tag of the head record>|e|w|f|<number>`. The writer's
-tag must be one that member goes or went by. The profile is saved with the
-chain moved on before a message leaves the device.
+The header is `{"b": <JSON as text>, "s": <signature>}`, signed over
+`kast-g3|head|<group id>|<record key without its encryption key>|<b>`:
 
-The creator keeps the secret for members who could not be told yet (`owed`)
-and tries again. A member whose keys are behind asks with
-`{"t":"want","gid"}`: the app at once after a restore, otherwise after two
-minutes; the Linux client after visiting the creator's conversation twice in
-vain. The creator's app answers with a new epoch, at most one a minute. A
-message of an epoch that has not arrived is left unread until it does, or for
-ten minutes if the creator's header does not name that epoch.
+| Field | Meaning |
+| --- | --- |
+| `v`, `c` | 4, and a count that only grows |
+| `next`, `main`, `pages`, `first` | as in a conversation; `first` is where this record begins |
+| `acks`, `got` | by tag: how far the writer has read, and the newest epoch they were given |
+| `e`, `o` | the writer's epoch, and the name of their offer |
+| `k` | the boxes: how many subkeys, and their SHA-256 |
+| `x` | sealed for members: `l` the list (subkeys and SHA-256), `d` a digest of its content, `to` the next record |
+| `left`, `over`, `gone` | the writer left; goes on elsewhere; without whom |
 
-What stays outside the seal is what readers need before they have the key or
-to follow records: version, page links, acknowledgements, `first`, `left`.
-Unsealed values are rejected. Groups made by earlier versions are kept as
-history only.
+**Group keys** (`app/lib/group_keys.dart`, `src/group_keys.rs`; both are tested
+against the same digest). Each member begins *epochs* of their own, named by
+the time in milliseconds and always rising: a chain key and a header key, both
+random. The chain moves on as in the one-to-one ratchet. A message is stored
+as `{"gk":3,"e","n","c"}` with the associated data
+`kast-g3|msg|<group id>|<tag>|<epoch>|<number>`. The header key seals `x` and
+the list.
 
-**Leaving and removal.** Whoever was in a group holds the keys of its
-records. When the creator removes a member, or sees that one left, the group
-moves: the creator makes a new head record, a new group key and a new epoch,
-proves the move in the old record
-(`moved`, a hash of the new record's key), and sends the new keys to each
-remaining member over their one-to-one conversation. Each member checks the
-proof, makes a new head record and sends its key back; the new header lists
-them with a short tag of the record each replaces (`w`). Message numbers carry
-on (`first` says where a new record starts), and a member who has not followed
-yet is still read from their old record. The details and what this does and
-does not protect are in
+A box holds the chain as it stands, the header key and the number of the next
+message. Boxes to one offer form a parcel: `o` the offer, `c` an ML-KEM
+ciphertext, `l` its name, and `b` the boxes. The ML-KEM secret starts a chain
+of its own, one step per box, and each step is combined with an X25519
+agreement between a new key pair of the writer and the offer. Readers confirm
+with `got`, after which the box is dropped. Whoever's header lacks the present
+epoch, with no box waiting for them, is given one again, which is all it takes
+after a restored backup. A message whose keys have not arrived is left unread
+until they do.
+
+An epoch is replaced once it is used and a day old, and an offer once it is
+used and an hour old. The profile is saved with the keys moved on before
+anything leaves the device.
+
+**The list of members** (`app/lib/group_roster.dart`, `src/group_roster.rs`) is
+a set of signed statements `{"a","t","c","i","h","m","u","n","s"}` over
+`kast-g3|say|<group id>|a|c|t|i|h|m|u|n`, of the kinds `add`, `remove`, `admin`
+and `demote`. Everyone keeps and passes on all of them, with `at`: where each
+member writes, as far as they know. Of each author the last statement about
+each member counts. Only the creator's `admin` and `demote` count. A `demote`
+says up to which of that admin's own statements theirs still hold. Lists are
+exchanged only when the digests differ.
+
+**Leaving and removal.** A device that learns that somebody is gone begins a new
+epoch without them, makes a new record, and closes the old one with a header
+that says `over`, `gone` and, sealed, `to`. The new record is saved in the
+profile before the old one names it, so an interrupted move is finished later.
+Readers follow once the old record is read to its end, or after ten minutes. A
+reader who lacks the keys to see `to` uses `at` from another member. The
+details and what this does and does not protect are in
 [SECURITY.md](../SECURITY.md#removing-a-member-and-leaving).
 
 **Invites.** The invite code is base64url JSON: `v` (3), `id`, `k` (the
@@ -187,10 +197,8 @@ sequence number:
 
 **Replies and reactions.** Both name an earlier message by its number and
 its writer: `{"s": <number>, "a": <writer>}`, where the writer is the side of
-the record (0 or 1) in a conversation, and in a group the tag of the writer's
-head record, the first 16 hex digits of the SHA-256 of its key as text. A
-member is also recognised by the tag of the record they had before the
-group's last move. A reply is an ordinary message that carries this as `re`.
+the record (0 or 1) in a conversation, and in a group the writer's tag (see
+Groups above). A reply is an ordinary message that carries this as `re`.
 A reaction is a message with empty text that carries it as `rx`, with `e`:
 the emoji, or an empty string to take the reaction back. Each person has one
 reaction per message, so a new one replaces the last. With extra encryption,
@@ -212,9 +220,9 @@ client holds comparable limits.
 | Keys skipped ahead in a chain / kept for messages that have not come | 100,000 / 2,000 |
 | Extra pages in a header | 16, each a record key, none one of our own |
 | Numbers kept one by one ahead of a gap | 4096 |
-| Subkeys a side of a conversation / of a group record | 2 to 512 / 2 to 1024 |
+| Subkeys a side of a conversation / of a group record | 2 to 512 / 16 to 1024 (the Linux client: up to 512) |
 | Members in a group's list | 256 |
-| A group's epochs kept / secrets waiting for the creator's header | 64 / 64 |
+| Statements about a group's members / epochs kept of one writer / boxes waiting for one reader | 512 / 64 / 16 |
 | Invitations waiting from one contact | 8 |
 | Text of a message | 32768 UTF-16 units |
 | Names / member names / file names | 60 / 40 / 100 characters, one line, without hidden or direction-changing characters |

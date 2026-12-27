@@ -414,7 +414,31 @@ a session at once, the change through a personal relay, and calls (the first
 two are covered by tests over a stand-in for the network); a real phone; any
 use longer than a few minutes; reading the keys out of a real profile.
 
-### Keys that change, in groups
+### Groups without a fixed centre
+
+On the public Veilid network on 2026-12-28, with three Linux profiles (Ann, who
+made the group, Ben and Dee) and a release build of the app for x86-64 on the emulator. Single runs.
+
+| Test | Result |
+|---|---|
+| Ann makes a group, Ben joins, a message each way | Both arrived, 2 to 3 s after sending |
+| Ann makes Ben an admin and goes offline; Ben invites Dee | Dee joined and was let in; Dee and Ben wrote to each other without Ann. When Ann came back, their client found Dee and read both messages |
+| Ann invites the app | It joined, read the others and was read by them |
+| Ben removes Dee while Ann is offline | Ben and the app each went on in a new record, Ann when they came back, and all three read each other. Dee's client said it had been removed and showed nothing written afterwards |
+| Ann's profile put back from an older copy, then `renew` | The first attempt failed silently: the network held newer values than the copy, and the client did not notice that its writes were refused. Fixed, for one-to-one conversations too. Afterwards Ben and the app read what Ann wrote, and one message from the failed attempt was reported as unreadable |
+| Ben's profile put back from a copy older than the removal | Refused, with the advice to be invited again |
+
+Not tested on the network: the daily and hourly change of keys, a creator who
+leaves, two admins acting at once, and restoring a backup in the app (all but
+the hourly change are covered by tests over a stand-in for the network, with
+up to twelve members); a group through a personal relay; a real phone; more
+than four members; any use longer than an hour.
+
+### Keys that change, in groups (earlier scheme)
+
+These runs were made with a scheme in which the creator made all keys. It was
+replaced the same day by the one above.
+
 
 On the public Veilid network on 2026-12-28, with three Linux profiles (Ann, who
 made the groups, Ben and Cal) and a release build of the app for x86-64 on the

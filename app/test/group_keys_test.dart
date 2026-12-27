@@ -1,236 +1,345 @@
-// The chains of a group, without a network. The Linux client's test of the
-// same name checks the same values.
+// The keys of a group, with a stand-in for Veilid's cryptography. The Linux
+// client's test in src/group_keys.rs has the same exchange: the two must
+// agree to the byte.
 
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart' show Hmac, sha256;
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kast_app/group_keys.dart';
 import 'package:kast_app/ratchet.dart';
 
-/// Encryption that gives the same every time
-class _Plain implements RatchetCrypto {
-  int _made = 0;
+import 'fake_crypto.dart';
 
-  Uint8List _tag(List<int> key, List<int> nonce, List<int> ad, List<int> p) =>
-      Uint8List.fromList(
-        Hmac(sha256, key).convert([...nonce, ...ad, ...p]).bytes.sublist(0, 16),
+/// Someone in the group, with what the others read of them
+class _One {
+  _One(this.tag, int byte) : crypto = FakeCrypto(tag), _byte = byte;
+  final String tag;
+  final FakeCrypto crypto;
+  final int _byte;
+  GroupKeys keys = GroupKeys();
+  int next = 1;
+
+  Future<void> start(int now) async {
+    await keys.renewOffer(crypto, now, 0);
+    begin(now);
+  }
+
+  void begin(int now) =>
+      keys.begin(Uint8List(64)..fillRange(0, 64, _byte), now: now, next: next);
+
+  Future<bool> share(List<_One> others) => keys.share(
+    crypto,
+    gid: 'gid',
+    me: tag,
+    readers: {
+      for (final o in others)
+        o.tag: (offer: o.keys.offer, got: o.keys.got[tag] ?? 0),
+    },
+  );
+
+  /// Open the boxes [from] has published
+  Future<int?> take(_One from, {Uint8List? boxes}) {
+    final all = jsonDecode(
+      utf8.decode(boxes ?? from.keys.boxes(1 << 20)),
+    ) as Map<String, dynamic>;
+    return keys.open(
+      crypto,
+      gid: 'gid',
+      me: tag,
+      writer: from.tag,
+      parcels: [
+        for (final p in (all[tag] as List?) ?? const [])
+          Parcel.fromJson(p as Map<String, dynamic>),
+      ],
+    );
+  }
+
+  Future<(int, Map<String, dynamic>)> write(String text) async {
+    final seq = next++;
+    return (
+      seq,
+      await keys.seal(
+        crypto,
+        gid: 'gid',
+        me: tag,
+        seq: seq,
+        plain: utf8.encode(text),
+      ),
+    );
+  }
+
+  Future<String> read(_One from, (int, Map<String, dynamic>) m) async =>
+      utf8.decode(
+        await keys.openMessage(
+          crypto,
+          gid: 'gid',
+          writer: from.tag,
+          seq: m.$1,
+          epoch: m.$2['e'] as int,
+          nonce: base64.decode(m.$2['n'] as String),
+          body: base64.decode(m.$2['c'] as String),
+        ),
       );
 
-  @override
-  Future<(Uint8List, Uint8List)> seal(
-    Uint8List key,
-    Uint8List plain,
-    Uint8List ad,
-  ) async {
-    final nonce = Uint8List(24)..[0] = ++_made;
-    return (
-      nonce,
-      Uint8List.fromList([...plain, ..._tag(key, nonce, ad, plain)]),
-    );
-  }
-
-  @override
-  Future<Uint8List> open(
-    Uint8List key,
-    Uint8List nonce,
-    Uint8List body,
-    Uint8List ad,
-  ) async {
-    final plain = body.sublist(0, body.length - 16);
-    if ('${_tag(key, nonce, ad, plain)}' !=
-        '${body.sublist(body.length - 16)}') {
-      throw const RatchetError('does not open');
-    }
-    return plain;
-  }
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
-}
-
-const _a = 'aaaaaaaaaaaaaaaa', _b = 'bbbbbbbbbbbbbbbb', _c = 'cccccccccccccccc';
-
-GroupKeys _keys(String own, {int epoch = 1000, int byte = 1}) {
-  final keys = GroupKeys();
-  _add(keys, own, epoch, byte);
-  return keys;
-}
-
-void _add(GroupKeys keys, String own, int epoch, int byte) {
-  keys.take(epoch, Uint8List(32)..fillRange(0, 32, byte));
-  keys.divide(
-    gid: 'gid',
-    told: epoch,
-    listed: {_a, _b},
-    known: const {},
-    own: [own],
+  /// As after the app was closed and opened
+  void reload() => keys = GroupKeys.fromJson(
+    jsonDecode(jsonEncode(keys.toJson())) as Map<String, dynamic>,
   );
 }
-
-final _crypto = _Plain();
-
-Future<Map<String, dynamic>> _seal(GroupKeys keys, String head, int seq) =>
-    keys.seal(
-      _crypto,
-      gid: 'gid',
-      head: head,
-      seq: seq,
-      plain: utf8.encode('$head $seq'),
-    );
-
-Future<String> _open(
-  GroupKeys keys,
-  String head,
-  int seq,
-  Map<String, dynamic> m,
-) async => utf8.decode(
-  await keys.open(
-    _crypto,
-    gid: 'gid',
-    head: head,
-    seq: seq,
-    epoch: m['e'] as int,
-    writer: m['w'] as String,
-    first: m['f'] as int,
-    nonce: base64.decode(m['n'] as String),
-    body: base64.decode(m['c'] as String),
-  ),
-);
-
-GroupKeys _reload(GroupKeys keys) => GroupKeys.fromJson(
-  jsonDecode(jsonEncode(keys.toJson())) as Map<String, dynamic>,
-);
 
 final _refused = throwsA(isA<RatchetError>());
 
 void main() {
+  late _One ann, ben, cal;
+  setUp(() async {
+    ann = _One('aaaaaaaaaaaaaaaa', 1);
+    ben = _One('bbbbbbbbbbbbbbbb', 2);
+    cal = _One('cccccccccccccccc', 3);
+    for (final o in [ann, ben, cal]) {
+      await o.start(1000);
+    }
+  });
+
   test('the values are the same as the Linux client\'s', () async {
-    final crypto = _Plain();
-    final keys = _keys(_a);
-    final said = StringBuffer();
-    for (final seq in [5, 6, 9]) {
-      final m = await keys.seal(
-        crypto,
-        gid: 'gid',
-        head: _a,
-        seq: seq,
-        plain: utf8.encode('#$seq'),
-      );
-      said.write('${m['e']}|${m['w']}|${m['f']}|${m['n']}|${m['c']}\n');
+    final all = <int>[];
+    expect(await ann.share([ben]), isTrue);
+    all.addAll(ann.keys.boxes(1 << 20));
+    expect(await ben.take(ann), 1);
+    final one = await ann.write('one');
+    expect(await ben.read(ann, one), 'one');
+    // Cal comes later, and is given the chain from here
+    expect(await ann.share([ben, cal]), isTrue);
+    all.addAll(ann.keys.boxes(1 << 20));
+    expect(await cal.take(ann), 2);
+    final two = await ann.write('two');
+    ann.begin(500);
+    expect(ann.keys.epoch, 1001);
+    expect(await ann.share([ben, cal]), isTrue);
+    all.addAll(ann.keys.boxes(1 << 20));
+    expect(await ben.take(ann), 0);
+    expect(await cal.take(ann), 0);
+    final three = await ann.write('three');
+    for (final o in [ben, cal]) {
+      expect(await o.read(ann, two), 'two');
+      expect(await o.read(ann, three), 'three');
+    }
+    for (final m in [one, two, three]) {
+      all.addAll(utf8.encode(jsonEncode(m.$2)));
     }
     expect(
-      '${sha256.convert(utf8.encode('$said'))}',
-      'd6047b9ddd8072d16378a20506363126e6d9d7d65517336efd5beb986ee37f92',
+      '${sha256.convert(all)}',
+      '8feb6d893a7a86e725e290636ed11d16ee587d7fa7e51a162cbf5c53592cf03e',
     );
   });
 
-  test('messages open in any order, once each', () async {
-    final (ann, ben) = (_keys(_a), _reload(_keys(_b)));
-    final m = {
-      for (final s in [3, 4, 5, 6]) s: await _seal(ann, _a, s),
-    };
-    expect(await _open(ben, _a, 5, m[5]!), '$_a 5');
-    final kept = _reload(ben);
-    for (final s in [3, 6, 4]) {
-      expect(await _open(kept, _a, s, m[s]!), '$_a $s');
-    }
-    for (final s in [3, 4, 5, 6]) {
-      await expectLater(_open(kept, _a, s, m[s]!), _refused);
-    }
-    // Nor again by its writer
-    await expectLater(_seal(ann, _a, 6), _refused);
+  test(
+    'a message opens once, in any order, and not for who came later',
+    () async {
+      await ann.share([ben]);
+      await ben.take(ann);
+      final m = [for (var i = 0; i < 4; i++) await ann.write('$i')];
+      await ann.share([ben, cal]);
+      await cal.take(ann);
+      expect(await ben.read(ann, m[2]), '2');
+      ben.reload();
+      expect(await ben.read(ann, m[0]), '0');
+      expect(await ben.read(ann, m[3]), '3');
+      expect(await ben.read(ann, m[1]), '1');
+      for (final x in m) {
+        await expectLater(ben.read(ann, x), _refused);
+        await expectLater(cal.read(ann, x), _refused);
+      }
+      expect(await cal.read(ann, await ann.write('now')), 'now');
+    },
+  );
+
+  test('who is taken out is given no more', () async {
+    await ann.share([ben, cal]);
+    await cal.take(ann);
+    ann.begin(2000);
+    await ann.share([ben]);
+    expect(ann.keys.readers, [ben.tag]);
+    expect(await cal.take(ann), isNull);
+    final after = await ann.write('after');
+    expect(cal.keys.standing(ann.tag, 2000), EpochStanding.ahead);
+    await expectLater(cal.read(ann, after), _refused);
+    await ben.take(ann);
+    expect(await ben.read(ann, after), 'after');
   });
 
-  test('one that does not open changes nothing', () async {
-    final (ann, ben) = (_keys(_a), _keys(_b));
-    final m = await _seal(ann, _a, 7);
-    final before = jsonEncode(ben.toJson());
-    for (final (head, seq, bad) in [
-      (_b, 7, m),
-      (_a, 8, m),
-      (_a, 7, {...m, 'f': 6}),
-      (_a, 7, {...m, 'w': _b}),
-      (_a, 7, {...m, 'w': _c}),
-      (_a, 7, {...m, 'f': 8}),
-      (_a, 200000, m),
+  test('boxes wait for who is away, and go once confirmed', () async {
+    final first = await ann.write('1');
+    await ann.share([ben]);
+    // Written before Ben was given anything
+    final wrote = <(int, Map<String, dynamic>)>[];
+    for (var i = 1; i <= 5; i++) {
+      wrote.add(await ann.write('day $i'));
+      ann.begin(1000 + i);
+      await ann.share([ben]);
+      ann.reload();
+    }
+    expect(await ben.take(ann), 2);
+    for (var i = 0; i < 5; i++) {
+      expect(await ben.read(ann, wrote[i]), 'day ${i + 1}');
+    }
+    await expectLater(ben.read(ann, first), _refused);
+    expect(await ann.share([ben]), isFalse);
+    expect(utf8.decode(ann.keys.boxes(1 << 20)), '{}');
+    // The secret of the boxes goes on without being sent again
+    ann.begin(3000);
+    await ann.share([ben]);
+    final boxes = utf8.decode(ann.keys.boxes(1 << 20));
+    expect(boxes, contains('"l"'));
+    expect(boxes, isNot(contains('"c"')));
+    expect(await ben.take(ann), 0);
+    expect(await ben.read(ann, await ann.write('x')), 'x');
+  });
+
+  test('too many boxes: the oldest give way', () async {
+    for (var i = 1; i <= maxBoxes + 4; i++) {
+      ann.begin(1000 + i);
+      await ann.share([ben, cal]);
+    }
+    expect(await ben.take(ann), isNotNull);
+    expect(ben.keys.standing(ann.tag, 1002), EpochStanding.missed);
+    expect(ben.keys.standing(ann.tag, 1005), EpochStanding.here);
+    final small = ann.keys.boxes(1500);
+    expect(small.length, lessThanOrEqualTo(1500));
+    expect(await cal.take(ann, boxes: small), isNotNull);
+    expect(cal.keys.standing(ann.tag, ann.keys.epoch), EpochStanding.here);
+  });
+
+  test('who lost their keys is given new ones', () async {
+    await ann.share([ben]);
+    await ben.take(ann);
+    await ann.write('gone');
+    await ann.share([ben]);
+    ben.keys = GroupKeys.fromJson(null);
+    expect(ben.keys.lost, isTrue);
+    await ben.start(5000);
+    expect(await ann.share([ben]), isTrue);
+    expect(await ben.take(ann), 2);
+    expect(await ben.read(ann, await ann.write('again')), 'again');
+  });
+
+  test('a new offer while a box waits: either box will do', () async {
+    for (final late in [false, true]) {
+      ann = _One('aaaaaaaaaaaaaaaa', 1);
+      ben = _One('bbbbbbbbbbbbbbbb', 2);
+      await ann.start(1000);
+      await ben.start(1000);
+      await cal.share([ben]);
+      await ben.take(cal);
+      await ann.share([ben]);
+      final early = ann.keys.boxes(1 << 20);
+      final said = await ann.write('between');
+      expect(await ben.keys.renewOffer(ben.crypto, 9000, 8000), isTrue);
+      await ann.share([ben]);
+      // Ben reads what was there before or after his new offer was seen
+      await ben.take(ann, boxes: late ? null : early);
+      expect(await ben.read(ann, said), 'between');
+      // and what comes after opens in both cases
+      for (var i = 0; i < 3; i++) {
+        ann.begin(10000 + i);
+        await ann.share([ben]);
+        expect(await ben.take(ann), 0);
+        expect(await ben.read(ann, await ann.write('$i')), '$i');
+      }
+    }
+  });
+
+  test(
+    'keys copied once are of no use after both sides renewed theirs',
+    () async {
+      await ann.share([ben]);
+      await ben.take(ann);
+      final thief = _One(ben.tag, 9)
+        ..keys = GroupKeys.fromJson(
+          jsonDecode(jsonEncode(ben.keys.toJson())) as Map<String, dynamic>,
+        );
+      expect(await ben.keys.renewOffer(ben.crypto, 9000, 8000), isTrue);
+      expect(await ben.keys.renewOffer(ben.crypto, 9001, 8000), isFalse);
+      ann.begin(9000);
+      await ann.share([ben]);
+      final m = await ann.write('safe');
+      expect(await thief.take(ann), isNull);
+      await expectLater(thief.read(ann, m), _refused);
+      await ben.take(ann);
+      expect(await ben.read(ann, m), 'safe');
+    },
+  );
+
+  test('a recorded box does not open once the offer is gone', () async {
+    await ann.share([ben]);
+    final recorded = ann.keys.boxes(1 << 20);
+    await ben.take(ann);
+    expect(await ben.keys.renewOffer(ben.crypto, 9000, 8000), isTrue);
+    Future<bool> opens() async {
+      // All that is on the phone but what it has of the others
+      final kept =
+          jsonDecode(jsonEncode(ben.keys.toJson())) as Map<String, dynamic>;
+      expect(kept.remove('from'), isNotNull);
+      final thief = _One(ben.tag, 9)..keys = GroupKeys.fromJson(kept);
+      return await thief.take(ann, boxes: recorded) != null;
+    }
+
+    // For as long as it is kept, for boxes that were on their way
+    expect(await opens(), isTrue);
+    expect(await ben.keys.renewOffer(ben.crypto, 9500, 9000), isFalse);
+    expect(await opens(), isTrue);
+    expect(await ben.keys.renewOffer(ben.crypto, 9999, 9001), isFalse);
+    expect(await opens(), isFalse);
+    // What was given before is still read, and new keys arrive
+    expect(await ben.read(ann, await ann.write('on')), 'on');
+    ann.begin(10000);
+    await ann.share([ben]);
+    expect(await ben.take(ann), 0);
+    expect(await ben.read(ann, await ann.write('new')), 'new');
+  });
+
+  test('who was forgotten can be read again', () async {
+    await ann.share([ben]);
+    await ben.take(ann);
+    await ann.share([ben]);
+    ben.keys.forget(ann.tag);
+    expect(ben.keys.got, isEmpty);
+    await ann.write('missed');
+    expect(await ann.share([ben]), isTrue);
+    expect(await ben.take(ann), 2);
+    expect(await ben.read(ann, await ann.write('back')), 'back');
+  });
+
+  test('a box changed on the way changes nothing', () async {
+    await ann.share([ben]);
+    final good = utf8.decode(ann.keys.boxes(1 << 20));
+    final before = jsonEncode(ben.keys.toJson());
+    for (final (was, now) in [
+      ('[0,1000', '[0,1001'),
+      ('[0,1000', '[1,1000'),
+      ('"P', '"P1'),
     ]) {
-      await expectLater(_open(ben, head, seq, bad), _refused);
+      expect(good, contains(was));
+      expect(
+        await ben.take(ann, boxes: utf8.encode(good.replaceFirst(was, now))),
+        isNull,
+      );
+      expect(jsonEncode(ben.keys.toJson()), before);
     }
-    expect(jsonEncode(ben.toJson()), before);
-    expect(await _open(ben, _a, 7, m), '$_a 7');
+    expect(await ben.take(ann), 1);
   });
 
-  test('a secret is kept only until the creator\'s header has it', () {
-    final keys = GroupKeys()..take(1000, Uint8List(32)..fillRange(0, 32, 9));
-    final secret = base64.encode(List.filled(32, 9));
-    bool divide(int told, Set<String> listed, List<String> own) => keys.divide(
-      gid: 'gid',
-      told: told,
-      listed: listed,
-      known: const {},
-      own: own,
-    );
-    expect(divide(999, {_a, _b}, [_b]), isFalse);
-    expect(jsonEncode(keys.toJson()), contains(secret));
-    expect(keys.standing(1000), EpochStanding.ahead);
-    expect(divide(1000, {_a, _b}, [_c, _b]), isTrue);
-    expect(jsonEncode(keys.toJson()), isNot(contains(secret)));
-    expect(keys.epochs.single.mine, _b);
-    // Not listed: nothing to write with
-    final other = GroupKeys()..take(1000, Uint8List(32));
-    other.divide(
-      gid: 'gid',
-      told: 1000,
-      listed: {_a},
-      known: const {},
-      own: [_b],
-    );
-    expect(other.canWrite, isFalse);
-  });
-
-  test('an epoch the header has moved past is read and not written in', () {
-    final keys = _keys(_b)..take(2000, Uint8List(32));
-    keys.divide(
-      gid: 'gid',
-      told: 3000,
-      listed: {_a, _b},
-      known: const {},
-      own: [_b],
-    );
-    expect(keys.newest, 2000);
-    expect(keys.epochs.first.mine, isNull);
-    expect(keys.canWrite, isTrue);
-    expect(keys.behind, isTrue);
-    keys.stopWriting();
-    expect(keys.canWrite, isFalse);
-  });
-
-  test('how an epoch stands to ours', () {
-    final keys = _keys(_a);
-    _add(keys, _a, 3000, 2);
-    expect(keys.standing(1000), EpochStanding.here);
-    expect(keys.standing(999), EpochStanding.before);
-    expect(keys.standing(2000), EpochStanding.missed);
-    expect(keys.standing(3001), EpochStanding.ahead);
-    expect(GroupKeys().standing(5), EpochStanding.ahead);
-    expect(keys.take(3000, Uint8List(32)), isFalse);
-    expect(keys.nextEpoch(5), 3001);
-  });
-
-  test('old chains go once their writer has turned to a new epoch', () async {
-    final (ann, ben) = (_keys(_a), _keys(_b));
-    final early = [await _seal(ann, _a, 1), await _seal(ann, _a, 2)];
-    _add(ann, _a, 2000, 2);
-    _add(ben, _b, 2000, 2);
-    final late_ = await _seal(ann, _a, 3);
-    await _open(ben, _a, 3, late_);
-    ben.tidy([_a], 0);
-    expect(await _open(ben, _a, 1, early[0]), '$_a 1');
-    ben.tidy([_a], 1);
-    expect(await _open(ben, _a, 2, early[1]), '$_a 2');
-    ben.tidy([_a], 3);
-    expect(ben.epochs.last.chains.keys, [_b]);
+  test('old epochs go once everything before the newer one was read', () async {
+    await ann.share([ben]);
+    await ann.write('1');
+    ann.begin(2000);
+    await ann.share([ben]);
+    await ben.take(ann);
+    ben.keys.tidy(ann.tag, 0);
+    expect(ben.keys.standing(ann.tag, 1000), EpochStanding.here);
+    ben.keys.tidy(ann.tag, 1);
+    expect(ben.keys.standing(ann.tag, 1000), EpochStanding.missed);
+    expect(ben.keys.standing(ann.tag, 2000), EpochStanding.here);
   });
 }

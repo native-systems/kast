@@ -82,12 +82,12 @@ void main() {
       expect(g.label(''), 'Member (2)');
     });
 
-    test('stays theirs when they move to a new record', () {
+    test('can stay as it is for whoever has it', () {
       final c = groupWith({2: 'Ana', 3: 'Ben'});
       final g = c.group!;
       final ben = g.members[rk(3)]!;
-      // For Ben at a new record the name is free; for anyone else it is not
-      expect(g.label('Ben', was: ben.tag), 'Ben');
+      // For Ben himself the name is free; for anyone else it is not
+      expect(g.label('Ben', of: ben), 'Ben');
       expect(g.label('Ben'), 'Ben (2)');
     });
 
@@ -190,7 +190,12 @@ void main() {
     test('is the same member at the new record', () {
       final c = groupWith({2: 'Ana', 3: 'Ben'});
       final g = c.group!;
-      final before = g.members[rk(3)]!;
+      final before = GroupMember(
+        head: rk(3),
+        public: 'VLD0:${'b' * 42}A',
+        name: 'Ben',
+      );
+      g.members[rk(3)] = before;
       c.messages.addAll([
         from(before, 5, 'before the move'),
         ChatMessage(mine: true, seq: 9, ts: 1, text: 'mine'),
@@ -198,42 +203,19 @@ void main() {
       final mine = c.messages.last;
       final on = c.wireRef(mine)!;
       c.takeReaction({...on, 'e': '👍'}, before);
-      // The group moves: Ben is read at his old record until he follows,
-      // then appears in the creator's list at a new one
-      g.members.remove(rk(3));
-      g.old[rk(3)] = before;
-      final after = GroupMember(
-        head: rk(13),
-        name: g.label('Ben', was: before.tag),
-        was: before.tag,
-        past: g.pastOf(before.tag),
-      );
-      g.members[rk(13)] = after;
+      // Ben goes on in a new record, and stays who he is
+      final after = before.at(rk(13));
+      g.members
+        ..remove(rk(3))
+        ..[rk(13)] = after;
+      expect(after.tag, before.tag);
       expect(after.name, 'Ben');
-      expect(g.sameWriter(before.tag, after.tag), isTrue);
-      g.old.remove(rk(3));
       // What he wrote before is still his: to delete, and to be named
       expect(c.written(5, after)!.text, 'before the move');
       expect(c.wireRef(c.messages[0]), {'s': 5, 'a': after.tag});
-      expect(
-        c.find(c.readRef({'s': 5, 'a': before.tag})!)!.text,
-        'before the move',
-      );
       // And his reaction is still his to change
       expect(c.takeReaction({...on, 'e': '🎉'}, after), same(mine));
       expect(mine.reactions, {'Ben': '🎉'});
-      // A second move keeps the thread
-      final later = GroupMember(
-        head: rk(23),
-        name: g.label('Ben', was: after.tag),
-        was: after.tag,
-        past: g.pastOf(after.tag),
-      );
-      g.members.remove(rk(13));
-      g.members[rk(23)] = later;
-      expect(later.past, [before.tag]);
-      expect(c.written(5, later)!.text, 'before the move');
-      expect(c.takeReaction({...on, 'e': ''}, later), same(mine));
       // Someone else at a new record is not him
       final cy = GroupMember(head: rk(30), name: g.label('Cy'));
       expect(c.written(5, cy), isNull);
@@ -451,22 +433,5 @@ void main() {
     expect(engine.publishedName(member(ines, 5)), 'Ines');
     // A member known by the list only
     expect(engine.publishedName(GroupMember(head: rk(6), name: 'Cy')), 'Cy');
-    // Two who chose the same name are told apart in what is published,
-    // for a member's app that goes by these names alone; and nobody is
-    // published as what every app calls its own user
-    final twin = contact('Maya from school', 10)..peerName = 'maya';
-    final self = contact('Me, on the old phone', 11)..peerName = 'You';
-    engine.conversations.addAll([twin, self]);
-    final g = GroupState(title: 'G', admin: rk(1))
-      ..members[rk(3)] = member(maya, 3)
-      ..members[rk(4)] = member(jonas, 4)
-      ..members[rk(5)] = member(twin, 5)
-      ..members[rk(6)] = member(self, 6);
-    expect(engine.publishedNames(g), {
-      rk(3): 'Maya',
-      rk(4): 'Jonas (owes me money)',
-      rk(5): 'maya (2)',
-      rk(6): 'You (member)',
-    });
   });
 }

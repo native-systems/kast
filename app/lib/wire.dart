@@ -16,6 +16,7 @@ import 'dart:typed_data';
 
 import 'extra_layer.dart' show kemCiphertextLength, kemPublicLength;
 import 'ratchet.dart' show KeyAnswer, KeyOffer, SealedMessage;
+import 'group_keys.dart' show Parcel, maxBoxes;
 import 'relay.dart' show inRelay, isBlobId;
 
 /// Something from the network is not what the protocol says it is
@@ -261,13 +262,6 @@ String _recordKeyOf(Map<String, dynamic> j, String key) {
     throw WireError('"$key" is not a record key');
   }
   return v;
-}
-
-/// A group's key as it travels: 32 bytes in base64, or none
-String? _groupKey(Map<String, dynamic> j) {
-  if (j['key'] == null) return null;
-  _bytes(j, 'key', length: 32);
-  return _string(j, 'key', max: 64);
 }
 
 // ------------------------------------------------- what has been received
@@ -636,41 +630,6 @@ String headerSignedText({
   ].join('|');
 }
 
-/// The text a group header's sealed part vouches for: the record it is in
-/// and every field outside the sealed part that a reader acts on, in one
-/// fixed order:
-///
-///   kast-g1|head|count|next|main|pages|acks|first|left
-///
-/// with [head] without its encryption key, `main` empty when there is none,
-/// `pages` as `page=key` in rising order of page and `acks` as `record=n`
-/// in the order of the records' texts, each joined by commas, and `left`
-/// 1 or 0. The Linux client makes the same text.
-String groupHeaderText({
-  required String head,
-  required int count,
-  required int next,
-  required int? main,
-  required Map<int, String> pages,
-  required Map<String, int> acks,
-  required int first,
-  required bool left,
-}) {
-  final listed = pages.keys.toList()..sort();
-  final confirmed = acks.keys.toList()..sort();
-  return [
-    'kast-g1',
-    head.split(':').take(2).join(':'),
-    count,
-    next,
-    main ?? '',
-    [for (final p in listed) '$p=${pages[p]}'].join(','),
-    [for (final r in confirmed) '$r=${acks[r]}'].join(','),
-    first,
-    left ? 1 : 0,
-  ].join('|');
-}
-
 /// The identity key in a conversation header, which is all that is read of
 /// an inviter's header before the conversation exists
 String _publicKeyOf(Map<String, dynamic> j, String key) {
@@ -689,281 +648,269 @@ String peerIdentityOf(Map<String, dynamic> header) {
   return id;
 }
 
-/// A group message as stored: encrypted with a key of its own. Which one is
-/// said by the epoch, the tag of the writer's chain and where that began.
+/// How a group member's record is laid out: the header, then what changes
+/// seldom and is read only when the header says that it did, then a ring of
+/// messages.
+const groupOfferSlot = 1;
+const groupBoxSlot = 2;
+const groupBoxSlots = 8;
+const groupListSlot = groupBoxSlot + groupBoxSlots;
+const groupListSlots = 4;
+const groupRingSlot = groupListSlot + groupListSlots;
+
+/// The fewest subkeys a member's record can have
+const minGroupSlots = groupRingSlot + 2;
+
+/// A group message as stored: encrypted with a key of its own
 class GroupMessage {
-  GroupMessage._(this.epoch, this.writer, this.first, this.nonce, this.body);
+  GroupMessage._(this.epoch, this.nonce, this.body);
 
   factory GroupMessage.decode(List<int> data) {
     final j = decodeObject(data);
-    if (j['gk'] != 2) {
-      throw const WireError('it is not sealed with the keys of the group');
+    if (j['gk'] != 3) {
+      throw const WireError('it is not sealed with its writer\'s keys');
     }
     return GroupMessage._(
       _int(j, 'e', min: 1, max: maxHeaderCount),
-      _tagOf(j['w']),
-      _int(j, 'f', min: 1, max: maxSeq),
       _bytes(j, 'n', length: 24),
       _bytes(j, 'c'),
     );
   }
 
+  /// The epoch of its writer's
   final int epoch;
-  final String writer;
-  final int first;
   final Uint8List nonce;
   final Uint8List body;
 }
 
 /// The most sealing adds to a group message in base64
-const groupEnvelopeBytes = 140;
+const groupEnvelopeBytes = 110;
 
-String _tagOf(Object? value) => value is String && _tag.hasMatch(value)
-    ? value
-    : throw const WireError('it names no writer');
+/// Something kept in subkeys of its own: in how many, and the SHA-256 of
+/// it, in hex
+class PartsRef {
+  const PartsRef(this.count, this.hash);
 
-/// The private part of a group header, sealed with the group's key
-class Sealed {
-  Sealed(this.nonce, this.body);
-
-  /// Null if [j] does not claim to be sealed
-  static Sealed? of(Map<String, dynamic> j) => j['gk'] == null
-      ? null
-      : Sealed(_bytes(j, 'n', length: 24), _bytes(j, 'c'));
-
-  final Uint8List nonce;
-  final Uint8List body;
-}
-
-/// One entry of a group's member list
-class MemberEntry {
-  MemberEntry(this.head, this.name, this.was);
-
-  /// The member's head record
-  final String head;
-
-  /// The name the creator published for them; may be empty
-  final String name;
-
-  /// The tag of the head record they had before the group last moved
-  final String? was;
-}
-
-/// The part of a group header meant for members only
-class GroupPrivate {
-  GroupPrivate({
-    this.members = const [],
-    this.removed = const [],
-    this.moved,
-    this.name,
-    this.count,
-    this.digest,
-    this.epoch = 0,
-    this.writers = const {},
-  });
-
-  /// [ours] says whether a record is one of ours other than our own head in
-  /// this group: a member list that names one is not a member list.
-  factory GroupPrivate.parse(
-    Object? json, {
-    required bool Function(String) ours,
-  }) {
-    final j = _object(json, 'the group header');
-    final members = <MemberEntry>[];
-    final listed = j['members'];
-    if (listed != null) {
-      if (listed is! List || listed.length > maxMembers) {
-        throw const WireError('"members" is not a list of members');
-      }
-      final heads = <String>{};
-      for (final e in listed) {
-        final m = _object(e, 'a member');
-        final head = _recordKeyOf(m, 'h');
-        if (ours(head)) {
-          throw const WireError('a member is one of our own records');
-        }
-        final was = _stringOrNull(m, 'w', max: 16);
-        if (was != null && !_tag.hasMatch(was)) {
-          throw const WireError('"w" is not the tag of a record');
-        }
-        // The same record twice is one member
-        if (!heads.add(head.split(':').take(2).join(':'))) continue;
-        members.add(
-          MemberEntry(
-            head,
-            cleanName(_string(m, 'n', max: 1024), max: maxMemberNameLength),
-            was,
-          ),
-        );
-      }
+  static PartsRef? _of(Map<String, dynamic> j, String key, int most) {
+    final v = j[key];
+    if (v == null) return null;
+    if (v is! List || v.length != 2) {
+      throw WireError('"$key" does not say where to read');
     }
-    final removed = <String>[];
-    final gone = j['removed'];
-    if (gone != null) {
-      if (gone is! List || gone.length > 4 * maxMembers) {
-        throw const WireError('"removed" is not a list of records');
-      }
-      for (final r in gone) {
-        if (r is! String || !isRecordKey(r)) {
-          throw const WireError('"removed" names something else than records');
-        }
-        removed.add(r);
-      }
+    final [count, hash] = v;
+    if (count is! int ||
+        count < 1 ||
+        count > most ||
+        hash is! String ||
+        !_hex64.hasMatch(hash)) {
+      throw WireError('"$key" does not say where to read');
     }
-    final moved = _stringOrNull(j, 'moved', max: 64);
-    if (moved != null && !_hex64.hasMatch(moved)) {
-      throw const WireError('"moved" is not a proof');
-    }
-    final name = _stringOrNull(j, 'name', max: 1024);
-    // Both or neither, as in a conversation's header
-    final digest = j['hd'] == null ? null : _bytes(j, 'hd', length: 32);
-    final count = j['hc'] == null
-        ? null
-        : _int(j, 'hc', min: 1, max: maxHeaderCount);
-    if ((digest == null) != (count == null)) {
-      throw const WireError('a vouched header has "hc" and "hd", both');
-    }
-    var epoch = 0;
-    var writers = const <String>{};
-    if (j['ep'] != null) {
-      final ep = _object(j['ep'], '"ep"');
-      epoch = _int(ep, 'e', min: 1, max: maxHeaderCount);
-      final tags = ep['w'];
-      if (tags is! List || tags.length > 2 * maxMembers) {
-        throw const WireError('"ep" does not list its writers');
-      }
-      writers = tags.map(_tagOf).toSet();
-    }
-    return GroupPrivate(
-      epoch: epoch,
-      writers: writers,
-      members: members,
-      removed: removed,
-      moved: moved,
-      name: name == null ? null : cleanName(name),
-      count: count,
-      digest: digest,
-    );
+    return PartsRef(count, hash);
   }
 
-  /// Which writing of the header this is: it only grows. Null in a header
-  /// from before its open part was vouched for.
-  final int? count;
+  final int count;
+  final String hash;
 
-  /// BLAKE3 of [groupHeaderText] over the header's open part: what only a
-  /// member can seal says what the open part has to be
-  final Uint8List? digest;
-
-  /// The creator only: the epoch of keys now in use, and the tags of the
-  /// writers it was made for; 0 and none if it is not said
-  final int epoch;
-  final Set<String> writers;
-
-  final List<MemberEntry> members;
-
-  /// Head records of members the creator took out
-  final List<String> removed;
-
-  /// Proof of the record the group moved to
-  final String? moved;
-
-  /// The group's name
-  final String? name;
+  List<Object> toJson() => [count, hash];
 }
 
-/// The header of a group member's head record
+/// Numbers by the tag of a member
+Map<String, int> _byTag(Map<String, dynamic> j, String key, int most) {
+  final v = j[key];
+  if (v == null) return const {};
+  if (v is! Map<String, dynamic> || v.length > 4 * maxMembers) {
+    throw WireError('"$key" is not a list by member');
+  }
+  return {
+    for (final e in v.entries)
+      if (_tag.hasMatch(e.key)) e.key: _int(v, e.key, min: 0, max: most),
+  };
+}
+
+/// The header of a group member's record. It is signed with the member's
+/// key in the group, over the text as it was written.
 class GroupHeader extends Outbox {
   GroupHeader._(
-    Outbox box,
-    this.first,
-    this.left,
-    this.ack,
-    this.sealed,
-    this._plain,
-  ) : super(next: box.next, main: box.main, pages: box.pages);
+    Outbox box, {
+    required this.count,
+    required this.first,
+    required this.left,
+    required this.over,
+    required this.gone,
+    required this.ack,
+    required this.got,
+    required this.epoch,
+    required this.offer,
+    required this.boxes,
+    required this.nonce,
+    required this.sealed,
+    required this.signature,
+    required this.body,
+  }) : super(next: box.next, main: box.main, pages: box.pages);
 
-  /// [ourRecord] is our own head record in the group and [sent] the number
-  /// of our last message there: a header cannot confirm more than that.
+  /// [me] is our tag in the group and [sent] the number of our last message
+  /// there: a header cannot confirm more than that.
   factory GroupHeader.parse(
     List<int> data, {
     required int per,
     required int sent,
-    required String ourRecord,
+    required String me,
     required bool Function(String) ours,
   }) {
-    final j = decodeObject(data);
+    final outer = decodeObject(data);
+    final body = _string(outer, 'b', max: maxWireBytes);
+    final j = decodeObject(utf8.encode(body));
+    if (j['v'] != 4) throw const WireError('it is of another version');
     final box = Outbox._read(j, per, ours);
-    final first = _int(j, 'first', min: 1, max: box.next, orElse: 1);
-    var ack = 0;
-    final acks = j['acks'];
-    if (acks != null) {
-      if (acks is! Map<String, dynamic> || acks.length > 4 * maxMembers) {
-        throw const WireError('"acks" is not a list of confirmations');
-      }
-      // Not through the helper, whose words would name our record
-      final mine = acks[ourRecord];
-      if (mine != null) {
-        if (mine is! int || mine < 0 || mine > maxSeq) {
-          throw const WireError('a confirmation is not a message number');
-        }
-        if (mine > sent) {
-          throw WireError(
-            'it confirms message $mine, and only $sent were sent',
-          );
-        }
-        ack = mine;
-      }
+    final ack = _byTag(j, 'acks', maxSeq)[me] ?? 0;
+    if (ack > sent) {
+      throw WireError('it confirms message $ack, and only $sent were sent');
     }
-    final x = j['x'];
+    final gone = j['gone'];
+    if (gone != null && (gone is! List || gone.length > 4 * maxMembers)) {
+      throw const WireError('"gone" is not a list of members');
+    }
+    final offer = _stringOrNull(j, 'o', max: 16);
+    if (offer != null && !_tag.hasMatch(offer)) {
+      throw const WireError('"o" names no offer');
+    }
+    final x = j['x'] == null ? null : _object(j['x'], '"x"');
     return GroupHeader._(
       box,
-      first,
-      j['left'] == true,
-      ack,
-      x == null ? null : Sealed.of(_object(x, '"x"')),
-      j,
+      count: _int(j, 'c', min: 1, max: maxHeaderCount),
+      first: _int(j, 'first', min: 1, max: box.next, orElse: 1),
+      left: j['left'] == true,
+      over: j['over'] == true,
+      gone: {...?(gone as List?)?.whereType<String>()},
+      ack: ack,
+      got: _byTag(j, 'got', maxHeaderCount)[me] ?? 0,
+      epoch: _int(j, 'e', min: 0, max: maxHeaderCount, orElse: 0),
+      offer: offer,
+      boxes: PartsRef._of(j, 'k', groupBoxSlots),
+      nonce: x == null ? null : _bytes(x, 'n', length: 24),
+      sealed: x == null ? null : _bytes(x, 'c'),
+      signature: _bytes(outer, 's', length: 64),
+      body: body,
     );
   }
 
-  /// The first message number kept in this record: where a record made
-  /// when the group moved starts
+  /// Which writing of the header this is: it only grows
+  final int count;
+
+  /// The first message number kept in this record: where a record made when
+  /// its writer moved starts
   final int first;
 
   /// The member announced that they left
   final bool left;
 
-  /// How far the writer has read our messages
+  /// The member goes on in another record, which the sealed part names
+  final bool over;
+
+  /// The tags of those the writer moved away from
+  final Set<String> gone;
+
+  /// How far the writer has read our messages, and the newest of our epochs
+  /// they were given
   final int ack;
+  final int got;
 
-  /// The members-only part, sealed with the group's key
-  final Sealed? sealed;
+  /// The writer's epoch, 0 before there is one
+  final int epoch;
 
-  final Map<String, dynamic> _plain;
+  /// The name of the offer in [groupOfferSlot]
+  final String? offer;
 
-  /// The text the sealed part's digest is over, for the header read from
-  /// the record [head] and the count the sealed part gives
-  String digestText(String head, int count) {
-    final acks = <String, int>{};
-    final said = _plain['acks'];
-    if (said is Map<String, dynamic>) {
-      for (final e in said.entries) {
-        final n = e.value;
-        if (n is! int) {
-          throw const WireError('a confirmation is not a message number');
-        }
-        acks[e.key] = n;
+  /// What is in the subkeys from [groupBoxSlot]
+  final PartsRef? boxes;
+
+  /// The members' part
+  final Uint8List? nonce;
+  final Uint8List? sealed;
+
+  final Uint8List signature;
+  final String body;
+
+  /// What the signature is over, for the header in the record [head]
+  static String signedText(String gid, String head, String body) =>
+      'kast-g3|head|$gid|${head.split(':').take(2).join(':')}|$body';
+}
+
+/// The members' part of a group header
+class GroupPrivate {
+  GroupPrivate(this.to, this.list, this.digest);
+
+  factory GroupPrivate.decode(List<int> data) {
+    final j = decodeObject(data);
+    final digest = _stringOrNull(j, 'd', max: 32);
+    return GroupPrivate(
+      j['to'] == null ? null : _recordKeyOf(j, 'to'),
+      PartsRef._of(j, 'l', groupListSlots),
+      digest,
+    );
+  }
+
+  /// The record its writer goes on in
+  final String? to;
+
+  /// The list of members in the subkeys from [groupListSlot], and what is
+  /// in it: the same for everyone who has the same
+  final PartsRef? list;
+  final String? digest;
+}
+
+/// The offer a member publishes
+KeyOffer groupOfferOf(List<int> data) {
+  final j = decodeObject(data);
+  final kem = _bytes(j, 'm', length: kemPublicLength);
+  return KeyOffer(_publicKeyOf(j, 'k'), base64.encode(kem));
+}
+
+/// The list of members as one passes it on: the statements, not yet
+/// checked, and where each member writes, by tag
+(List<Object?> said, Map<String, String> heads) groupListOf(List<int> data) {
+  final j = decodeObject(data);
+  final said = j['say'];
+  final at = j['at'];
+  if (said is! List || at is! Map<String, dynamic> || at.length > maxMembers) {
+    throw const WireError('it is not a list of members');
+  }
+  return (
+    said,
+    {
+      for (final e in at.entries)
+        if (_tag.hasMatch(e.key)) e.key: _recordKeyOf(at, e.key),
+    },
+  );
+}
+
+/// The boxes for one reader among those a member publishes
+List<Parcel> groupBoxesFor(String tag, List<int> data) {
+  final j = decodeObject(data);
+  final mine = j[tag];
+  if (mine == null) return const [];
+  try {
+    if (mine is! List || mine.length > 2 * maxBoxes) {
+      throw const FormatException();
+    }
+    final parcels = [
+      for (final p in mine) Parcel.fromJson(p as Map<String, dynamic>),
+    ];
+    for (final p in parcels) {
+      final carried = p.carried;
+      if (p.boxes.length > 2 * maxBoxes ||
+          carried != null && carried.length != kemCiphertextLength ||
+          p.boxes.any(
+            (b) => !isPublicKey(b.public) || b.nonce.length != 24 || b.step < 0,
+          )) {
+        throw const FormatException();
       }
     }
-    return groupHeaderText(
-      head: head,
-      count: count,
-      next: next,
-      main: main,
-      pages: pages,
-      acks: acks,
-      first: first,
-      left: left,
-    );
+    return parcels;
+    // Whatever is wrong with it, it is not what this app writes
+    // ignore: avoid_catching_errors
+  } on Object catch (_) {
+    throw const WireError('its boxes are not boxes');
   }
 }
 
@@ -1543,8 +1490,7 @@ class ExtraInner {
   final Object? reaction;
 }
 
-/// A group invitation, the reply to one, or word that a group moved,
-/// carried in a one-to-one message
+/// A group invitation or the reply to one, carried in a one-to-one message
 sealed class GroupCtl {
   GroupCtl(this.gid);
 
@@ -1560,32 +1506,23 @@ sealed class GroupCtl {
         return GroupInvitation(
           gid,
           title: title.isEmpty ? 'Group' : title,
-          admin: _recordKeyOf(j, 'admin'),
+          creator: _publicKeyOf(j, 'creator'),
+          by: _publicKeyOf(j, 'by'),
+          head: _recordKeyOf(j, 'head'),
           slots: _int(
             j,
             'slots',
-            min: minSlots,
+            min: minGroupSlots,
             max: maxGroupSlots,
             orElse: 128,
           ),
-          key: _groupKey(j),
         );
       case 'join':
-        return GroupJoin(gid, _recordKeyOf(j, 'head'));
-      case 'move':
-        return GroupMove(
+        return GroupJoin(
           gid,
-          admin: _recordKeyOf(j, 'admin'),
-          key: _groupKey(j),
+          head: _recordKeyOf(j, 'head'),
+          public: _publicKeyOf(j, 'i'),
         );
-      case 'epoch':
-        return GroupEpochKeys(
-          gid,
-          epoch: _int(j, 'e', min: 1, max: maxHeaderCount),
-          secret: _bytes(j, 's', length: 32),
-        );
-      case 'want':
-        return GroupWant(gid);
       default:
         return GroupOther(gid);
     }
@@ -1599,55 +1536,35 @@ class GroupInvitation extends GroupCtl {
   GroupInvitation(
     super.gid, {
     required this.title,
-    required this.admin,
+    required this.creator,
+    required this.by,
+    required this.head,
     required this.slots,
-    this.key,
   });
 
   /// The group's name: one line, never empty
   final String title;
 
-  /// The creator's head record
-  final String admin;
+  /// The creator's key in the group, which all authority there comes from
+  final String creator;
 
-  /// Subkeys of each member's head record
+  /// The key of whoever invites, and their record
+  final String by;
+  final String head;
+
+  /// Subkeys of each member's record
   final int slots;
-
-  /// The group's key, base64; none in a group made before these existed
-  final String? key;
 }
 
 class GroupJoin extends GroupCtl {
-  GroupJoin(super.gid, this.head);
+  GroupJoin(super.gid, {required this.head, required this.public});
 
-  /// The new member's head record
+  /// The new member's record, and their key in the group
   final String head;
-}
-
-class GroupMove extends GroupCtl {
-  GroupMove(super.gid, {required this.admin, this.key});
-
-  /// The creator's new head record
-  final String admin;
-
-  /// The group's new key
-  final String? key;
+  final String public;
 }
 
 /// A group message of a kind this version does not know
-/// From the creator: the secret that the message keys of an epoch come from
-class GroupEpochKeys extends GroupCtl {
-  GroupEpochKeys(super.gid, {required this.epoch, required this.secret});
-
-  final int epoch;
-  final Uint8List secret;
-}
-
-/// To the creator: the sender has no keys, and asks for new ones
-class GroupWant extends GroupCtl {
-  GroupWant(super.gid);
-}
-
 class GroupOther extends GroupCtl {
   GroupOther(super.gid);
 }

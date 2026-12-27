@@ -15,7 +15,9 @@ Build it with `cargo build`, then:
 ./target/debug/kast -p bob invitations                     # group invitations waiting for an answer
 ./target/debug/kast -p bob group-join alice team           # or group-decline alice team
 ./target/debug/kast -p alice chat team         # groups are opened by name, like contacts
-./target/debug/kast -p alice group-remove team carol       # take carol out; the group moves to new keys
+./target/debug/kast -p alice group-invite team dave        # invite someone later on
+./target/debug/kast -p alice group-admin team bob          # let bob invite and remove too; --off takes it back
+./target/debug/kast -p bob group-remove team carol         # take carol out; for the creator and admins
 ./target/debug/kast -p alice send bob --picture cat.jpg   # over Veilid, or through the relay shared with bob
 ./target/debug/kast -p alice relay bob https://relay.example.org   # propose a relay to bob
 ./target/debug/kast -p bob relay alice accept             # or decline; `off` stops it, no argument shows it
@@ -40,12 +42,13 @@ A profile handles one conversation at a time, so a group invitation arrives
 when the invited profile next runs `chat` with the inviter. No group is joined
 until you say so: `invitations` lists what waits, under names made of letters,
 digits, `-`, `_` and `.`, which `group-join` and `group-decline` take.
-Declining tells nobody. The creator learns of a join when it next runs `chat`
-with that contact, and sends the group's new keys when that command ends. Until
-they arrive the new member cannot write in the group.
+Declining tells nobody. Whoever invited someone learns of the answer in the
+conversation with them: `chat <group>` closes the group for a moment now and
+then to look there, or run `chat` with that contact. Until then the new member
+cannot write in the group. Nobody else has to be online.
 
-Group keys travel in the conversation with the creator. When some are missing,
-`chat <group>` closes the group for a moment to look there, and says so.
+`contacts` shows who is in a group, and who is its creator or an admin. The
+members who do not know the creator see the name given with `group-create --as`.
 
 Commands that change a profile run one at a time (`profile.lock`): while
 `chat` is open, `send` and other such commands on the same profile are refused.
@@ -55,9 +58,10 @@ A profile put back from an older copy is therefore behind: run `renew` for
 each contact before anything else. It carries on from the message number the
 network shows and agrees on new keys. Messages that had been read after the
 copy was made cannot be read again, and are reported as unreadable. Do the
-same for each group, with `renew <group>`: the creator's client makes new
-keys, any other member's asks the creator for them. If the group moved to new
-records after the copy was made, it cannot be renewed.
+same for each group, with `renew <group>`: this client makes new keys, and each
+of the others hands over theirs when they are next online. If someone was
+removed or left after the copy was made, you went on in a record that the copy
+does not know: ask to be removed and invited again.
 
 A relay's address must be `http://` or `https://` with a host and no user name,
 query or fragment. A relay a contact proposes waits for your `accept` or

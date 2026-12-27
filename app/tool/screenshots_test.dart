@@ -322,7 +322,6 @@ void main() {
       for (final n in ['Maya Okafor', 'Jonas Lindqvist', 'Léa Moreau'])
         n: _pair(),
     };
-    group.group!.admin = group.record;
     group
       ..created = _at(18, 30, daysAgo: 6)
       ..messages.addAll([

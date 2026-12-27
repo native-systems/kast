@@ -44,8 +44,10 @@ use tokio::sync::mpsc;
 use veilid_core::*;
 
 mod group_keys;
+mod group_roster;
+mod groups;
 mod ratchet;
-use group_keys::{GroupKeys, GroupMessage, Owed, Standing};
+use groups::{group_command, tell_invited, Group, GroupChat};
 use ratchet::{Between, Envelope, KeyAnswer, KeyOffer, OwnOffer, Primitives, Session};
 
 type AnyResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -84,8 +86,6 @@ fn max_header(slots: u16, own: bool) -> usize {
         max_value(slots)
     }
 }
-/// Groups of this version: every message has a key of its own
-const GROUP_KIND: u8 = 2;
 /// Start of the text of a message that announces, answers or ends a voice call.
 const CALL_PREFIX: &str = "kast-call:";
 /// How long a call rings before it counts as missed.
@@ -103,12 +103,8 @@ const MAX_SEQ: u64 = (1 << 53) - 1;
 /// header and one message, and few enough for two sides to fit in a record
 /// with room for a message in each value.
 const SLOTS: std::ops::RangeInclusive<u16> = 2..=512;
-/// Most members taken from a group creator's header.
-const MAX_MEMBERS: usize = 256;
 /// Most characters kept of a name that a peer chose.
 const MAX_NAME: usize = 64;
-/// Subkeys in a group member's head record.
-const GROUP_SLOTS: u16 = 128;
 /// How many invitations to groups one contact can have waiting for our
 /// answer; further ones are not kept.
 const MAX_INVITES: usize = 8;
@@ -237,14 +233,36 @@ enum Command {
         name: String,
         /// Contacts to invite; each must have accepted their invite already
         contacts: Vec<String>,
+        /// What the members who do not know you see as your name
+        #[arg(long, default_value = "Creator")]
+        r#as: String,
     },
-    /// Creator only: take a member out of a group. The others move to new
-    /// records, so the one taken out can read nothing that follows
+    /// Invite contacts to a group. For its creator and its admins
+    GroupInvite {
+        /// Name of the group
+        name: String,
+        /// Contacts to invite; each must have accepted their invite already
+        #[arg(required = true)]
+        contacts: Vec<String>,
+    },
+    /// Take a member out of a group. For its creator and its admins. Each of
+    /// the others goes on in a new record with new keys as soon as their
+    /// device knows, and the one taken out can read nothing written after that
     GroupRemove {
         /// Name of the group
         name: String,
-        /// The member, by the name of your contact
+        /// The member, by the name `kast contacts` shows
         member: String,
+    },
+    /// Creator only: let a member invite and remove others
+    GroupAdmin {
+        /// Name of the group
+        name: String,
+        /// The member, by the name `kast contacts` shows
+        member: String,
+        /// Take it back
+        #[arg(long)]
+        off: bool,
     },
     /// List the groups contacts invited you to and you have not answered.
     /// A group is joined only when you say so
@@ -290,326 +308,6 @@ struct Spill {
     main: Option<u64>,
     #[serde(default)]
     pages: BTreeMap<u64, PageRec>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Default)]
-struct Member {
-    name: String,
-    /// What we have received from this member
-    #[serde(default)]
-    seen: Seen,
-    /// How far this member has confirmed reading our messages
-    #[serde(default)]
-    acked: u64,
-    /// The tag of the head record this member had before the group moved
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    was: Option<String>,
-    /// The member's header said they left, and we said so once
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    left: bool,
-    /// The count of the newest header of theirs whose open part its sealed
-    /// part vouched for; 0 while they have published none such
-    #[serde(default, skip_serializing_if = "no_count")]
-    header_count: u64,
-}
-
-/// A short name for a head record that does not give the record away.
-fn head_tag(head: &str) -> String {
-    use sha2::Digest;
-    data_encoding::HEXLOWER.encode(&sha2::Sha256::digest(head.as_bytes()))[..16].to_owned()
-}
-
-/// What a group's creator leaves in the old head record when the group moves:
-/// proof, for those told the new record, that the move is the creator's.
-fn move_proof(new_admin: &str) -> String {
-    use sha2::Digest;
-    data_encoding::HEXLOWER
-        .encode(&sha2::Sha256::digest(format!("kast-move|{new_admin}").as_bytes()))
-}
-
-fn one() -> u64 {
-    1
-}
-
-#[derive(Serialize, Deserialize, Clone)]
-struct Group {
-    /// Random id shared by all members
-    gid: String,
-    /// The group's name as its creator set it
-    title: String,
-    /// Our head record and its owner keypair
-    head: String,
-    head_owner: String,
-    slots: u16,
-    next_seq: u64,
-    #[serde(default)]
-    spill: Spill,
-    /// The creator's head record; equal to `head` if we created the group
-    admin: String,
-    /// The other members, by head record
-    #[serde(default)]
-    members: BTreeMap<String, Member>,
-    /// Creator only: contacts invited but not joined yet, by conversation id
-    #[serde(default)]
-    invited: BTreeMap<String, String>,
-    /// Members as they were before the group moved to new records, who have
-    /// not followed yet: still read, by their old head record
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    old: BTreeMap<String, Member>,
-    /// Creator only: members told to move who have not answered, by
-    /// conversation id, with the tag of their old head record
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    moving: BTreeMap<String, String>,
-    /// Creator only: head records of members taken out since the last move
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    removed: Vec<String>,
-    /// The first message number kept in our current head record
-    #[serde(default = "one")]
-    first: u64,
-    /// The key that the private part of every header is sealed with, base64.
-    /// It travels only inside one-to-one conversations.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    key: Option<String>,
-    /// The keys before the group's last moves, newest first: members who
-    /// have not followed yet still write with them
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    old_keys: Vec<String>,
-    /// The keys of messages: each has one of its own
-    #[serde(default)]
-    keys: GroupKeys,
-    /// The tag of the head record we had before the group last moved
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    own_was: Option<String>,
-    /// GROUP_KIND, or 0 in a group of an earlier version, which is over
-    #[serde(default)]
-    kind: u8,
-    /// The conversation, by its id, with the group's creator: the invitation
-    /// came over it, and only over it is a move of the group taken. None in
-    /// a group we created, or joined before this was kept.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    via: Option<String>,
-}
-
-/// The private part of a group header, sealed with the group's key.
-#[derive(Serialize, Deserialize, Debug, Clone)]
-struct GroupSealed {
-    gk: u8,
-    n: String,
-    c: String,
-}
-
-/// An epoch, and the tags of the writers it was made for
-#[derive(Serialize, Deserialize, Debug, Clone)]
-struct EpochSaid {
-    e: u64,
-    w: Vec<String>,
-}
-
-/// The part of a group header that only members may read.
-#[derive(Serialize, Deserialize, Debug, Clone, Default)]
-struct HeaderPrivate {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    members: Vec<MemberEntry>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    name: Option<String>,
-    /// Sealed too, so that only a member can say who was removed or that
-    /// the group moved; whoever was removed still holds this key
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    removed: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    moved: Option<String>,
-    /// Creator only: the epoch of message keys now in use
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    ep: Option<EpochSaid>,
-    /// Which writing of the header this is: a time in milliseconds that
-    /// only grows. With `hd`, or not at all.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    hc: Option<u64>,
-    /// BLAKE3 of `group_header_text` over the header's open part, base64:
-    /// what only a member can seal says what the open part has to be
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    hd: Option<String>,
-}
-
-/// The text a group header's sealed part vouches for: the record it is in
-/// and every field outside the sealed part that a reader acts on, in one
-/// fixed order:
-///
-///   kast-g1|head|count|next|main|pages|acks|first|left
-///
-/// with `head` without its encryption key, `main` empty when there is none,
-/// `pages` as `page=key` in rising order of page and `acks` as `record=n`
-/// in the order of the records' texts, each joined by commas, and `left`
-/// 1 or 0. The app makes the same text.
-fn group_header_text(head: &str, count: u64, header: &Header) -> String {
-    let head: Vec<&str> = head.split(':').take(2).collect();
-    let pages: Vec<String> = header.pages.iter().map(|(p, key)| format!("{p}={key}")).collect();
-    let acks: Vec<String> = header.acks.iter().map(|(r, n)| format!("{r}={n}")).collect();
-    format!(
-        "kast-g1|{}|{count}|{}|{}|{}|{}|{}|{}",
-        head.join(":"),
-        header.next,
-        header.main.map(|m| m.to_string()).unwrap_or_default(),
-        pages.join(","),
-        acks.join(","),
-        header.first.unwrap_or(1),
-        u8::from(header.left),
-    )
-}
-
-/// Take a member's group header as far as what its sealed part says of its
-/// open part goes: an error says why it is not to be believed. `last` is
-/// the count of the newest header of theirs that was vouched for, 0 if
-/// none was. Returns the count to remember. A header that says nothing of
-/// it is taken only from a member who never did: a client from before, or
-/// a group without a key.
-fn check_vouched(
-    api: &VeilidAPI,
-    group: &Group,
-    head: &str,
-    stored: &[u8],
-    last: u64,
-) -> AnyResult<u64> {
-    let header: Header =
-        serde_json::from_slice(stored).map_err(|e| format!("its header is not valid: {e}"))?;
-    let private: Option<HeaderPrivate> = header
-        .x
-        .as_ref()
-        .and_then(|x| group_open(api, group, head, x))
-        .and_then(|plain| serde_json::from_slice(&plain).ok());
-    let (count, digest) = match private.map(|p| (p.hc, p.hd)) {
-        Some((Some(count), Some(digest))) => (count, digest),
-        Some((None, None)) | None => {
-            if last > 0 {
-                return Err("its counts are not vouched for, and theirs have been".into());
-            }
-            return Ok(0);
-        }
-        Some(_) => return Err("a vouched header has a count and a digest, both".into()),
-    };
-    if count == 0 || count > MAX_HEADER_COUNT {
-        return Err("its count is out of range".into());
-    }
-    let digest = data_encoding::BASE64
-        .decode(digest.as_bytes())
-        .ok()
-        .filter(|d| d.len() == 32)
-        .ok_or("its digest is not one")?;
-    let crypto = api.crypto()?;
-    let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
-    let want = cs.generate_hash(group_header_text(head, count, &header).as_bytes());
-    let differs = want.value().as_ref().iter().zip(&digest).fold(0u8, |d, (a, b)| d | (a ^ b));
-    if differs != 0 {
-        return Err("its counts are not the ones it was sealed with".into());
-    }
-    if count < last {
-        return Err("it is older than one already read".into());
-    }
-    Ok(count)
-}
-
-/// What a sealed group value is bound to: the group, the member's record it
-/// is written in, and whether it is a message ("m") or a header ("h").
-fn group_aad(gid: &str, head: &str, what: &str) -> Vec<u8> {
-    format!("kast-group|{what}|{gid}|{}", head_tag(head)).into_bytes()
-}
-
-fn group_secret(key: &str) -> AnyResult<SharedSecret> {
-    Ok(SharedSecret::new(
-        CRYPTO_KIND_VLD0,
-        BareSharedSecret::new(&data_encoding::BASE64.decode(key.as_bytes())?),
-    ))
-}
-
-fn new_group_key(api: &VeilidAPI) -> AnyResult<String> {
-    let crypto = api.crypto()?;
-    let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
-    Ok(data_encoding::BASE64.encode(cs.random_shared_secret().value().as_ref()))
-}
-
-/// Seal the private part of our header with the group's key. Messages have
-/// keys of their own: see `group_keys`.
-fn group_seal(api: &VeilidAPI, group: &Group, plain: &[u8]) -> AnyResult<GroupSealed> {
-    let key = group.key.as_deref().ok_or("the group has no key")?;
-    let crypto = api.crypto()?;
-    let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
-    let nonce = cs.random_nonce();
-    let aad = group_aad(&group.gid, &group.head, "h");
-    let body = cs.encrypt_aead(plain, &nonce, &group_secret(key)?, Some(&aad))?;
-    let b64 = &data_encoding::BASE64;
-    Ok(GroupSealed { gk: 1, n: b64.encode(nonce.as_ref()), c: b64.encode(&body) })
-}
-
-/// Open the private part of a header in the record `head`, with the group's
-/// key or one it had before a move. None if no key opens it.
-fn group_open(api: &VeilidAPI, group: &Group, head: &str, sealed: &GroupSealed) -> Option<Vec<u8>> {
-    let b64 = &data_encoding::BASE64;
-    let nonce = Nonce::new(&b64.decode(sealed.n.as_bytes()).ok()?);
-    let body = b64.decode(sealed.c.as_bytes()).ok()?;
-    let crypto = api.crypto().ok()?;
-    let cs = crypto.get(CRYPTO_KIND_VLD0)?;
-    let aad = group_aad(&group.gid, head, "h");
-    group
-        .key
-        .iter()
-        .chain(group.old_keys.iter())
-        .find_map(|key| cs.decrypt_aead(&body, &nonce, &group_secret(key).ok()?, Some(&aad)).ok())
-}
-
-/// The members and name in a group header read from `head`.
-fn header_private(api: &VeilidAPI, group: &Group, head: &str, header: &Header) -> HeaderPrivate {
-    header
-        .x
-        .as_ref()
-        .and_then(|x| group_open(api, group, head, x))
-        .and_then(|plain| serde_json::from_slice(&plain).ok())
-        .unwrap_or_default()
-}
-
-impl Group {
-    /// Take a new key when the group moves
-    fn rekey(&mut self, next: String) {
-        if let Some(was) = self.key.replace(next) {
-            self.old_keys.insert(0, was);
-            self.old_keys.truncate(4);
-        }
-    }
-
-    /// The tags our own messages may go by: of our head record, and of the
-    /// one before the group last moved
-    fn own_tags(&self) -> Vec<String> {
-        std::iter::once(head_tag(&self.head)).chain(self.own_was.clone()).collect()
-    }
-
-    /// Creator: make the secret of a new epoch for everyone who is in the
-    /// group now. The header has to be written after it, for the others to
-    /// use it; `tell_owed` sends it to them.
-    fn make_epoch(&mut self, contacts: &BTreeMap<String, Contact>) -> AnyResult<()> {
-        let mut secret = [0u8; 32];
-        getrandom::getrandom(&mut secret).map_err(|e| e.to_string())?;
-        let epoch = self.keys.next_epoch(now_ms());
-        let members = || self.members.iter().chain(&self.old).filter(|(_, m)| !m.left);
-        let own = head_tag(&self.head);
-        let writers: BTreeSet<String> =
-            members().map(|(h, _)| head_tag(h)).chain([own.clone()]).collect();
-        let to: BTreeSet<String> =
-            members().filter_map(|(_, m)| Some(contacts.get(&m.name)?.id.clone())).collect();
-        self.keys.take(epoch, secret);
-        self.keys.divide(&self.gid, epoch, &writers, &BTreeSet::new(), &[own]);
-        if !to.is_empty() {
-            let s = data_encoding::BASE64.encode(&secret);
-            self.keys.owed.push(Owed { e: epoch, s, to });
-        }
-        Ok(())
-    }
-
-    fn member_mut(&mut self, head: &str) -> Option<&mut Member> {
-        if self.members.contains_key(head) {
-            self.members.get_mut(head)
-        } else {
-            self.old.get_mut(head)
-        }
-    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -897,11 +595,15 @@ struct GroupInvite {
     name: String,
     /// The group's name as its creator set it, cleaned and cut
     title: String,
-    /// The creator's head record
-    admin: String,
+    /// The creator's key in the group; empty from an earlier version
+    #[serde(default)]
+    creator: String,
+    /// The key of whoever invites, and their record
+    #[serde(default)]
+    by: String,
+    #[serde(default)]
+    head: String,
     slots: u16,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    key: Option<String>,
 }
 
 /// A channel on a private relay, shared with one contact.
@@ -1424,30 +1126,6 @@ struct Header {
     /// Pages held in extra records, by page number
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pages: BTreeMap<u64, String>,
-    /// Groups: how far the writer has read each other member, by head record
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    acks: BTreeMap<String, u64>,
-    /// Groups, creator only: the other members
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    members: Vec<MemberEntry>,
-    /// Groups: the group's name
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    name: Option<String>,
-    /// Groups: the first message number kept in this record
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    first: Option<u64>,
-    /// Groups, creator only: head records of members taken out of the group
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    removed: Vec<String>,
-    /// Groups, creator only: proof of the record the group moved to
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    moved: Option<String>,
-    /// Groups with a key: the members and the name, sealed
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    x: Option<GroupSealed>,
-    /// Groups: the writer has left. The app says so; this client never does
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    left: bool,
     /// Conversations: which writing of the header this is, a time in
     /// milliseconds that only grows. With `sig`, or not at all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1754,17 +1432,6 @@ fn next_header_count() -> u64 {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone)]
-struct MemberEntry {
-    /// Head record
-    h: String,
-    /// Name, as the creator knows this member
-    n: String,
-    /// The tag of the head record this member had before the group moved
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    w: Option<String>,
-}
-
 /// A record key that a peer, an invite or the profile names, in the one
 /// spelling Veilid writes. The same key also parses without its kind, or
 /// without the record's encryption key: taking only this spelling lets
@@ -1807,15 +1474,12 @@ fn is_tag(text: &str) -> bool {
 }
 
 /// What we know that a peer's header has to agree with.
-struct Expect<'a> {
-    /// Subkeys of the record the header is in, as the invite or the group
-    /// set them: ours to know, never the header's to say
+struct Expect {
+    /// Subkeys of the record the header is in, as the invite set them: ours
+    /// to know, never the header's to say
     slots: u16,
     /// The last number we have sent to this reader, who cannot have read more
     sent: u64,
-    /// For a group member's head: our own head record, by which the header
-    /// confirms what its writer has read of us. None for a conversation
-    group: Option<&'a str>,
 }
 
 /// What a peer's header says, after `check_header`: every number is in
@@ -1837,10 +1501,6 @@ struct PeerHeader {
     pages: BTreeMap<u64, RecordKey>,
     /// Groups: the first number kept in this record; 1 otherwise
     first: u64,
-    /// Groups: the member has left
-    left: bool,
-    /// Groups: what only members may read
-    listed: Listed,
     /// Conversations: the session they send in, the keys they offer, and
     /// their answer to ours
     epoch: u64,
@@ -1848,43 +1508,23 @@ struct PeerHeader {
     answer: Option<KeyAnswer>,
 }
 
-/// The private part of a group header, checked.
-#[derive(Debug, Default)]
-struct Listed {
-    members: Vec<MemberEntry>,
-    removed: Vec<String>,
-    moved: Option<String>,
-    /// The epoch of message keys now in use, 0 if it is not said, and the
-    /// writers it was made for
-    epoch: u64,
-    writers: BTreeSet<String>,
-    /// How many members were left out: not a record key, named twice, or
-    /// more than a group may have
-    ignored: usize,
-}
-
-/// Check everything a peer's header says, for a conversation and for a
-/// group. This is the only way a header that someone else wrote is taken:
-/// the header is not signed, so whoever can write the record chose every
-/// field of it. `private` is what the header's sealed part opened to.
-fn check_header(header: Header, private: HeaderPrivate, expect: &Expect) -> AnyResult<PeerHeader> {
-    if !SLOTS.contains(&expect.slots) {
-        return Err(format!("a record of {} subkeys cannot be read", expect.slots).into());
+/// Check what a header says of its writer's messages, in a conversation and
+/// in a group. This is the only way it is taken: whoever wrote the header
+/// chose every field of it.
+fn check_outbox(header: &Header, slots: u16, sent: u64) -> AnyResult<PeerHeader> {
+    if !SLOTS.contains(&slots) {
+        return Err(format!("a record of {slots} subkeys cannot be read").into());
     }
-    let last_page = page_of(MAX_SEQ, expect.slots);
+    let last_page = page_of(MAX_SEQ, slots);
     if header.next == 0 || header.next > MAX_SEQ {
         return Err(format!("its message counter is out of range: {}", header.next).into());
     }
-    let ack = match expect.group {
-        None => header.ack,
-        Some(own) => header.acks.get(own).copied().unwrap_or(0),
-    };
-    if ack > expect.sent {
+    let ack = header.ack;
+    if ack > sent {
         // Taking it would let the writer of this header make us drop pages
         // and reuse the ring over messages that were never read
         return Err(format!(
-            "it confirms message #{ack}, and only {} were sent; if this profile was put back from an older copy, `kast renew` with the contact's name mends that",
-            expect.sent
+            "it confirms message #{ack}, and only {sent} were sent; if this profile was put back from an older copy, `kast renew` with the contact's or the group's name mends that"
         )
         .into());
     }
@@ -1911,6 +1551,19 @@ fn check_header(header: Header, private: HeaderPrivate, expect: &Expect) -> AnyR
         }
         pages.insert(*page, key);
     }
+    Ok(PeerHeader {
+        next: header.next,
+        ack,
+        main: header.main,
+        pages,
+        first: 1,
+        ..Default::default()
+    })
+}
+
+/// Check everything the header of a conversation's other side says.
+fn check_header(header: Header, expect: &Expect) -> AnyResult<PeerHeader> {
+    let outbox = check_outbox(&header, expect.slots, expect.sent)?;
     let route = match header.route.filter(|route| !route.is_empty()) {
         None => None,
         Some(text) => {
@@ -1920,21 +1573,9 @@ fn check_header(header: Header, private: HeaderPrivate, expect: &Expect) -> AnyR
             Some((text, blob))
         }
     };
-    let (id, first, left, listed) = match expect.group {
-        None => {
-            if !is_public_key(&header.id) {
-                return Err("its identity is not a public key".into());
-            }
-            (header.id, 1, false, Listed::default())
-        }
-        Some(_) => {
-            let first = header.first.unwrap_or(1);
-            if first == 0 || first > header.next {
-                return Err(format!("its first message number is out of range: {first}").into());
-            }
-            (String::new(), first, header.left, check_listed(private))
-        }
-    };
+    if !is_public_key(&header.id) {
+        return Err("its identity is not a public key".into());
+    }
     let sized = |text: &str, bytes: usize| {
         data_encoding::BASE64.decode(text.as_bytes()).is_ok_and(|raw| raw.len() == bytes)
     };
@@ -1953,47 +1594,10 @@ fn check_header(header: Header, private: HeaderPrivate, expect: &Expect) -> AnyR
         epoch: header.se,
         offer: header.so,
         answer: header.sa,
-        next: header.next,
         route,
-        id,
-        ack,
-        main: header.main,
-        pages,
-        first,
-        left,
-        listed,
+        id: header.id,
+        ..outbox
     })
-}
-
-/// Check the members a group's creator lists. An entry that cannot be used
-/// is left out and counted, not refused with the whole header: the entry is
-/// what a member sent the creator, and one member must not be able to make
-/// the creator's header unreadable for all the others.
-fn check_listed(private: HeaderPrivate) -> Listed {
-    let mut listed = Listed::default();
-    let mut heads = HashSet::new();
-    for entry in private.members {
-        let usable = listed.members.len() < MAX_MEMBERS
-            && record_key(&entry.h).is_ok_and(|key| heads.insert(key.opaque()));
-        if !usable {
-            listed.ignored += 1;
-            continue;
-        }
-        listed.members.push(MemberEntry {
-            h: entry.h,
-            n: short_name(&entry.n),
-            w: entry.w.filter(|w| is_tag(w)),
-        });
-    }
-    listed.removed =
-        private.removed.into_iter().filter(|h| record_key(h).is_ok()).take(MAX_MEMBERS).collect();
-    listed.moved =
-        private.moved.filter(|m| m.len() == 64 && m.bytes().all(|b| b.is_ascii_hexdigit()));
-    if let Some(ep) = private.ep.filter(|ep| (1..=MAX_HEADER_COUNT).contains(&ep.e)) {
-        listed.epoch = ep.e;
-        listed.writers = ep.w.into_iter().filter(|tag| is_tag(tag)).take(2 * MAX_MEMBERS).collect();
-    }
-    listed
 }
 
 impl PeerHeader {
@@ -2077,50 +1681,34 @@ impl PeerHeader {
     }
 }
 
-/// Take a peer's header as it is stored: typed, opened where it is sealed
-/// for a group's members, and checked.
-fn peer_header(
-    api: &VeilidAPI,
-    stored: &[u8],
-    expect: &Expect,
-    group: Option<(&Group, &str)>,
-) -> AnyResult<PeerHeader> {
+/// Take the header of a conversation's other side as it is stored.
+fn peer_header(stored: &[u8], expect: &Expect) -> AnyResult<PeerHeader> {
     let header: Header =
         serde_json::from_slice(stored).map_err(|e| format!("its header is not valid: {e}"))?;
-    let private = match group {
-        Some((group, head)) => header_private(api, group, head, &header),
-        None => HeaderPrivate::default(),
-    };
-    check_header(header, private, expect)
+    check_header(header, expect)
 }
 
 /// A group invitation or the reply to one, carried in a one-to-one message.
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 struct GroupCtl {
-    /// "invite", "join", "move", "epoch" or "want"
+    /// "invite" or "join"
     t: String,
     gid: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     name: String,
-    /// invite: the creator's head record
-    #[serde(default)]
-    admin: String,
-    /// join: the new member's head record
-    #[serde(default)]
+    /// invite: the creator's key in the group, and the inviter's
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    creator: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    by: String,
+    /// The sender's record
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     head: String,
+    /// join: the sender's key in the group
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    i: String,
     #[serde(default)]
     slots: u16,
-    /// join after a move: the tag of the member's old head record
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    was: String,
-    /// invite and move: the group's key
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    key: Option<String>,
-    /// epoch: which one, and the secret its message keys come from, base64
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    e: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    s: Option<String>,
 }
 
 /// A message sent over a private route.
@@ -3299,10 +2887,10 @@ impl Profile {
             .contacts
             .values()
             .flat_map(|c| std::iter::once(c.record.as_str()).chain(pages(&c.spill)));
-        let groups = self
-            .groups
-            .values()
-            .flat_map(|g| std::iter::once(g.head.as_str()).chain(pages(&g.spill)));
+        let groups = self.groups.values().flat_map(|g| {
+            let next = g.next.iter().map(|(record, _)| record.as_str());
+            std::iter::once(g.head.as_str()).chain(next).chain(pages(&g.spill))
+        });
         contacts.chain(groups)
     }
 
@@ -3310,61 +2898,6 @@ impl Profile {
     fn is_ours(&self, key: &RecordKey) -> bool {
         let record = key.opaque();
         self.own_records().any(|own| record_of(own).as_ref() == Some(&record))
-    }
-}
-
-/// Check the head record a contact gives when they join a group or follow
-/// its move, before the creator lists it for every member: it has to be a
-/// record key, and neither a record of ours nor one that the group has or
-/// had for someone, which it would otherwise replace in the list.
-fn joining_head(profile: &Profile, group: &Group, head: &str) -> AnyResult<()> {
-    let key = record_key(head).map_err(|_| "it names no record")?;
-    if profile.is_ours(&key) {
-        return Err("it names a record of ours".into());
-    }
-    let mut known = group
-        .members
-        .keys()
-        .chain(group.old.keys())
-        .chain(group.removed.iter())
-        .chain([&group.head, &group.admin]);
-    if known.any(|other| same_record(other, head)) {
-        return Err("it names a record that someone in the group has, or had".into());
-    }
-    Ok(())
-}
-
-/// Whether this is a key for a group: 32 bytes in base64.
-fn is_group_key(key: &str) -> bool {
-    data_encoding::BASE64.decode(key.as_bytes()).is_ok_and(|raw| raw.len() == 32)
-}
-
-/// Whether the conversation `id`, with the contact we call `name`, is the
-/// one with the creator of a group we joined. Only its creator moves a
-/// group, and the new key a move carries is worth what the conversation
-/// that brought it is: any other member knows the group's id as well.
-fn from_creator(group: &Group, id: &str, name: &str) -> bool {
-    if group.admin == group.head {
-        return false;
-    }
-    match &group.via {
-        Some(via) => via == id,
-        // Joined before the conversation was kept: the creator's entry was
-        // made by us, under the name of the contact who invited us
-        None => group.members.get(&group.admin).is_some_and(|creator| creator.name == name),
-    }
-}
-
-/// Check what a move says before anything is read or made for it: the
-/// creator's new record has to be one nobody in the group has or had, and
-/// no record of ours; a group with a key moves to a key.
-fn check_move(profile: &Profile, group: &Group, ctl: &GroupCtl) -> AnyResult<()> {
-    joining_head(profile, group, &ctl.admin)?;
-    match &ctl.key {
-        Some(key) if is_group_key(key) => Ok(()),
-        Some(_) => Err("its key is not a group's key".into()),
-        None if group.key.is_some() => Err("it has no key, and the group has one".into()),
-        None => Ok(()),
     }
 }
 
@@ -3397,36 +2930,6 @@ fn handle(given: &str) -> String {
     } else {
         out.to_owned()
     }
-}
-
-/// Check an invitation to a group, and make of it what is kept until the
-/// user answers: the group's id, the creator's record, the size of the
-/// records and the key are each what they have to be, or it is refused.
-fn check_invite(profile: &Profile, ctl: &GroupCtl) -> AnyResult<GroupInvite> {
-    if !is_id(&ctl.gid) {
-        return Err("it names no group".into());
-    }
-    let slots = match ctl.slots {
-        0 => GROUP_SLOTS,
-        n if SLOTS.contains(&n) => n,
-        n => return Err(format!("it asks for records of {n} parts").into()),
-    };
-    let admin = record_key(&ctl.admin).map_err(|_| "its creator's record is not a record")?;
-    if profile.is_ours(&admin) {
-        return Err("it names a record of ours as its creator's".into());
-    }
-    if ctl.key.as_deref().is_some_and(|key| !is_group_key(key)) {
-        return Err("its key is not a group's key".into());
-    }
-    let title = short_name(&ctl.name);
-    Ok(GroupInvite {
-        gid: ctl.gid.clone(),
-        name: handle(&title),
-        title,
-        admin: ctl.admin.clone(),
-        slots,
-        key: ctl.key.clone(),
-    })
 }
 
 /// Keep an invitation among those waiting from one contact. Some with the
@@ -3804,11 +3307,30 @@ impl Node {
             header.route = None;
             bytes = sign(&mut header)?;
         }
-        retry("publish header", || async {
-            self.rc.set_dht_value(key.clone(), contact.base(side), bytes.clone(), None).await
-        })
-        .await?;
-        Ok(())
+        self.put("publish header", key, contact.base(side), &bytes).await
+    }
+
+    /// Write a value to a record of ours. Where the network has a newer one
+    /// it is kept and ours is not taken: so it is after an older copy of the
+    /// profile was put back, which holds an older state of the records too.
+    /// Knowing the newer one, the next attempt goes over it.
+    async fn put(
+        &self,
+        what: &str,
+        key: &RecordKey,
+        subkey: ValueSubkey,
+        data: &[u8],
+    ) -> AnyResult<()> {
+        for _ in 0..4 {
+            let newer = retry(what, || async {
+                self.rc.set_dht_value(key.clone(), subkey, data.to_vec(), None).await
+            })
+            .await?;
+            if newer.is_none_or(|value| value.data() == data) {
+                return Ok(());
+            }
+        }
+        Err(format!("{what}: the network keeps a newer value").into())
     }
 
     /// Whether a key names a record we write to: one the profile holds our
@@ -3998,66 +3520,7 @@ impl Node {
         Ok(out)
     }
 
-    async fn write_group_header(&self, key: &RecordKey, group: &Group) -> AnyResult<()> {
-        self.write_group_header_with(key, group, None).await
-    }
-
-    async fn write_group_header_with(
-        &self,
-        key: &RecordKey,
-        group: &Group,
-        moved: Option<String>,
-    ) -> AnyResult<()> {
-        // Who is in the group and what it is called: for members only
-        let mut private = HeaderPrivate {
-            members: if group.admin == group.head {
-                group
-                    .members
-                    .iter()
-                    .map(|(h, m)| MemberEntry { h: h.clone(), n: m.name.clone(), w: m.was.clone() })
-                    .collect()
-            } else {
-                Vec::new()
-            },
-            name: Some(group.title.clone()),
-            removed: group.removed.clone(),
-            moved,
-            // Whoever was sent its secret can divide it once they read this
-            ep: Some(EpochSaid { e: group.keys.newest(), w: group.keys.writers() })
-                .filter(|ep| group.admin == group.head && ep.e > 0),
-            hc: None,
-            hd: None,
-        };
-        let mut header = Header {
-            v: 3,
-            next: group.next_seq,
-            main: group.spill.main,
-            pages: group.spill.pages.iter().map(|(p, r)| (*p, r.key.clone())).collect(),
-            acks: group.members.iter().map(|(h, m)| (h.clone(), m.seen.floor)).collect(),
-            first: (group.first > 1).then_some(group.first),
-            ..Default::default()
-        };
-        // What only a member can seal says what the open part has to be: a
-        // relay that writes for us has no group key to say otherwise
-        let count = next_header_count();
-        let crypto = self.api.crypto()?;
-        let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
-        let digest = cs.generate_hash(group_header_text(&group.head, count, &header).as_bytes());
-        private.hc = Some(count);
-        private.hd = Some(data_encoding::BASE64.encode(digest.value().as_ref()));
-        header.x = Some(group_seal(&self.api, group, &serde_json::to_vec(&private)?)?);
-        let bytes = serde_json::to_vec(&header)?;
-        if bytes.len() > max_value_single(group.slots) {
-            return Err("the group has too many members for its header".into());
-        }
-        retry("publish group header", || async {
-            self.rc.set_dht_value(key.clone(), 0, bytes.clone(), None).await
-        })
-        .await?;
-        Ok(())
-    }
-
-    /// Create a head record for a group and publish its first header.
+    /// Create a record for our side of a group.
     async fn new_head(&self, slots: u16) -> AnyResult<(String, String)> {
         let desc =
             self.rc.create_dht_record(CRYPTO_KIND_VLD0, DHTSchema::dflt(slots)?, None).await?;
@@ -4073,120 +3536,6 @@ impl Node {
             return wanted.to_owned();
         }
         (2..).map(|i| format!("{wanted}-{i}")).find(|n| !taken(n)).unwrap()
-    }
-
-    /// Creator: change the keys of a group's messages. Who has to be told is
-    /// noted in the group: see `tell_owed`.
-    async fn new_epoch(&mut self, name: &str) -> AnyResult<()> {
-        let mut group = self.profile.groups.get(name).cloned().ok_or("there is no such group")?;
-        group.make_epoch(&self.profile.contacts)?;
-        self.profile.groups.insert(name.to_owned(), group.clone());
-        self.save()?;
-        self.open_ours(&group.head, KeyPair::from_str(&group.head_owner)?).await?;
-        let key = RecordKey::from_str(&group.head)?;
-        self.write_group_header(&key, &group).await?;
-        self.flush(&key, "group").await;
-        status(format!("new keys for group {name}"));
-        Ok(())
-    }
-
-    /// Creator: take a member out and move the group to new records, which
-    /// the one taken out never learns. Returns the contacts to tell.
-    async fn rotate_group(&mut self, name: &str, who: &str) -> AnyResult<Vec<String>> {
-        let mut group = self
-            .profile
-            .groups
-            .get(name)
-            .cloned()
-            .ok_or_else(|| format!("no group named {name}"))?;
-        if group.admin != group.head {
-            return Err("only the group's creator can remove members".into());
-        }
-        let gone = group
-            .members
-            .iter()
-            .chain(group.old.iter())
-            .find(|(_, m)| m.name == who)
-            .map(|(h, _)| h.clone())
-            .ok_or_else(|| format!("{who} is not in {name}"))?;
-        group.members.remove(&gone);
-        group.old.remove(&gone);
-        group.removed.push(gone);
-        let (new_head, new_owner) = self.new_head(group.slots).await?;
-        // The old record says who was removed and proves where the group went
-        self.open_ours(&group.head, KeyPair::from_str(&group.head_owner)?).await?;
-        let old_key = RecordKey::from_str(&group.head)?;
-        self.write_group_header_with(&old_key, &group, Some(move_proof(&new_head))).await?;
-        self.flush(&old_key, "group").await;
-        let members = std::mem::take(&mut group.members);
-        group.old.extend(members);
-        group.moving.clear();
-        let mut told = Vec::new();
-        for (head, member) in &group.old {
-            match self.profile.contacts.get(&member.name) {
-                Some(contact) => {
-                    group.moving.insert(contact.id.clone(), head_tag(head));
-                    told.push(member.name.clone());
-                }
-                None => status(format!("{} could not be told: invite them again", member.name)),
-            }
-        }
-        group.removed.clear();
-        group.admin = new_head.clone();
-        group.head = new_head.clone();
-        group.head_owner = new_owner;
-        group.first = group.next_seq;
-        group.spill = Spill::default();
-        group.rekey(new_group_key(&self.api)?);
-        for owed in &mut group.keys.owed {
-            if let Some(contact) = self.profile.contacts.get(who) {
-                owed.to.remove(&contact.id);
-            }
-        }
-        group.keys.owed.retain(|owed| !owed.to.is_empty());
-        group.keys.stop_writing();
-        group.make_epoch(&self.profile.contacts)?;
-        let key = RecordKey::from_str(&new_head)?;
-        self.write_group_header(&key, &group).await?;
-        self.flush(&key, "group").await;
-        self.profile.groups.insert(name.to_owned(), group);
-        self.save()?;
-        Ok(told)
-    }
-
-    async fn create_group(&mut self, name: &str) -> AnyResult<()> {
-        self.check_new_name(name)?;
-        let (head, head_owner) = self.new_head(GROUP_SLOTS).await?;
-        let gid = data_encoding::BASE64URL_NOPAD
-            .encode(&Crypto::generate_keypair(CRYPTO_KIND_VLD0)?.key().value()[..12]);
-        let mut group = Group {
-            gid,
-            title: name.to_owned(),
-            admin: head.clone(),
-            head: head.clone(),
-            head_owner,
-            slots: GROUP_SLOTS,
-            next_seq: 1,
-            spill: Spill::default(),
-            members: BTreeMap::new(),
-            invited: BTreeMap::new(),
-            old: BTreeMap::new(),
-            moving: BTreeMap::new(),
-            removed: Vec::new(),
-            first: 1,
-            key: Some(new_group_key(&self.api)?),
-            old_keys: Vec::new(),
-            keys: GroupKeys::default(),
-            own_was: None,
-            kind: GROUP_KIND,
-            via: None,
-        };
-        group.make_epoch(&self.profile.contacts)?;
-        let key = RecordKey::from_str(&head)?;
-        self.write_group_header(&key, &group).await?;
-        self.flush(&key, "group").await;
-        self.profile.groups.insert(name.to_owned(), group);
-        self.save()
     }
 
     /// Wait until queued writes to a record have reached the network.
@@ -4325,8 +3674,8 @@ impl Node {
         if header_pinned(stored.data()).map_err(useless)?.is_some() {
             return Err("this invite was already used: ask for a new one".into());
         }
-        let expect = Expect { slots: invite.n, sent: 0, group: None };
-        let header = peer_header(&self.api, stored.data(), &expect, None).map_err(useless)?;
+        let expect = Expect { slots: invite.n, sent: 0 };
+        let header = peer_header(stored.data(), &expect).map_err(useless)?;
         let inviter = invite.i.clone().ok_or("the invite names nobody")?;
         if header.id != inviter {
             return Err("the inviter's side of the conversation is not the inviter's".into());
@@ -4542,329 +3891,15 @@ impl Chat {
                 status(format!("call not declined: {e}"));
             }
         }
-        let mut wanted = BTreeSet::new();
         for ctl in std::mem::take(&mut self.pending_ctl) {
-            let done = match ctl.t.as_str() {
-                "epoch" => self.take_epoch(&ctl),
-                "want" => {
-                    // Asked for more than once, it is still one new epoch
-                    wanted.extend(self.wants_keys(&ctl));
-                    Ok(())
-                }
-                "join" => self.admit(ctl).await,
-                "move" => self.follow_move(ctl).await,
-                _ => Ok(()),
-            };
-            if let Err(e) = done {
+            if ctl.t != "join" {
+                continue;
+            }
+            if let Err(e) = self.admit(ctl).await {
                 status(format!("group message not handled: {e}"));
             }
         }
-        for name in wanted {
-            status(format!("{} asks for new keys for group {name}", self.name));
-            self.node.new_epoch(&name).await?;
-        }
-        self.pay_owed().await
-    }
-
-    /// The creator of a group sent the secret of an epoch.
-    fn take_epoch(&mut self, ctl: &GroupCtl) -> AnyResult<()> {
-        let found = self.node.profile.groups.iter_mut();
-        let Some((name, group)) =
-            found.into_iter().find(|(_, g)| g.gid == ctl.gid && g.admin != g.head)
-        else {
-            return Ok(());
-        };
-        if !from_creator(group, &self.contact.id, &self.name) {
-            return Err(format!("keys for {name} did not come from its creator").into());
-        }
-        let epoch = ctl.e.filter(|e| (1..=MAX_HEADER_COUNT).contains(e)).ok_or("no epoch")?;
-        let raw = data_encoding::BASE64.decode(ctl.s.as_deref().unwrap_or("").as_bytes())?;
-        let secret = raw.try_into().map_err(|_| "the secret of an epoch is not one")?;
-        if group.keys.take(epoch, secret) {
-            status(format!("new keys for group {name} arrived"));
-            self.node.save()?;
-        }
-        Ok(())
-    }
-
-    /// The group of ours that the contact, a member of it, asks for keys of.
-    fn wants_keys(&self, ctl: &GroupCtl) -> Option<String> {
-        let mut groups = self.node.profile.groups.iter();
-        let (name, group) = groups.find(|(_, g)| g.gid == ctl.gid && g.admin == g.head)?;
-        let mut members = group.members.values().chain(group.old.values());
-        members.any(|m| m.name == self.name && !m.left).then(|| name.clone())
-    }
-
-    /// Creator: send this contact the secrets of epochs they have still to
-    /// get, in every group.
-    async fn pay_owed(&mut self) -> AnyResult<()> {
-        if self.contact.keys.sessions.is_empty() {
-            return Ok(());
-        }
-        let id = self.contact.id.clone();
-        let mut due = Vec::new();
-        for (name, group) in &self.node.profile.groups {
-            for owed in group.keys.owed.iter().filter(|o| o.to.contains(&id)) {
-                due.push((name.clone(), group.gid.clone(), owed.e, owed.s.clone()));
-            }
-        }
-        for (name, gid, epoch, secret) in due {
-            let ctl = GroupCtl {
-                t: "epoch".into(),
-                gid,
-                e: Some(epoch),
-                s: Some(secret),
-                ..Default::default()
-            };
-            self.send_msg("", Some(ctl), None).await?;
-            if let Some(group) = self.node.profile.groups.get_mut(&name) {
-                for owed in group.keys.owed.iter_mut().filter(|o| o.e == epoch) {
-                    owed.to.remove(&id);
-                }
-                group.keys.owed.retain(|o| !o.to.is_empty());
-            }
-            self.node.save()?;
-        }
-        Ok(())
-    }
-
-    /// The contact invites us to a group: kept for the user to answer, and
-    /// nothing is made or sent for it until they do.
-    fn take_invite(&mut self, ctl: &GroupCtl) {
-        let from = self.name.clone();
-        let invite = match check_invite(&self.node.profile, ctl) {
-            Ok(invite) => invite,
-            Err(e) => {
-                status(format!("ignored an invitation to a group from {from}: {e}"));
-                return;
-            }
-        };
-        if self.node.profile.groups.values().any(|g| g.gid == invite.gid) {
-            return;
-        }
-        let title = invite.title.clone();
-        match keep_invite(&mut self.contact.invites, invite) {
-            Ok(Some(name)) => {
-                let kept = self.contact.invites.iter().find(|i| i.name == name);
-                let how = kept.map(|i| how_to_answer(&from, i)).unwrap_or_default();
-                status(format!("{from} invites you to the group \"{title}\"; {how}"));
-            }
-            Ok(None) => {}
-            Err(e) => self.node.once(format!(
-                "ignored an invitation to a group from {from}: {e} (kast invitations)"
-            )),
-        }
-    }
-
-    /// Join the group `wanted` that this contact invited us to, and tell
-    /// them our head record.
-    async fn join_group(&mut self, wanted: &str) -> AnyResult<()> {
-        let Some(at) = self.contact.invites.iter().position(|i| i.name == wanted) else {
-            return Err(format!(
-                "{} has not invited you to a group named {wanted}; see: kast invitations",
-                self.name
-            )
-            .into());
-        };
-        let invite = self.contact.invites[at].clone();
-        let joined = self
-            .node
-            .profile
-            .groups
-            .iter()
-            .find(|(_, g)| g.gid == invite.gid)
-            .map(|(name, g)| (name.clone(), g.head.clone(), g.via.clone()));
-        let (name, head) = match joined {
-            // Joined before, and the answer may not have gone out: said again
-            Some((name, head, via)) if via.as_deref() == Some(&self.contact.id) => (name, head),
-            Some(_) => {
-                self.contact.invites.remove(at);
-                self.save()?;
-                return Err("you are in this group already".into());
-            }
-            None => self.make_group(&invite).await?,
-        };
-        let reply = GroupCtl { t: "join".into(), gid: invite.gid, head, ..Default::default() };
-        self.send_msg("", Some(reply), None).await?;
-        // Kept until the creator has our answer, so that it can be given again
-        self.contact.invites.retain(|i| i.name != wanted);
-        self.save()?;
-        status(format!(
-            "joined the group \"{}\", invited by {}; it is here as: kast chat {name}",
-            invite.title, self.name
-        ));
-        Ok(())
-    }
-
-    /// Make our part of a group we were invited to: our head record, and
-    /// the group in the profile. Returns its name here and our head.
-    async fn make_group(&mut self, invite: &GroupInvite) -> AnyResult<(String, String)> {
-        // Checked when it arrived; what is ours may have changed since
-        if self.node.profile.is_ours(&record_key(&invite.admin)?) {
-            return Err("the invitation names a record of ours as the creator's".into());
-        }
-        if !SLOTS.contains(&invite.slots) {
-            return Err("the invitation is not usable as it is stored".into());
-        }
-        let (head, head_owner) = self.node.new_head(invite.slots).await?;
-        let mut members = BTreeMap::new();
-        members
-            .insert(invite.admin.clone(), Member { name: self.name.clone(), ..Default::default() });
-        let group = Group {
-            gid: invite.gid.clone(),
-            title: invite.title.clone(),
-            admin: invite.admin.clone(),
-            head: head.clone(),
-            head_owner,
-            slots: invite.slots,
-            next_seq: 1,
-            spill: Spill::default(),
-            members,
-            invited: BTreeMap::new(),
-            old: BTreeMap::new(),
-            moving: BTreeMap::new(),
-            removed: Vec::new(),
-            first: 1,
-            key: invite.key.clone(),
-            old_keys: Vec::new(),
-            keys: GroupKeys::default(),
-            own_was: None,
-            kind: GROUP_KIND,
-            via: Some(self.contact.id.clone()),
-        };
-        let key = RecordKey::from_str(&head)?;
-        self.node.write_group_header(&key, &group).await?;
-        self.node.flush(&key, "group").await;
-        let name = self.node.free_name(&invite.name);
-        self.node.profile.groups.insert(name.clone(), group);
-        self.save()?;
-        Ok((name, head))
-    }
-
-    /// The creator moved the group to new records after someone left or was
-    /// removed: check their old record confirms it, then follow.
-    async fn follow_move(&mut self, ctl: GroupCtl) -> AnyResult<()> {
-        let Some((gname, mut group)) = self
-            .node
-            .profile
-            .groups
-            .iter()
-            .find(|(_, g)| g.gid == ctl.gid && g.admin != g.head)
-            .map(|(n, g)| (n.clone(), g.clone()))
-        else {
-            return Ok(());
-        };
-        if same_record(&group.admin, &ctl.admin) {
-            // Already followed
-            return Ok(());
-        }
-        if !from_creator(&group, &self.contact.id, &self.name) {
-            status(format!(
-                "ignored what {} said about a move of group {gname}: only its creator moves it",
-                self.name
-            ));
-            return Ok(());
-        }
-        check_move(&self.node.profile, &group, &ctl)
-            .map_err(|e| format!("the move of group {gname} is not followed: {e}"))?;
-        group.via = Some(self.contact.id.clone());
-        let old_admin_key = record_key(&group.admin)?;
-        self.node.open_theirs(&old_admin_key).await?;
-        let rc = self.node.rc.clone();
-        let value = retry("read creator header", || async {
-            rc.get_dht_value(old_admin_key.clone(), 0, true).await
-        })
-        .await?
-        .ok_or("the creator's record could not be read")?;
-        let expect = Expect {
-            slots: group.slots,
-            sent: group.next_seq.saturating_sub(1),
-            group: Some(&group.head),
-        };
-        let header =
-            peer_header(&self.node.api, value.data(), &expect, Some((&group, &group.admin)))?
-                .listed;
-        if header.moved.as_deref() != Some(move_proof(&ctl.admin).as_str()) {
-            return Err("the group's creator has not confirmed this move".into());
-        }
-        let (head, head_owner) = self.node.new_head(group.slots).await?;
-        let old_own = std::mem::replace(&mut group.head, head.clone());
-        group.head_owner = head_owner;
-        let old_admin = std::mem::replace(&mut group.admin, ctl.admin.clone());
-        let mut members = std::mem::take(&mut group.members);
-        let admin_name =
-            members.remove(&old_admin).map(|m| m.name).unwrap_or_else(|| self.name.clone());
-        for gone in &header.removed {
-            members.remove(gone);
-            group.old.remove(gone);
-        }
-        group.old.extend(members);
-        group.members.insert(ctl.admin.clone(), Member { name: admin_name, ..Default::default() });
-        group.first = group.next_seq;
-        group.spill = Spill::default();
-        if let Some(next) = ctl.key.clone() {
-            group.rekey(next);
-        }
-        // The keys that whoever left still has are not written with any more
-        group.keys.stop_writing();
-        group.own_was = Some(head_tag(&old_own));
-        let key = RecordKey::from_str(&head)?;
-        self.node.write_group_header(&key, &group).await?;
-        self.node.flush(&key, "group").await;
-        self.node.profile.groups.insert(gname.clone(), group);
-        self.node.save()?;
-        let reply = GroupCtl {
-            t: "join".into(),
-            gid: ctl.gid,
-            head,
-            was: head_tag(&old_own),
-            ..Default::default()
-        };
-        self.send_msg("", Some(reply), None).await?;
-        status(format!("group {gname} moved to new keys; followed"));
-        Ok(())
-    }
-
-    /// Creator: add the contact, who accepted our invitation, to the group.
-    async fn admit(&mut self, ctl: GroupCtl) -> AnyResult<()> {
-        let conversation = self.contact.id.clone();
-        let Some((name, group)) =
-            self.node.profile.groups.iter().find(|(_, g)| g.gid == ctl.gid && g.admin == g.head)
-        else {
-            return Ok(());
-        };
-        if !group.invited.contains_key(&conversation) && !group.moving.contains_key(&conversation) {
-            status("ignored a group reply from a contact who was not invited");
-            return Ok(());
-        }
-        let (name, checked) = (name.clone(), group.clone());
-        if let Err(e) = joining_head(&self.node.profile, &checked, &ctl.head) {
-            // They stay invited: a reply that can be used may still come
-            status(format!("ignored {}'s reply about group {name}: {e}", self.name));
-            return Ok(());
-        }
-        let Some(group) = self.node.profile.groups.get_mut(&name) else { return Ok(()) };
-        group.invited.remove(&conversation);
-        let tag = group.moving.remove(&conversation);
-        group.members.insert(
-            ctl.head,
-            Member { name: self.name.clone(), was: tag.clone(), ..Default::default() },
-        );
-        let group = group.clone();
-        self.node.save()?;
-        if tag.is_none() {
-            // Keys they can read and write with from now on, and none of what
-            // was said before
-            self.node.new_epoch(&name).await?;
-            status(format!("{} joined group {name}", self.name));
-            return Ok(());
-        }
-        self.node.open_ours(&group.head, KeyPair::from_str(&group.head_owner)?).await?;
-        let key = RecordKey::from_str(&group.head)?;
-        self.node.write_group_header(&key, &group).await?;
-        self.node.flush(&key, "group").await;
-        status(format!("{} joined group {name}", self.name));
-        Ok(())
+        self.send_invites().await
     }
 
     /// Create a fresh private route and publish it so the peer can reach us directly.
@@ -5030,8 +4065,8 @@ impl Chat {
             return Ok(());
         };
         // Nothing the header says is used before it has been checked
-        let expect = Expect { slots, sent: self.contact.next_seq.saturating_sub(1), group: None };
-        let header = peer_header(&self.node.api, value.data(), &expect, None)
+        let expect = Expect { slots, sent: self.contact.next_seq.saturating_sub(1) };
+        let header = peer_header(value.data(), &expect)
             .map_err(|e| format!("the contact's side of the conversation is not read: {e}"))?;
         if self.contact.peer_identity.as_ref().is_some_and(|pinned| *pinned != header.id) {
             status("WARNING: the contact's identity changed; ignoring their side");
@@ -5176,23 +4211,6 @@ impl Chat {
             return Err(format!("you have not sent a message #{target}").into());
         }
         self.send_full("", None, None, Some(target)).await
-    }
-
-    /// Bring the conversation up to date for a group: see `visit`.
-    async fn look(&mut self, want: Option<&str>) -> AnyResult<()> {
-        self.sync().await?;
-        self.process_ctl().await?;
-        let Some(gid) = want else { return Ok(()) };
-        let groups = &mut self.node.profile.groups;
-        let Some(group) = groups.values_mut().find(|g| g.gid == gid) else { return Ok(()) };
-        let keys = &mut group.keys;
-        if !keys.behind() || keys.asked == Some(keys.told) {
-            return Ok(());
-        }
-        keys.asked = Some(keys.told);
-        let ctl = GroupCtl { t: "want".into(), gid: gid.to_owned(), ..Default::default() };
-        self.send_msg("", Some(ctl), None).await?;
-        self.node.save()
     }
 
     /// Forget the keys of this conversation, and start a session anew.
@@ -5407,17 +4425,13 @@ impl Chat {
 
         // Reliable path: store in our outbox for the peer to fetch
         let started = Instant::now();
-        let rc = self.node.rc.clone();
         let (key, subkey) = match extra {
             None => {
                 (self.key.clone(), self.contact.base(self.contact.side) + page_slot(seq, slots))
             }
             Some(key) => (key, page_slot(seq, slots)),
         };
-        retry("store message", || async {
-            rc.set_dht_value(key.clone(), subkey, bytes.clone(), None).await
-        })
-        .await?;
+        self.node.put("store message", &key, subkey, &bytes).await?;
         self.write_header().await?;
         if key != self.key {
             self.node.flush(&key, "message").await;
@@ -5644,618 +4658,6 @@ impl Chat {
     }
 }
 
-/// An open group.
-struct GroupChat {
-    node: Node,
-    name: String,
-    group: Group,
-    /// Our head record
-    key: RecordKey,
-    /// The read confirmations last published in our header
-    acks_sent: BTreeMap<String, u64>,
-    /// Members whose record could not be read: how often in a row, and when
-    /// to try again
-    waits: std::collections::HashMap<String, (u32, Instant)>,
-    /// Since when messages of an epoch that nobody has told us of have
-    /// waited, by record and epoch
-    ahead: std::collections::HashMap<(String, u64), Instant>,
-    /// When we last looked for keys, or sent them, in other conversations,
-    /// and how often in a row we came back without
-    mail: Option<Instant>,
-    missing: u32,
-    /// The creator's old record says that the group moved, and we have not
-    /// been told where, or that we were taken out
-    moved: bool,
-    removed: bool,
-}
-
-/// How long a message waits for the keys of an epoch that the group's
-/// creator does not speak of either
-const AHEAD_LIMIT: Duration = Duration::from_secs(600);
-/// How often other conversations are visited for a group's keys
-const MAIL_INTERVAL: Duration = Duration::from_secs(60);
-/// How old a used epoch gets while the creator's client runs: whoever copied
-/// a member's keys can read no further than that
-const EPOCH_AGE_MS: u64 = 24 * 3600 * 1000;
-
-/// Read one conversation, and send what is owed there, on behalf of a group.
-/// With `want`, ask for new keys of the group with that id if none came.
-async fn visit(node: Node, contact: &str, want: Option<&str>) -> Node {
-    let mut chat = match Chat::records(&node, contact).await {
-        Ok(records) => Chat::with(node, contact, records),
-        Err(e) => {
-            status(format!("{contact} is not reached: {e}"));
-            return node;
-        }
-    };
-    if let Err(e) = chat.look(want).await {
-        status(format!("the conversation with {contact} could not be brought up to date: {e}"));
-    }
-    chat.close().await
-}
-
-/// Creator: send every member the keys they have still to get. What cannot
-/// be sent now stays noted.
-async fn tell_owed(mut node: Node) -> Node {
-    let owed: BTreeSet<String> = node
-        .profile
-        .groups
-        .values()
-        .flat_map(|g| g.keys.owed.iter().flat_map(|o| o.to.iter().cloned()))
-        .collect();
-    let names: Vec<String> = node
-        .profile
-        .contacts
-        .iter()
-        .filter(|(_, c)| owed.contains(&c.id) && !c.keys.sessions.is_empty())
-        .map(|(name, _)| name.clone())
-        .collect();
-    if !names.is_empty() {
-        status(format!("sending new group keys to {}", names.join(", ")));
-        node.close_opened().await;
-    }
-    for name in names {
-        node = visit(node, &name, None).await;
-    }
-    node
-}
-
-impl GroupChat {
-    async fn open(node: Node, name: &str) -> AnyResult<Self> {
-        let group = node
-            .profile
-            .groups
-            .get(name)
-            .cloned()
-            .ok_or_else(|| format!("no group named {name}"))?;
-        if !SLOTS.contains(&group.slots) || group.next_seq == 0 {
-            return Err(format!("the group {name} is not usable as it is stored").into());
-        }
-        if group.kind != GROUP_KIND {
-            return Err(format!(
-                "the group {name} was made by an earlier version of Kast: \
-                 its creator has to make it again"
-            )
-            .into());
-        }
-        let mut group = group;
-        // Nobody can have read more than we sent, whatever an earlier
-        // version took from a member's header
-        let sent = group.next_seq - 1;
-        for member in group.members.values_mut().chain(group.old.values_mut()) {
-            member.acked = member.acked.min(sent);
-        }
-        let key = RecordKey::from_str(&group.head)?;
-        node.open_ours(&group.head, KeyPair::from_str(&group.head_owner)?).await?;
-        Ok(Self {
-            node,
-            name: name.to_owned(),
-            group,
-            key,
-            acks_sent: BTreeMap::new(),
-            waits: Default::default(),
-            ahead: Default::default(),
-            mail: None,
-            missing: 0,
-            moved: false,
-            removed: false,
-        })
-    }
-
-    fn ours(&self) -> bool {
-        self.group.admin == self.group.head
-    }
-
-    /// Whether another conversation has to be visited for this group: a
-    /// member lacks keys, or its creator has some to send.
-    fn mail_due(&self) -> bool {
-        let need = if self.ours() {
-            !self.group.keys.owed.is_empty()
-        } else {
-            self.moved || self.group.keys.behind()
-        };
-        need && !self.removed && self.mail.is_none_or(|last| last.elapsed() > MAIL_INTERVAL)
-    }
-
-    /// Put the group aside, visit the conversations its keys travel in, and
-    /// open it again.
-    async fn fetch_mail(mut self) -> AnyResult<Self> {
-        self.save()?;
-        let (name, missing) = (self.name.clone(), self.missing);
-        let creator = {
-            let contacts = self.node.profile.contacts.iter();
-            let mut found = contacts.filter(|(n, c)| from_creator(&self.group, &c.id, n));
-            found.next().map(|(n, _)| n.clone())
-        };
-        let (ours, gid) = (self.ours(), self.group.gid.clone());
-        // Whoever has just joined waits to be let in. Others ask, if nothing
-        // came the first time.
-        let want = self.group.keys.had_any() && missing > 0;
-        let ahead = std::mem::take(&mut self.ahead);
-        let mut node = self.close().await;
-        if ours {
-            node = tell_owed(node).await;
-        } else if let Some(creator) = creator {
-            node = visit(node, &creator, want.then_some(gid.as_str())).await;
-        }
-        let mut chat = Self::open(node, &name).await?;
-        chat.missing = if chat.group.keys.behind() { missing + 1 } else { 0 };
-        chat.mail = Some(Instant::now());
-        chat.ahead = ahead;
-        Ok(chat)
-    }
-
-    /// Bring the group up to date, with keys to write with if there are any.
-    async fn ready(mut self) -> AnyResult<Self> {
-        self.sync().await?;
-        if self.mail_due() {
-            self = self.fetch_mail().await?;
-            self.sync().await?;
-        }
-        Ok(self)
-    }
-
-    fn save(&mut self) -> AnyResult<()> {
-        // Invitations may have been answered in another conversation meanwhile
-        self.node.profile.groups.insert(self.name.clone(), self.group.clone());
-        self.node.save()
-    }
-
-    fn acks(&self) -> BTreeMap<String, u64> {
-        self.group.members.iter().map(|(h, m)| (h.clone(), m.seen.floor)).collect()
-    }
-
-    async fn write_header(&mut self) -> AnyResult<()> {
-        self.node.write_group_header(&self.key, &self.group).await?;
-        self.acks_sent = self.acks();
-        Ok(())
-    }
-
-    /// Read every other member's head: the member list from the creator, and
-    /// from each the messages we lack.
-    async fn sync(&mut self) -> AnyResult<()> {
-        let mut queue: VecDeque<String> = VecDeque::new();
-        // The creator first: their header names members we may not know yet
-        if self.group.admin != self.group.head {
-            queue.push_back(self.group.admin.clone());
-        }
-        queue.extend(self.group.members.keys().filter(|h| **h != self.group.admin).cloned());
-        queue.extend(self.group.old.keys().cloned());
-        // Old records of members who followed are read once more, then dropped
-        let mut followed: Vec<String> = self
-            .group
-            .old
-            .keys()
-            .filter(|o| self.group.members.values().any(|m| m.was.as_deref() == Some(&head_tag(o))))
-            .cloned()
-            .collect();
-        while let Some(head) = queue.pop_front() {
-            // A member whose record could not be read is left alone for a
-            // while, so that it does not slow every round for the others
-            if self.waits.get(&head).is_some_and(|(_, until)| Instant::now() < *until) {
-                continue;
-            }
-            // What one member wrote, or failed to, stops at that member:
-            // the others are still read, and what was read is still saved
-            match self.sync_member(&head, &mut queue, &mut followed).await {
-                Ok(()) => {
-                    self.waits.remove(&head);
-                }
-                Err(e) => {
-                    let who = match self.group.member_mut(&head) {
-                        Some(member) => member.name.clone(),
-                        None => "a member".to_owned(),
-                    };
-                    let failed = self.waits.get(&head).map_or(0, |(n, _)| *n) + 1;
-                    let pause = POLL_INTERVAL * (1 << failed.min(5));
-                    self.waits.insert(head.clone(), (failed, Instant::now() + pause));
-                    self.node.once(format!("{who} is not read for now: {e}"));
-                }
-            }
-        }
-        for head in followed {
-            self.group.old.remove(&head);
-        }
-        self.save()?;
-        if self.acks() != self.acks_sent {
-            self.write_header().await?;
-        }
-        Ok(())
-    }
-
-    /// Read one member's head record: its header, checked, and the messages
-    /// we lack. The creator's header also names members, who are added to
-    /// `queue`, and says which old records have been `followed`.
-    async fn sync_member(
-        &mut self,
-        head: &str,
-        queue: &mut VecDeque<String>,
-        followed: &mut Vec<String>,
-    ) -> AnyResult<()> {
-        let rc = self.node.rc.clone();
-        let slots = self.group.slots;
-        let key = record_key(head)?;
-        if self.node.open_theirs(&key).await? {
-            match rc.watch_dht_values(key.clone(), None, None, None).await {
-                Ok(true) => {}
-                _ => status("a member's record could not be watched; relying on polling"),
-            }
-        }
-        let Some(value) =
-            retry("read member header", || async { rc.get_dht_value(key.clone(), 0, true).await })
-                .await?
-        else {
-            return Ok(());
-        };
-        let expect = Expect {
-            slots,
-            sent: self.group.next_seq.saturating_sub(1),
-            group: Some(&self.group.head),
-        };
-        let header = peer_header(&self.node.api, value.data(), &expect, Some((&self.group, head)))?;
-        let last = self.group.members.get(head).or_else(|| self.group.old.get(head));
-        let last = last.map_or(0, |m| m.header_count);
-        let vouched = check_vouched(&self.node.api, &self.group, head, value.data(), last)?;
-        if vouched > last {
-            if let Some(member) = self.group.member_mut(head) {
-                member.header_count = vouched;
-            }
-        }
-        if head == self.group.admin {
-            let listed = &header.listed;
-            if listed.removed.contains(&self.group.head) {
-                self.removed = true;
-                self.node.once("you were removed from this group; nothing new will arrive".into());
-            }
-            self.moved = listed.moved.is_some();
-            if listed.ignored > 0 {
-                status(format!(
-                    "{} members listed by the group's creator were left out: their records cannot be used",
-                    listed.ignored
-                ));
-            }
-            for entry in &listed.members {
-                if let Some(was) = &entry.w {
-                    followed.extend(self.group.old.keys().filter(|o| head_tag(o) == *was).cloned());
-                }
-                // Never a record of ours, and nobody twice under two spellings
-                let ours = record_key(&entry.h).is_ok_and(|key| self.node.profile.is_ours(&key));
-                let known = self.group.members.keys().any(|h| same_record(h, &entry.h));
-                if !ours && !known && !same_record(&entry.h, &self.group.head) {
-                    status(format!("{} is in the group", entry.n));
-                    self.group.members.insert(
-                        entry.h.clone(),
-                        Member {
-                            name: entry.n.clone(),
-                            was: entry.w.clone(),
-                            ..Default::default()
-                        },
-                    );
-                    queue.push_back(entry.h.clone());
-                }
-            }
-        }
-        if head == self.group.admin {
-            let everyone = self.group.members.iter().chain(&self.group.old);
-            let known = everyone
-                .flat_map(|(h, m)| std::iter::once(head_tag(h)).chain(m.was.clone()))
-                .collect();
-            let own = self.group.own_tags();
-            let Listed { epoch, writers, .. } = &header.listed;
-            let gid = self.group.gid.clone();
-            if self.group.keys.divide(&gid, *epoch, writers, &known, &own) {
-                self.save()?;
-            }
-        }
-        let current = self.group.members.contains_key(head);
-        let Some(member) = self.group.member_mut(head) else { return Ok(()) };
-        let tags: Vec<String> = std::iter::once(head_tag(head)).chain(member.was.clone()).collect();
-        // A record the member moved to starts at the number they had reached
-        member.seen.raise(header.first - 1);
-        member.acked = member.acked.max(header.ack);
-        let name = member.name.clone();
-        let mut leaves = header.left && current && !member.left;
-        let mut closed = 0;
-        // Only what the member still keeps is fetched; the rest is counted
-        // as lost below, without going through the numbers one by one
-        let wanted = header.wanted(&member.seen, slots);
-        for batch in wanted.chunks(FETCH_BATCH) {
-            let fetched = self.node.fetch(&key, 0, slots, &header, batch).await?;
-            for (&seq, value) in batch.iter().zip(fetched) {
-                let Some(value) = value else { continue };
-                let sealed: AnyResult<GroupMessage> = serde_json::from_slice(value.data())
-                    .map_err(Into::into)
-                    .and_then(|m: GroupMessage| match m.gk == 2 && tags.contains(&m.w) {
-                        true => Ok(m),
-                        false => Err("not sealed with the keys of its writer".into()),
-                    });
-                if let Ok(sealed) = &sealed {
-                    match self.standing(head, sealed.e) {
-                        Standing::Here => {}
-                        Standing::Ahead => {
-                            // Its keys are on their way: read when they are here
-                            leaves = false;
-                            followed.retain(|h| h != head);
-                            continue;
-                        }
-                        Standing::Before | Standing::Missed => {
-                            closed += 1;
-                            if let Some(member) = self.group.member_mut(head) {
-                                member.seen.insert(seq);
-                            }
-                            continue;
-                        }
-                    }
-                }
-                let opened = sealed.and_then(|sealed| {
-                    let Group { keys, gid, .. } = &mut self.group;
-                    let vld0 = Vld0(&self.node.api);
-                    let plain = keys.open(&vld0, gid, &head_tag(head), seq, &sealed)?;
-                    Ok(serde_json::from_slice::<Message>(&plain)?)
-                });
-                match opened {
-                    Ok(msg) if msg.seq == seq => {
-                        if let Some(member) = self.group.member_mut(head) {
-                            member.seen.insert(seq);
-                        }
-                        let lag = now_ms().saturating_sub(msg.ts);
-                        if !silent(&msg, &name) {
-                            let text = shown(&self.node, &msg, None);
-                            say(format!(
-                                "< {name}: {text}    [#{seq} via dht, {lag} ms after sending]"
-                            ));
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(e) => {
-                        // Counted as received, as in a conversation: said
-                        // once, and it does not hold back what follows
-                        status(format!("unreadable message #{seq} from {name}: {e}"));
-                        if let Some(member) = self.group.member_mut(head) {
-                            member.seen.insert(seq);
-                        }
-                    }
-                }
-            }
-        }
-        let lost = match self.group.member_mut(head) {
-            Some(member) => header.settle(&mut member.seen, slots),
-            None => 0,
-        };
-        if lost > 0 {
-            status(format!("{lost} older messages from {name} are no longer available"));
-        }
-        if closed > 0 {
-            status(format!(
-                "{closed} messages from {name} were written with keys you were not given"
-            ));
-        }
-        if let Some(member) = self.group.member_mut(head) {
-            let floor = member.seen.floor;
-            if leaves {
-                // After their last messages, which were just read
-                member.left = true;
-                status(format!("{name} left the group"));
-            }
-            self.group.keys.tidy(&tags, floor);
-        }
-        Ok(())
-    }
-
-    /// How the epoch of a message in the record `head` stands to our keys.
-    /// One that the creator's header does not name either is not waited for
-    /// for ever: only the creator makes epochs.
-    fn standing(&mut self, head: &str, epoch: u64) -> Standing {
-        let standing = self.group.keys.standing(epoch);
-        if standing != Standing::Ahead || epoch <= self.group.keys.told {
-            return standing;
-        }
-        let since = self.ahead.entry((head.to_owned(), epoch)).or_insert_with(Instant::now);
-        if since.elapsed() < AHEAD_LIMIT {
-            standing
-        } else {
-            Standing::Missed
-        }
-    }
-
-    async fn send(&mut self, text: &str) -> AnyResult<()> {
-        self.send_msg(text, None).await
-    }
-
-    async fn send_msg(&mut self, text: &str, m: Option<Media>) -> AnyResult<()> {
-        let seq = self.group.next_seq;
-        let slots = self.group.slots;
-        let msg = Message {
-            seq,
-            ts: now_ms(),
-            text: text.to_owned(),
-            g: None,
-            m,
-            x: None,
-            d: None,
-            p: None,
-            r: None,
-            re: None,
-            rx: None,
-        };
-        if !self.group.keys.can_write() {
-            return Err("the group's creator has not let you in yet, or not sent new keys: \
-                        they have to be online once"
-                .into());
-        }
-        // On a copy: a message that is not sent uses up no key
-        let mut keys = self.group.keys.clone();
-        let (gid, head) = (&self.group.gid, head_tag(&self.group.head));
-        let plain = serde_json::to_vec(&msg)?;
-        let bytes =
-            serde_json::to_vec(&keys.seal(&Vld0(&self.node.api), gid, &head, seq, &plain)?)?;
-        if bytes.len() > max_value_single(slots) {
-            return Err("message too long for a group".into());
-        }
-        // With nobody else in the group yet, nothing needs keeping
-        let acked = self.group.members.values().map(|m| m.acked).min().unwrap_or(u64::MAX);
-        let extra = self.node.place(&mut self.group.spill, seq, slots, acked).await?;
-        self.group.next_seq = seq + 1;
-        keys.tidy(&self.group.own_tags(), seq);
-        self.group.keys = keys;
-        self.save()?;
-        let started = Instant::now();
-        let rc = self.node.rc.clone();
-        let (key, subkey) = (extra.unwrap_or_else(|| self.key.clone()), page_slot(seq, slots));
-        retry("store message", || async {
-            rc.set_dht_value(key.clone(), subkey, bytes.clone(), None).await
-        })
-        .await?;
-        self.write_header().await?;
-        if key != self.key {
-            self.node.flush(&key, "message").await;
-        }
-        self.node.flush(&self.key, "message").await;
-        status(format!("#{seq} stored in DHT in {} ms", started.elapsed().as_millis()));
-        Ok(())
-    }
-
-    async fn run(mut self) -> AnyResult<Self> {
-        if self.ours() && self.group.keys.worn(now_ms().saturating_sub(EPOCH_AGE_MS)) {
-            self.renew_epoch().await?;
-        }
-        self = self.ready().await?;
-        let others: Vec<&str> = self.group.members.values().map(|m| m.name.as_str()).collect();
-        status(format!("group {} with: {}", self.name, others.join(", ")));
-        status("ready; type a message and press enter (ctrl-c to quit)");
-        let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
-        let mut stdin_open = true;
-        let mut poll = tokio::time::interval(POLL_INTERVAL);
-        poll.tick().await;
-        let ctrl_c = tokio::signal::ctrl_c();
-        tokio::pin!(ctrl_c);
-        loop {
-            tokio::select! {
-                line = lines.next_line(), if stdin_open => match line? {
-                    Some(text) if !text.trim().is_empty() => {
-                        if let Err(e) = self.send(text.trim()).await {
-                            status(format!("send failed: {e}"));
-                        }
-                    }
-                    Some(_) => {}
-                    None => stdin_open = false,
-                },
-                update = self.node.updates.recv() => match update {
-                    Some(VeilidUpdate::AppCall(call)) => {
-                        let _ = self.node.api.app_call_reply(call.id(), b"ok".to_vec()).await;
-                    }
-                    Some(VeilidUpdate::ValueChange(change))
-                        if self.group.members.keys().any(|h| same_record(h, &change.key.to_string())) =>
-                    {
-                        status("a member's record changed");
-                        if let Err(e) = self.sync().await {
-                            status(format!("sync failed: {e}"));
-                        }
-                    }
-                    Some(_) => {}
-                    None => break,
-                },
-                _ = poll.tick() => {
-                    if let Err(e) = self.sync().await {
-                        status(format!("sync failed: {e}"));
-                    }
-                }
-                _ = &mut ctrl_c => {
-                    status("shutting down");
-                    break;
-                }
-            }
-            if self.mail_due() {
-                self = self.fetch_mail().await?;
-                if let Err(e) = self.sync().await {
-                    status(format!("sync failed: {e}"));
-                }
-            }
-        }
-        Ok(self)
-    }
-
-    /// Creator: change the keys of the group's messages.
-    async fn renew_epoch(&mut self) -> AnyResult<()> {
-        self.save()?;
-        self.node.new_epoch(&self.name).await?;
-        self.group = self.node.profile.groups[&self.name].clone();
-        Ok(())
-    }
-
-    /// For a profile that was put back from an older copy: go on from the
-    /// number our messages had reached, and get new keys.
-    async fn renew(mut self) -> AnyResult<Self> {
-        let rc = self.node.rc.clone();
-        let key = self.key.clone();
-        let stored =
-            retry("read header", || async { rc.get_dht_value(key.clone(), 0, true).await }).await?;
-        let mut told = 0;
-        if let Some(stored) = stored {
-            let own = self.group.head.clone();
-            // Only what a member sealed: a relay can write the record as well
-            if check_vouched(&self.node.api, &self.group, &own, stored.data(), 0)? == 0 {
-                return Err("our record on the network is not as we wrote it".into());
-            }
-            let header: Header = serde_json::from_slice(stored.data())?;
-            let private = header_private(&self.node.api, &self.group, &own, &header);
-            if private.moved.is_some() {
-                return Err("the group moved since: ask to be invited again".into());
-            }
-            told = check_listed(private).epoch;
-            let Group { next_seq, spill, slots, .. } = &mut self.group;
-            if carry_on_outbox(next_seq, spill, *slots, &header) {
-                status(format!("carrying on from message #{next_seq}"));
-            }
-        }
-        self.group.keys = GroupKeys::default();
-        self.group.keys.told = told;
-        if self.ours() {
-            self.renew_epoch().await?;
-            self.mail = None;
-            return self.ready().await;
-        }
-        self.save()?;
-        let creator = {
-            let mut contacts = self.node.profile.contacts.iter();
-            let found = contacts.find(|(n, c)| from_creator(&self.group, &c.id, n));
-            found.map(|(n, _)| n.clone()).ok_or("the group's creator is not among your contacts")?
-        };
-        let (name, gid) = (self.name.clone(), self.group.gid.clone());
-        let node = visit(self.close().await, &creator, Some(&gid)).await;
-        if node.profile.groups.get(&name).is_some_and(|g| g.keys.behind()) {
-            status(format!("asked {creator} for new keys; they come once {creator} is online"));
-        }
-        Self::open(node, &name).await
-    }
-
-    async fn close(self) -> Node {
-        self.node.flush(&self.key, "group").await;
-        self.node.close_opened().await;
-        self.node
-    }
-}
-
 #[tokio::main]
 async fn main() {
     let code = match run().await {
@@ -6284,8 +4686,7 @@ async fn run() -> AnyResult<()> {
         for (name, g) in &profile.groups {
             // The names of members are the creator's, and a group's own
             // name was its creator's choice too
-            let members: Vec<String> = g.members.values().map(|m| clean(&m.name)).collect();
-            println!("{}\tgroup with {}", clean(name), members.join(", "));
+            println!("{}\tgroup with {}", clean(name), clean(&g.listing().join(", ")));
         }
         return Ok(());
     }
@@ -6376,13 +4777,14 @@ async fn run() -> AnyResult<()> {
         }
         Command::Chat { name } if node.profile.groups.contains_key(name) => {
             let chat = GroupChat::open(node, name).await?;
-            tell_owed(chat.run().await?.close().await).await.shutdown().await;
+            tell_invited(chat.run().await?.close().await).await.shutdown().await;
             Ok(())
         }
         Command::Send { name, text, picture, file } if node.profile.groups.contains_key(name) => {
-            match GroupChat::open(node, name).await?.ready().await {
-                Ok(mut chat) => {
-                    let r = match attach(&chat.node, picture, file, None).await {
+            let mut chat = GroupChat::open(node, name).await?;
+            match chat.sync().await {
+                Ok(()) => {
+                    let r = match attach(chat.node(), picture, file, None).await {
                         Ok(m) => chat.send_msg(text, m).await,
                         Err(e) => Err(e),
                     };
@@ -6403,12 +4805,14 @@ async fn run() -> AnyResult<()> {
             }
             Err(e) => Err(e),
         },
-        Command::GroupCreate { name, contacts } => create_group(node, name, contacts).await,
-        Command::GroupRemove { name, member } => remove_member(node, name, member).await,
+        Command::GroupCreate { .. }
+        | Command::GroupInvite { .. }
+        | Command::GroupRemove { .. }
+        | Command::GroupAdmin { .. } => group_command(node, &cli.command).await,
         Command::Chat { name } => match Chat::open(node, name).await {
             Ok(mut chat) => {
                 let r = chat.run().await;
-                tell_owed(chat.close().await).await.shutdown().await;
+                tell_invited(chat.close().await).await.shutdown().await;
                 r
             }
             Err(e) => Err(e),
@@ -6445,9 +4849,7 @@ async fn run() -> AnyResult<()> {
             Err(e) => Err(e),
         },
         Command::Renew { name } if node.profile.groups.contains_key(name) => {
-            let chat = GroupChat::open(node, name).await?.renew().await?;
-            chat.close().await.shutdown().await;
-            Ok(())
+            group_command(node, &cli.command).await
         }
         Command::Renew { name } => match Chat::open(node, name).await {
             Ok(mut chat) => {
@@ -6629,111 +5031,6 @@ async fn attach(
         m.f = Some(safe_name(&path.file_name().unwrap_or_default().to_string_lossy()));
     }
     Ok(Some(m))
-}
-
-/// Create a group and send its invitation to each contact over their conversation.
-async fn remove_member(mut node: Node, name: &str, who: &str) -> AnyResult<()> {
-    let told = match node.rotate_group(name, who).await {
-        Ok(told) => told,
-        Err(e) => {
-            node.shutdown().await;
-            return Err(e);
-        }
-    };
-    status(format!("removed {who} from {name}; the group moved to new keys"));
-    node.close_opened().await;
-    let group = node.profile.groups[name].clone();
-    for contact in &told {
-        let mut chat = Chat::open(node, contact).await?;
-        let ctl = GroupCtl {
-            t: "move".into(),
-            gid: group.gid.clone(),
-            name: group.title.clone(),
-            admin: group.head.clone(),
-            slots: group.slots,
-            key: group.key.clone(),
-            ..Default::default()
-        };
-        let sent = match chat.sync().await {
-            Ok(()) => match chat.send_msg("", Some(ctl), None).await {
-                Ok(()) => chat.pay_owed().await,
-                Err(e) => Err(e),
-            },
-            Err(e) => Err(e),
-        };
-        match sent {
-            Ok(()) => status(format!("told {contact} about the new keys")),
-            Err(e) => status(format!("could not tell {contact}: {e}")),
-        }
-        node = chat.close().await;
-    }
-    node.shutdown().await;
-    Ok(())
-}
-
-async fn create_group(mut node: Node, name: &str, contacts: &[String]) -> AnyResult<()> {
-    let missing = contacts.iter().find(|c| !node.profile.contacts.contains_key(*c));
-    let prepared = match missing {
-        Some(c) => Err(format!("no contact named {c}").into()),
-        None => node.create_group(name).await,
-    };
-    if let Err(e) = prepared {
-        node.shutdown().await;
-        return Err(e);
-    }
-    node.close_opened().await;
-    let group = node.profile.groups[name].clone();
-    for contact in contacts {
-        let mut chat = Chat::open(node, contact).await?;
-        let invite = GroupCtl {
-            t: "invite".into(),
-            gid: group.gid.clone(),
-            name: group.title.clone(),
-            admin: group.head.clone(),
-            slots: group.slots,
-            key: group.key.clone(),
-            ..Default::default()
-        };
-        let conversation = chat.contact.id.clone();
-        if let Some(g) = chat.node.profile.groups.get_mut(name) {
-            g.invited.insert(conversation, contact.clone());
-        }
-        let sent = match chat.sync().await {
-            Ok(()) => chat.send_msg("", Some(invite), None).await,
-            Err(e) => Err(e),
-        };
-        match sent {
-            Ok(()) => status(format!("invited {contact} to {name}")),
-            Err(e) => status(format!("could not invite {contact}: {e}")),
-        }
-        node = chat.close().await;
-    }
-    node.shutdown().await;
-    Ok(())
-}
-
-#[cfg(test)]
-mod move_tests {
-    use super::*;
-
-    #[test]
-    fn group_values_are_bound_as_in_the_app() {
-        // The same value as app/test/group_move_test.dart
-        assert_eq!(
-            String::from_utf8(group_aad("gid1", "VLD0:abc:def", "m")).unwrap(),
-            "kast-group|m|gid1|7e43d17e327a7e55"
-        );
-    }
-
-    #[test]
-    fn tags_and_proofs_match_the_app() {
-        // The same values as app/test/group_move_test.dart
-        assert_eq!(head_tag("VLD0:abc:def"), "7e43d17e327a7e55");
-        assert_eq!(
-            move_proof("VLD0:abc:def"),
-            "461322c03dfccfb405d833da0c0a9b2714700d03791002f68c39f754c9c42543"
-        );
-    }
 }
 
 #[cfg(test)]
@@ -7488,18 +5785,7 @@ mod header_tests {
     /// have sent `sent` messages.
     fn side(stored: &serde_json::Value, sent: u64) -> AnyResult<PeerHeader> {
         let header: Header = serde_json::from_slice(stored.to_string().as_bytes())?;
-        check_header(header, HeaderPrivate::default(), &Expect { slots: 128, sent, group: None })
-    }
-
-    /// Check a group member's header, as stored, with our head record `own`.
-    fn member(
-        stored: &serde_json::Value,
-        private: HeaderPrivate,
-        own: &str,
-        sent: u64,
-    ) -> AnyResult<PeerHeader> {
-        let header: Header = serde_json::from_slice(stored.to_string().as_bytes())?;
-        check_header(header, private, &Expect { slots: 128, sent, group: Some(own) })
+        check_header(header, &Expect { slots: 128, sent })
     }
 
     fn plain() -> serde_json::Value {
@@ -7516,7 +5802,7 @@ mod header_tests {
     fn a_header_as_both_clients_write_it_is_taken() {
         let header = side(&plain(), 2).unwrap();
         assert_eq!((header.next, header.ack, header.main, header.first), (5, 2, Some(0), 1));
-        assert!(header.route.is_none() && header.pages.is_empty() && !header.left);
+        assert!(header.route.is_none() && header.pages.is_empty());
         // With pages and a route, and fields this version does not know
         let mut stored = with("pages", json!({"1": record(1), "2": record(2)}));
         stored["route"] = json!("AAEC");
@@ -7556,10 +5842,6 @@ mod header_tests {
             ("pages", json!({"1": 5})),
             ("route", json!(7)),
             ("id", json!(null)),
-            ("left", json!("yes")),
-            ("first", json!("1")),
-            ("acks", json!({"a": -1})),
-            ("acks", json!([1])),
             ("v", json!(300)),
         ] {
             assert!(side(&with(field, value.clone()), 2).is_err(), "{field}: {value}");
@@ -7575,14 +5857,6 @@ mod header_tests {
         assert!(side(&plain(), 2).is_ok());
         assert!(side(&plain(), 1).is_err());
         assert!(side(&with("ack", json!(u64::MAX)), 1_000_000).is_err());
-        // In a group, the confirmation is the one for our own head record
-        let own = record(9);
-        let stored =
-            json!({"v": 3, "next": 5, "main": 0, "acks": {own.clone(): 4, record(8): 900}});
-        assert_eq!(member(&stored, HeaderPrivate::default(), &own, 4).unwrap().ack, 4);
-        assert!(member(&stored, HeaderPrivate::default(), &own, 3).is_err());
-        // Another member's record says nothing about ours
-        assert_eq!(member(&stored, HeaderPrivate::default(), &record(7), 0).unwrap().ack, 0);
     }
 
     #[test]
@@ -7641,167 +5915,15 @@ mod header_tests {
     }
 
     #[test]
-    fn a_group_header_is_checked_too() {
-        let own = record(9);
-        let stored =
-            |first: serde_json::Value| json!({"v": 3, "next": 50, "main": 0, "first": first});
-        let none = HeaderPrivate::default;
-        assert_eq!(member(&stored(json!(40)), none(), &own, 0).unwrap().first, 40);
-        assert_eq!(member(&stored(json!(50)), none(), &own, 0).unwrap().first, 50);
-        assert!(member(&stored(json!(51)), none(), &own, 0).is_err());
-        assert!(member(&stored(json!(0)), none(), &own, 0).is_err());
-        assert!(member(&stored(json!(u64::MAX)), none(), &own, 0).is_err());
-        let left = json!({"v": 3, "next": 2, "main": 0, "left": true});
-        assert!(member(&left, none(), &own, 0).unwrap().left);
-        // A record with a number of subkeys this client cannot work with
+    fn a_record_of_a_size_we_cannot_work_with_is_refused() {
         let header: Header = serde_json::from_value(plain()).unwrap();
-        let expect = Expect { slots: 1, sent: 2, group: None };
-        assert!(check_header(header, none(), &expect).is_err());
-    }
-
-    #[test]
-    fn the_epoch_a_creator_names_is_checked() {
-        let said = |ep: serde_json::Value| {
-            let private: HeaderPrivate = serde_json::from_value(json!({ "ep": ep })).unwrap();
-            check_listed(private)
-        };
-        let tag = head_tag(&record(1));
-        let good = said(json!({"e": 7, "w": [tag, "no tag", tag]}));
-        assert_eq!((good.epoch, good.writers.len()), (7, 1));
-        assert!(good.writers.contains(&tag));
-        assert_eq!(said(json!({"e": 0, "w": [tag]})).epoch, 0);
-        assert_eq!(said(json!({"e": MAX_HEADER_COUNT + 1, "w": [tag]})).epoch, 0);
-    }
-
-    #[test]
-    fn a_new_epoch_is_owed_to_every_member() {
-        let mut group: Group = serde_json::from_value(json!({
-            "gid": "g", "title": "team", "head": record(1), "head_owner": "", "slots": 128,
-            "next_seq": 1, "admin": record(1),
-            "members": {record(2): {"name": "ann"}, record(4): {"name": "gone", "left": true}},
-            "old": {record(3): {"name": "bob"}},
-        }))
-        .unwrap();
-        let contact = |id: &str| {
-            json!({"id": id, "record": record(10), "writer": "", "side": 0, "identity": "",
-                   "next_seq": 1})
-        };
-        let contacts: BTreeMap<String, Contact> = serde_json::from_value(
-            json!({"ann": contact("a"), "bob": contact("b"), "gone": contact("c")}),
-        )
-        .unwrap();
-        group.make_epoch(&contacts).unwrap();
-        let first = group.keys.newest();
-        assert!(group.keys.can_write() && first > 0);
-        assert_eq!(group.keys.owed[0].to, ["a", "b"].map(String::from).into());
-        let mut writers = [1, 2, 3].map(|n| head_tag(&record(n)));
-        writers.sort();
-        assert_eq!(group.keys.writers(), writers);
-        // Kept as the profile is, and always further on
-        let mut group: Group =
-            serde_json::from_str(&serde_json::to_string(&group).unwrap()).unwrap();
-        group.make_epoch(&contacts).unwrap();
-        assert!(group.keys.newest() > first && group.keys.owed.len() == 2);
-    }
-
-    #[test]
-    fn a_joining_head_must_be_a_record_nobody_has() {
-        let group: Group = serde_json::from_value(json!({
-            "gid": "g", "title": "team", "head": record(1), "head_owner": "", "slots": 128,
-            "next_seq": 1, "admin": record(1),
-            "members": {record(2): {"name": "ann"}},
-            "old": {record(3): {"name": "bob"}},
-            "removed": [record(4)],
-        }))
-        .unwrap();
-        let profile: Profile = serde_json::from_value(json!({
-            "contacts": {"ann": {
-                "id": "c", "record": record(10), "writer": "", "side": 0, "identity": "",
-                "next_seq": 1,
-                "spill": {"main": 0, "pages": {"1": {"key": record(11), "owner": ""}}},
-            }},
-            "groups": {"team": group.clone(), "other": {
-                "gid": "h", "title": "other", "head": record(12), "head_owner": "", "slots": 128,
-                "next_seq": 1, "admin": record(20),
-                "spill": {"main": 0, "pages": {"3": {"key": record(13), "owner": ""}}},
-            }},
-        }))
-        .unwrap();
-        assert!(joining_head(&profile, &group, &record(50)).is_ok());
-        // Not a record key, or one in a spelling of its own
-        for head in ["", "x", "VLD0:AAAA", record(50).strip_prefix("VLD0:").unwrap()] {
-            assert!(joining_head(&profile, &group, head).is_err(), "{head:?}");
-        }
-        // Our own head here, a member's, one from before a move, a removed
-        // member's; then our records elsewhere: a conversation, its extra
-        // page, our head in another group and its extra page
-        for taken in [1, 2, 3, 4, 10, 11, 12, 13] {
-            assert!(joining_head(&profile, &group, &record(taken)).is_err(), "{taken}");
-            // Nor under the same record's other spelling
-            let bare = record(taken).rsplit_once(':').unwrap().0.to_owned();
-            assert!(joining_head(&profile, &group, &bare).is_err(), "{taken} bare");
-        }
-        // The creator of another group is nothing of ours
-        assert!(joining_head(&profile, &group, &record(20)).is_ok());
-    }
-
-    #[test]
-    fn a_move_is_taken_only_from_the_creators_conversation() {
-        let key = data_encoding::BASE64.encode(&[5u8; 32]);
-        let joined = |via: Option<&str>| -> Group {
-            serde_json::from_value(json!({
-                "gid": "g", "title": "team", "head": record(1), "head_owner": "", "slots": 128,
-                "next_seq": 1, "admin": record(2), "key": key, "via": via,
-                "members": {record(2): {"name": "ann"}, record(3): {"name": "bob"}},
-            }))
-            .unwrap()
-        };
-        // The conversation the invitation came over, whatever it is called
-        let group = joined(Some("conv-ann"));
-        assert!(from_creator(&group, "conv-ann", "ann"));
-        assert!(from_creator(&group, "conv-ann", "renamed"));
-        // Another member, who knows the group's id and its key as well
-        assert!(!from_creator(&group, "conv-bob", "bob"));
-        assert!(!from_creator(&group, "conv-bob", "ann"));
-        // A group joined with an earlier version: by the creator's entry
-        let before = joined(None);
-        assert!(from_creator(&before, "conv-ann", "ann"));
-        assert!(!from_creator(&before, "conv-bob", "bob"));
-        // Nobody moves a group of ours
-        let mut ours = joined(Some("conv-ann"));
-        ours.admin = ours.head.clone();
-        assert!(!from_creator(&ours, "conv-ann", "ann"));
-
-        let profile = Profile::default();
-        let ctl = |admin: String, key: Option<&str>| GroupCtl {
-            t: "move".into(),
-            gid: "g".into(),
-            admin,
-            key: key.map(str::to_owned),
-            ..Default::default()
-        };
-        assert!(check_move(&profile, &group, &ctl(record(9), Some(&key))).is_ok());
-        // To a record that is not one, is ours, or is a member's
-        for admin in [String::new(), "x".into(), record(1), record(2), record(3)] {
-            assert!(check_move(&profile, &group, &ctl(admin, Some(&key))).is_err());
-        }
-        // To no key, or to something that is not a key
-        assert!(check_move(&profile, &group, &ctl(record(9), None)).is_err());
-        assert!(check_move(&profile, &group, &ctl(record(9), Some("AAAA"))).is_err());
-        assert!(check_move(&profile, &group, &ctl(record(9), Some("not base64"))).is_err());
-        // A group from before keys may move without one
-        let mut keyless = joined(Some("conv-ann"));
-        keyless.key = None;
-        assert!(check_move(&profile, &keyless, &ctl(record(9), None)).is_ok());
-        assert!(check_move(&profile, &keyless, &ctl(record(9), Some(&key))).is_ok());
-        // What an earlier version stored still loads, and says nothing new
-        let stored = serde_json::to_value(&before).unwrap();
-        assert!(stored.get("via").is_none());
+        assert!(check_header(header, &Expect { slots: 1, sent: 2 }).is_err());
     }
 
     #[test]
     fn an_invitation_is_checked_and_kept_for_the_user_to_answer() {
-        let key = data_encoding::BASE64.encode(&[5u8; 32]);
+        let key =
+            |n: u8| PublicKey::new(CRYPTO_KIND_VLD0, BarePublicKey::new(&[n; 32])).to_string();
         let profile: Profile = serde_json::from_value(json!({
             "contacts": {"ann": {
                 "id": "c", "record": record(10), "writer": "", "side": 0, "identity": "",
@@ -7816,29 +5938,30 @@ mod header_tests {
                 t: "invite".into(),
                 gid: "Zm9vYmFyYmF6cXV4".into(),
                 name: "Family chat".into(),
-                admin: record(2),
+                creator: key(1),
+                by: key(2),
+                head: record(2),
                 slots: 128,
-                key: Some(key.clone()),
                 ..Default::default()
             };
             change(&mut ctl);
-            check_invite(&profile, &ctl)
+            groups::check_invite(&profile, &ctl)
         };
         let invite = ctl(&|_| {}).unwrap();
         assert_eq!((invite.name.as_str(), invite.title.as_str()), ("Family-chat", "Family chat"));
-        assert_eq!((invite.slots, invite.admin.clone()), (128, record(2)));
-        // As the first versions sent it: no size, and no key
-        assert_eq!(ctl(&|c| c.slots = 0).unwrap().slots, GROUP_SLOTS);
-        assert_eq!(ctl(&|c| c.key = None).unwrap().key, None);
+        assert_eq!((invite.slots, invite.head.clone()), (128, record(2)));
+        // As earlier versions sent it: without the keys of its creator and
+        // of whoever invites
+        assert!(ctl(&|c| c.creator.clear()).is_err());
+        assert!(ctl(&|c| c.by = "VLD0:AAAA".into()).is_err());
         // A size no record of a group has
-        for slots in [1, 513, 4096, u16::MAX] {
+        for slots in [0, 1, 15, 513, 4096, u16::MAX] {
             assert!(ctl(&|c| c.slots = slots).is_err(), "{slots}");
         }
-        // A creator's record that is none, or is ours
-        for admin in [String::new(), "x".into(), record(10)] {
-            assert!(ctl(&|c| c.admin = admin.clone()).is_err(), "{admin}");
+        // A record that is none, or is ours
+        for head in [String::new(), "x".into(), record(10)] {
+            assert!(ctl(&|c| c.head = head.clone()).is_err(), "{head}");
         }
-        assert!(ctl(&|c| c.key = Some("AAAA".into())).is_err());
         for gid in ["", "a b", "../x", &"g".repeat(65)] {
             assert!(ctl(&|c| c.gid = gid.to_owned()).is_err(), "{gid}");
         }
@@ -7859,10 +5982,10 @@ mod header_tests {
         assert_eq!(keep_invite(&mut held, numbered(0)).unwrap().as_deref(), Some("Family-chat"));
         assert_eq!(keep_invite(&mut held, numbered(1)).unwrap().as_deref(), Some("Family-chat-2"));
         // Said again, with something else in it: one invitation still
-        let again = GroupInvite { admin: record(3), ..numbered(1) };
+        let again = GroupInvite { head: record(3), ..numbered(1) };
         assert_eq!(keep_invite(&mut held, again).unwrap(), None);
         assert_eq!(held.len(), 2);
-        assert_eq!((held[1].name.as_str(), held[1].admin.clone()), ("Family-chat-2", record(3)));
+        assert_eq!((held[1].name.as_str(), held[1].head.clone()), ("Family-chat-2", record(3)));
         for n in 2..MAX_INVITES {
             assert!(keep_invite(&mut held, numbered(n)).unwrap().is_some());
         }
@@ -7946,56 +6069,6 @@ mod header_tests {
         assert!(check_code(&known("other", record(1)), &code(plain())).is_err());
         assert!(check_code(&known("other", bare), &code(plain())).is_err());
         assert!(check_code(&known("other", record(9)), &code(plain())).is_ok());
-    }
-
-    #[test]
-    fn unusable_members_are_left_out_not_fatal() {
-        let entry = |h: &str, n: &str, w: Option<&str>| MemberEntry {
-            h: h.to_owned(),
-            n: n.to_owned(),
-            w: w.map(str::to_owned),
-        };
-        let long = "x".repeat(500);
-        let private = HeaderPrivate {
-            members: vec![
-                entry(&record(1), "ann", Some("0123456789abcdef")),
-                entry("not a record", "bad", None),
-                entry(&record(1), "ann again", None),
-                entry(&record(2), &long, Some("not a tag")),
-                entry(&record(3), "\u{7}\n", None),
-            ],
-            name: Some("team".into()),
-            removed: vec![record(4), "rubbish".into()],
-            moved: Some("zz".into()),
-            ..Default::default()
-        };
-        let stored = json!({"v": 3, "next": 1});
-        let listed = member(&stored, private, &record(9), 0).unwrap().listed;
-        let names: Vec<&str> = listed.members.iter().map(|m| m.n.as_str()).collect();
-        assert_eq!(names, ["ann", &long[..MAX_NAME], "?"]);
-        assert_eq!(listed.ignored, 2);
-        assert_eq!(listed.members[0].w.as_deref(), Some("0123456789abcdef"));
-        assert_eq!(listed.members[1].w, None);
-        assert_eq!(listed.removed, vec![record(4)]);
-        assert_eq!(listed.moved, None);
-        // More members than a group may have
-        let crowd = HeaderPrivate {
-            members: (0..=255u8)
-                .flat_map(|a| [(a, 0u8), (a, 1)])
-                .map(|(a, b)| {
-                    let mut raw = [a; 32];
-                    raw[0] = b;
-                    let key = RecordKey::new(
-                        CRYPTO_KIND_VLD0,
-                        BareRecordKey::new(BareOpaqueRecordKey::new(&raw), None),
-                    );
-                    entry(&key.to_string(), "m", None)
-                })
-                .collect(),
-            ..Default::default()
-        };
-        let listed = member(&stored, crowd, &record(9), 0).unwrap().listed;
-        assert_eq!((listed.members.len(), listed.ignored), (MAX_MEMBERS, 512 - MAX_MEMBERS));
     }
 
     fn header(next: u64, main: Option<u64>, pages: &[u64]) -> PeerHeader {
@@ -8991,29 +7064,6 @@ mod signed_header_tests {
     }
 
     #[test]
-    fn the_text_a_group_header_vouches_for_is_the_same_as_the_apps() {
-        // The app has these same cases
-        let header = Header {
-            v: 3,
-            next: 42,
-            main: Some(2),
-            pages: [(10, "VLD0:QQQQ:FFFF".to_owned()), (3, "VLD0:PPPP:EEEE".to_owned())].into(),
-            acks: [("VLD0:BBBB:EEEE".to_owned(), 7), ("VLD0:AAAA:EEEE".to_owned(), 40)].into(),
-            first: Some(5),
-            left: true,
-            ..Default::default()
-        };
-        assert_eq!(
-            group_header_text("VLD0:HHHH:EEEE", 1766700000000, &header),
-            "kast-g1|VLD0:HHHH|1766700000000|42|2|\
-             3=VLD0:PPPP:EEEE,10=VLD0:QQQQ:FFFF|\
-             VLD0:AAAA:EEEE=40,VLD0:BBBB:EEEE=7|5|1"
-        );
-        let bare = Header { v: 3, next: 1, ..Default::default() };
-        assert_eq!(group_header_text("VLD0:HHHH", 5, &bare), "kast-g1|VLD0:HHHH|5|1||||1|0");
-    }
-
-    #[test]
     fn a_header_count_is_never_the_same_twice() {
         let a = next_header_count();
         let b = next_header_count();
@@ -9050,8 +7100,8 @@ mod key_tests {
             "sa": contact.keys.answer.clone(),
         });
         let header: Header = serde_json::from_value(header).unwrap();
-        let expect = Expect { slots: 128, sent: 0, group: None };
-        check_header(header, HeaderPrivate::default(), &expect).unwrap()
+        let expect = Expect { slots: 128, sent: 0 };
+        check_header(header, &expect).unwrap()
     }
 
     /// Give two sides keys, as an invite and its acceptance do.

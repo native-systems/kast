@@ -194,8 +194,8 @@ client in `src/` (Rust) and the relay in `relay/` (Rust).
 - **Not audited.** See above, and [SECURITY.md](SECURITY.md#known-gaps).
 - **Groups recover slowly from a key theft.** Every message has a key of its
   own, deleted once read, in conversations and in groups. But someone who
-  copied a group member's keys can follow the group until its creator's device
-  hands out new ones: about once a day, and only while it is online.
+  copied a group member's keys can follow each of the others until their
+  device makes new ones: about once a day, while they use the group.
 - **Heavy data use while connected**, about 7 MB a minute on screen. Staying
   connected in the background is realistic on Wi-Fi only.
 - **No push notifications.** In the default mode nothing is received, and
@@ -215,11 +215,11 @@ client in `src/` (Rust) and the relay in `relay/` (Rust).
   who stays away for more loses the oldest. How long the network keeps the
   records of a sender who stays offline has not been measured.
 - **Groups are simple.** An invitation waits until you join or decline it.
-  Only the creator adds and removes members, a group
-  holds about 20 people, and delivery takes seconds because it goes through
-  the DHT. Group messages are not signed one by one. New members, removals and new
-  keys all need the creator's device to be online, and someone who joins
-  cannot read what was written before. See
+  The creator and the admins they appoint add and remove members, a group
+  holds 32 people at most (tried with four), and delivery takes seconds
+  because it goes through the DHT. Group messages are not signed one by one.
+  A removal takes effect for each member when their device next comes online,
+  and someone who joins cannot read what was written before. See
   [SECURITY.md](SECURITY.md#groups).
 - **Pictures and files over Veilid are slow**, and stay in the network until
   it drops them. The app sends a picture as its pixels alone, without location

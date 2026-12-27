@@ -68,7 +68,8 @@ the **safety code** on both phones. It must be the same.
 - Voice calls work only between two people who share a relay, a small server
   one of them runs. Without one there is no call button.
 - Pictures and files are slow without a relay: a photo can take a minute.
-- Groups hold about 20 people, and only their creator adds or removes members.
+- Groups hold 32 people at most and were tried with four. Their creator, and the
+  admins the creator appoints, add and remove members.
 - Reactions and replies need this version on both sides.
 
 The full list is in the [README](../README.md#limits).

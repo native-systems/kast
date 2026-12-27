@@ -28,6 +28,7 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
@@ -38,6 +39,7 @@ import 'call.dart';
 import 'extra_layer.dart';
 import 'group_move.dart';
 import 'group_keys.dart';
+import 'group_roster.dart';
 import 'ratchet.dart';
 import 'ratchet_crypto.dart';
 import 'relay.dart';
@@ -489,11 +491,12 @@ class GroupInvite {
   GroupInvite({
     required this.gid,
     required this.title,
-    required this.admin,
+    required this.creator,
+    required this.by,
+    required this.head,
     required this.slots,
     required this.seq,
     required this.ts,
-    this.key,
   });
 
   /// Null if what was saved is not an invitation
@@ -509,9 +512,10 @@ class GroupInvite {
       return GroupInvite(
         gid: ctl.gid,
         title: ctl.title,
-        admin: ctl.admin,
+        creator: ctl.creator,
+        by: ctl.by,
+        head: ctl.head,
         slots: ctl.slots,
-        key: ctl.key,
         seq: seq,
         ts: ts,
       );
@@ -526,14 +530,15 @@ class GroupInvite {
   /// The group's name: one clean line
   final String title;
 
-  /// The creator's head record
-  final String admin;
+  /// The creator's key in the group, which all authority there comes from
+  final String creator;
 
-  /// Subkeys of each member's head record
+  /// The key of whoever invites, and their record
+  final String by;
+  final String head;
+
+  /// Subkeys of each member's record
   final int slots;
-
-  /// The group's key, base64
-  final String? key;
 
   /// The number of the contact's message that carried it, and its time
   final int seq;
@@ -542,9 +547,10 @@ class GroupInvite {
   Map<String, dynamic> toJson() => {
     'gid': gid,
     'name': title,
-    'admin': admin,
+    'creator': creator,
+    'by': by,
+    'head': head,
     'slots': slots,
-    'key': ?key,
     'seq': seq,
     'ts': ts,
   };
@@ -557,7 +563,7 @@ class PageRec {
   final String owner;
 }
 
-/// Another member of a group, identified by their head record
+/// Another member of a group, identified by their key in it
 class GroupMember implements SeenState {
   GroupMember({
     required this.head,
@@ -566,10 +572,11 @@ class GroupMember implements SeenState {
     this.acked = 0,
     this.left = false,
     this.via,
+    this.public,
     this.was,
     List<String> past = const [],
   }) : key = RecordKey.fromString(head),
-       tag = headTag(head),
+       tag = public == null ? headTag(head) : memberTag(public),
        past = [...past.skip(max(0, past.length - _mostPast))];
 
   factory GroupMember.fromJson(Map<String, dynamic> j) =>
@@ -580,23 +587,58 @@ class GroupMember implements SeenState {
           acked: (j['acked'] as int?) ?? 0,
           left: (j['left'] as bool?) ?? false,
           via: j['via'] as String?,
+          public: j['public'] as String?,
           was: j['was'] as String?,
           past: ((j['past'] as List?) ?? const []).whereType<String>().toList(),
         )
         ..seenExtra.addAll(((j['seen_extra'] as List?) ?? []).whereType<int>())
         ..headerCount = (j['header_count'] as int?) ?? 0
+        ..got = (j['got'] as int?) ?? 0
+        ..offerId = j['offer_id'] as String?
+        ..offer = switch (j['offer']) {
+          {'k': final String k, 'm': final String m} => KeyOffer(k, m),
+          _ => null,
+        }
         ..trimSeen();
+
+  /// The same member, who writes in another record from now on
+  GroupMember at(String head) =>
+      GroupMember.fromJson({...toJson(), 'head': head})..listed = listed;
 
   /// How many earlier records of a member are remembered: one for each
   /// time the group moved
   static const _mostPast = 16;
 
+  /// Where they write now
   final String head;
   final RecordKey key;
 
-  /// The tag of the head record: what this member's messages, deletions
-  /// and reactions go by. A name is only what is shown.
+  /// The member's signing key in the group; null in a group of an earlier
+  /// version
+  final String? public;
+
+  /// A short form of that key: what this member's messages, deletions and
+  /// reactions go by. A name is only what is shown.
   final String tag;
+
+  /// The newest epoch of ours their header says they were given
+  int got = 0;
+
+  /// The keys they publish for boxes to be sealed to
+  String? offerId;
+  KeyOffer? offer;
+
+  // Not persisted
+
+  /// The list of theirs that we took in, and the boxes that held nothing
+  /// for us
+  String? listed;
+  String? tried;
+
+  /// They write in another record, since when we have known, and which it
+  /// is as another member has it
+  int? overSince;
+  String? elsewhere;
 
   /// What the member is called on this phone: unique among the members of
   /// the group, and never what the user is called. See [GroupState.label].
@@ -610,7 +652,8 @@ class GroupMember implements SeenState {
   /// the head record with this tag
   bool wrote(String tag) => tag == this.tag || tag == was || past.contains(tag);
 
-  /// Creator only: the one-to-one conversation with this member
+  /// The one-to-one conversation with this member, if we invited them or
+  /// they us
   final String? via;
 
   /// The tag of the head record this member had before the group last moved
@@ -636,46 +679,53 @@ class GroupMember implements SeenState {
     'acked': acked,
     if (left) 'left': true,
     'via': ?via,
+    'public': ?public,
+    if (got > 0) 'got': got,
+    'offer_id': ?offerId,
+    'offer': ?offer?.toJson(),
     'was': ?was,
     if (past.isNotEmpty) 'past': past,
     if (headerCount > 0) 'header_count': headerCount,
   };
 
-  /// The count of the newest header of theirs whose open part its sealed
-  /// part vouched for; 0 while they have published none such. From then on
-  /// a header of theirs counts only if vouched for and no older.
+  /// The count of the newest header of theirs: an older one is not taken
   int headerCount = 0;
 }
 
 /// What makes a conversation a group
 class GroupState {
-  GroupState({required this.title, required this.admin});
+  GroupState({required this.title, this.admin = ''});
 
-  factory GroupState.fromJson(Map<String, dynamic> j) {
+  factory GroupState.fromJson(Map<String, dynamic> j, String gid) {
     final g = GroupState(
       title: j['title'] as String,
-      admin: j['admin'] as String,
+      admin: (j['admin'] as String?) ?? '',
     );
-    for (final m in (j['members'] as List?) ?? []) {
+    for (final m in [
+      ...(j['members'] as List?) ?? const [],
+      // From a version that kept a member twice while the group moved
+      ...(j['old'] as List?) ?? const [],
+    ]) {
       final member = GroupMember.fromJson(m as Map<String, dynamic>);
       g.members[member.head] = member;
     }
     g.invited.addAll(((j['invited'] as Map?) ?? {}).cast<String, String>());
-    g.removed.addAll(((j['removed'] as List?) ?? []).cast<String>());
     g.closed = (j['closed'] as bool?) ?? false;
-    for (final m in (j['old'] as List?) ?? []) {
-      final member = GroupMember.fromJson(m as Map<String, dynamic>);
-      g.old[member.head] = member;
-    }
-    g.moving.addAll(((j['moving'] as Map?) ?? {}).cast<String, String>());
     g.first = (j['first'] as int?) ?? 1;
     g.headerCount = (j['header_count'] as int?) ?? 0;
-    g.rotate = (j['rotate'] as bool?) ?? false;
-    g.pendingMove = (j['pending_move'] as Map?)?.cast<String, dynamic>();
-    g.key = j['key'] as String?;
-    g.oldKeys.addAll(((j['old_keys'] as List?) ?? []).cast<String>());
+    g.pair = j['pair'] as String?;
+    if (j['roster'] case final Map<String, dynamic> roster) {
+      g.roster = Roster.fromJson(gid, roster);
+    }
+    if (j['next'] case final Map<String, dynamic> next) {
+      g.next = (
+        record: next['record'] as String,
+        writer: next['writer'] as String,
+      );
+    }
+    g.gone.addAll(((j['gone'] as List?) ?? const []).cast<String>());
+    g.wrote.addAll(((j['wrote'] as Map?) ?? {}).cast<String, String>());
     g.keys = GroupKeys.fromJson(j['keys'] as Map<String, dynamic>?);
-    g.ownWas = j['own_was'] as String?;
     // Absent in what a version that went by names has saved
     g.keyed = j['keyed'] == true;
     return g;
@@ -689,55 +739,57 @@ class GroupState {
   /// The group's name as its creator set it
   final String title;
 
-  /// The key that the private part of every header is sealed with, base64:
-  /// who is in the group, and what it is called. It travels only inside the
-  /// members' one-to-one conversations, so whoever merely holds the records,
-  /// such as a relay, reads nothing. Null in a group of an earlier version.
-  String? key;
+  /// In a group of an earlier version, the creator's record
+  final String admin;
 
-  /// The keys before the group's last moves, newest first: members who have
-  /// not followed yet still write with them
-  final List<String> oldKeys = [];
+  /// Our signing key pair in this group: who we are here, through every
+  /// move to a new record
+  String? pair;
+
+  /// What we go by in this group; nothing in a group of an earlier version
+  late final String me = pair == null
+      ? ''
+      : memberTag(KeyPair.fromString(pair!).key.toString());
+
+  /// Who is in the group and who may change that; null in a group of an
+  /// earlier version
+  Roster? roster;
 
   /// The keys of messages: each has one of its own
   GroupKeys keys = GroupKeys();
 
-  /// The tag of the head record we had before the group last moved
-  String? ownWas;
+  bool get isAdmin => roster?.isAdmin(me) ?? false;
+  bool get isCreator => roster?.creatorTag == me;
 
-  /// Take a new key when the group moves
-  void rekey(String next) {
-    if (key case final was?) {
-      oldKeys.insert(0, was);
-      if (oldKeys.length > 4) oldKeys.removeLast();
-    }
-    key = next;
-  }
+  /// Whether [m] made the group
+  bool createdBy(GroupMember m) =>
+      roster == null ? m.head == admin : m.tag == roster!.creatorTag;
 
-  /// The creator's head record; ours if we created the group
-  String admin;
+  /// Where everyone writes, by tag, as far as we know
+  Map<String, String> headsWith(String own) => {
+    for (final m in members.values) m.tag: m.head,
+    me: own,
+  };
 
-  /// Members as they were before the group moved to new records, who have
-  /// not followed yet: still read, by their old head record
-  final Map<String, GroupMember> old = {};
+  /// The record we are about to go on in: kept before the old record says
+  /// so, since the others go by that
+  ({String record, String writer})? next;
 
-  /// Creator only: members told to move who have not answered, by
-  /// conversation id, with the tag of their old head record
-  final Map<String, String> moving = {};
+  /// Those we have to leave behind and still share a record with
+  final Set<String> gone = {};
 
-  /// The first message number kept in our current head record
+  /// What the subkeys beside the header hold, so that they are written only
+  /// when it changes: 'o' the offer, 'k' the boxes, 'l' the list
+  final Map<String, String> wrote = {};
+
+  /// Our header is not yet as it should be
+  bool stale = false;
+
+  /// The first message number kept in our current record
   int first = 1;
 
   /// Which writing of our header the last one was: it only grows
   int headerCount = 0;
-
-  /// Creator only: someone left or was removed, and the group has not moved
-  /// to new records since
-  bool rotate = false;
-
-  /// The creator told us where the group moved; applied once their old head
-  /// record confirms it
-  Map<String, dynamic>? pendingMove;
 
   /// The other members, by head record
   final Map<String, GroupMember> members = {};
@@ -746,8 +798,10 @@ class GroupState {
   /// goes by it
   static const self = 'You';
 
-  /// The members, and those who have not followed the group's last move
-  Iterable<GroupMember> get everyone => members.values.followedBy(old.values);
+  Iterable<GroupMember> get everyone => members.values;
+
+  GroupMember? withTag(String tag) =>
+      members.values.where((m) => m.tag == tag).firstOrNull;
 
   /// The member who writes, or wrote, under the head record with [tag]
   GroupMember? writer(String tag) =>
@@ -770,26 +824,17 @@ class GroupState {
         : null;
   }
 
-  /// The tags a member whose last record had the tag [was] carried before
-  /// that one
-  List<String> pastOf(String? was) {
-    if (was == null) return const [];
-    final before = everyone.where((m) => m.tag == was).firstOrNull;
-    return before == null ? const [] : [...before.past, ?before.was];
-  }
-
   /// A name to show a member by, made from the name published for them:
   /// one line, not what the user is called, and not the name of another
-  /// member, where names that look alike count as the same. [was] tells
-  /// that it is for the new record of a member already here, who may keep
-  /// their own name.
-  String label(String published, {String? was}) {
+  /// member, where names that look alike count as the same. [of] is
+  /// the member it is for, if they are here already.
+  String label(String published, {GroupMember? of}) {
     var name = cleanName(published, max: maxMemberNameLength);
     if (name.isEmpty) name = 'Member';
     if (nameKey(name) == nameKey(self)) name = '$name (member)';
     final taken = {
       for (final m in everyone)
-        if (was == null || !m.wrote(was)) nameKey(m.name),
+        if (!identical(m, of)) nameKey(m.name),
     };
     if (!taken.contains(nameKey(name))) return name;
     for (var i = 2; ; i++) {
@@ -824,19 +869,14 @@ class GroupState {
     }
   }
 
-  /// Whether [head] is a record we already read for this group, now or
-  /// from before it moved, however its key is written
-  bool reads(String head) =>
-      members.keys.any((k) => sameRecord(k, head)) ||
-      old.keys.any((k) => sameRecord(k, head));
+  /// Whether [head] is a record we already read for this group, however its
+  /// key is written
+  bool reads(String head) => members.keys.any((k) => sameRecord(k, head));
 
-  /// Creator only: contacts invited but not joined yet, by conversation id
+  /// Contacts we invited who have not joined yet, by conversation id
   final Map<String, String> invited = {};
 
-  /// Creator only: the head records of members taken out of the group
-  final Set<String> removed = {};
-
-  /// The creator took us out of the group: nothing more is sent or read
+  /// We were taken out of the group: nothing more is sent or read
   bool closed = false;
 
   /// Set while we announce that we are leaving
@@ -846,25 +886,22 @@ class GroupState {
   String acksSent = '';
 
   String get acksNow =>
-      members.values.map((m) => '${m.head}:${m.seenFloor}').join(',');
+      members.values.map((m) => '${m.tag}:${m.seenFloor}').join(',');
 
   Map<String, dynamic> toJson() => {
     'title': title,
-    'admin': admin,
+    if (admin.isNotEmpty) 'admin': admin,
     'members': members.values.map((m) => m.toJson()).toList(),
     'invited': invited,
-    if (removed.isNotEmpty) 'removed': removed.toList(),
     if (closed) 'closed': true,
-    if (old.isNotEmpty) 'old': old.values.map((m) => m.toJson()).toList(),
-    if (moving.isNotEmpty) 'moving': moving,
     if (first > 1) 'first': first,
     if (headerCount > 0) 'header_count': headerCount,
-    if (rotate) 'rotate': true,
-    'pending_move': ?pendingMove,
-    'key': ?key,
-    if (oldKeys.isNotEmpty) 'old_keys': oldKeys,
+    'pair': ?pair,
+    'roster': ?roster?.toJson(),
+    if (next case final n?) 'next': {'record': n.record, 'writer': n.writer},
+    if (gone.isNotEmpty) 'gone': gone.toList(),
+    if (wrote.isNotEmpty) 'wrote': wrote,
     'keys': keys.toJson(),
-    'own_was': ?ownWas,
     if (keyed) 'keyed': true,
   };
 }
@@ -901,7 +938,10 @@ class Conversation implements SeenState {
       slots: (j['slots'] as int?) ?? _legacySideSubkeys,
       group: j['group'] == null
           ? null
-          : GroupState.fromJson(j['group'] as Map<String, dynamic>),
+          : GroupState.fromJson(
+              j['group'] as Map<String, dynamic>,
+              j['id'] as String,
+            ),
     );
     c.mainPage = j['main_page'] as int?;
     ((j['pages'] as Map?) ?? {}).forEach((page, rec) {
@@ -1142,7 +1182,7 @@ class Conversation implements SeenState {
   final int slots;
 
   /// How many of each side's latest messages the record keeps
-  int get ring => slots - 1;
+  int get ring => slots - (group?.roster == null ? 1 : groupRingSlot);
 
   /// Largest value Veilid accepts in this record
   int get maxValue =>
@@ -1229,7 +1269,10 @@ class Conversation implements SeenState {
   int get helloSlot => slots;
 
   int headerSlot(int side) => own ? 0 : side * slots;
-  int slot(int side, int seq) => headerSlot(side) + 1 + (seq - 1) % ring;
+
+  /// The subkey before the ring of messages
+  int ringBase(int side) =>
+      group?.roster == null ? headerSlot(side) : groupRingSlot - 1;
 
   RecordKey key;
 
@@ -1333,7 +1376,7 @@ class Conversation implements SeenState {
 
   /// Whether there are keys to write with: from when the two sides agreed
   /// on them, a moment after the invite is accepted or a backup restored;
-  /// in a group, from when its creator sent them
+  /// in a group, from when whoever invited us has let us in
   bool get ready => peerJoined && (group?.keys.canWrite ?? (session != null));
 
   /// Made by a version whose messages had one key for the whole
@@ -1462,7 +1505,7 @@ class Conversation implements SeenState {
       return {'s': m.seq, 'a': m.mine ? side : peerSide};
     }
     if (m.mine) {
-      return {'s': m.seq, 'a': headTag(record)};
+      return {'s': m.seq, 'a': g.pair == null ? headTag(record) : g.me};
     }
     final by = m.by;
     final member = by == null ? null : g.writer(by);
@@ -1483,7 +1526,8 @@ class Conversation implements SeenState {
           : null;
     }
     if (author is! String) return null;
-    if (author == headTag(record)) return MessageRef(mine: true, seq: seq);
+    if (author == (g.pair == null ? headTag(record) : g.me))
+      return MessageRef(mine: true, seq: seq);
     final member = g.writer(author);
     return member == null
         ? null
@@ -2214,7 +2258,7 @@ class ChatEngine extends ChangeNotifier {
           ..invite = null;
       }
     }
-    if (((j['fmt'] as int?) ?? 1) < 4) {
+    if (((j['fmt'] as int?) ?? 1) < 5) {
       for (final c in conversations) {
         if (c.isGroup) c.outdated = true;
       }
@@ -2224,7 +2268,8 @@ class ChatEngine extends ChangeNotifier {
   /// What a saved profile says of itself, so that what an earlier version
   /// kept differently is converted once: 2 since invitations to groups
   /// are marked as such, 3 since conversations have sessions
-  static const _profileFormat = 4;
+  /// and 5 since every member of a group makes their own keys
+  static const _profileFormat = 5;
 
   Future<void> _saveQueue = Future.value();
 
@@ -4150,7 +4195,7 @@ class ChatEngine extends ChangeNotifier {
     final per = c.ring;
     final page = (seq - 1) ~/ per;
     final inPage = 1 + (seq - 1) % per;
-    final main = (c.key, c.headerSlot(c.side) + inPage);
+    final main = (c.key, c.ringBase(c.side) + inPage);
     for (final p
         in c.pages.keys.where((p) => (p + 1) * per <= acked).toList()) {
       await _dropRecord(c.pages.remove(p)!.key);
@@ -4191,8 +4236,8 @@ class ChatEngine extends ChangeNotifier {
     return (desc.key, inPage);
   }
 
-  /// Fetch messages of an outbox whose main record is [main], with its header
-  /// at subkey [base]: each from the extra record that holds its page, or
+  /// Fetch messages of an outbox whose main record is [main], with its ring
+  /// after subkey [base]: each from the extra record that holds its page, or
   /// from the record's ring. [batch] holds only numbers the header's records
   /// still keep: see [Seen.missing].
   Future<List<ValueData?>> _fetch(
@@ -4237,169 +4282,204 @@ class ChatEngine extends ChangeNotifier {
         c.pages.values.any((p) => sameRecord(p.key, key)),
   );
 
-  SharedSecret _groupSecret(String key) => SharedSecret(
-    kind: cryptoKindVLD0,
-    value: BareSharedSecret.fromBytes(base64.decode(key)),
-  );
+  static String _hexHash(List<int> data) => '${sha256.convert(data)}';
 
-  Future<String> _newGroupKey() async =>
-      base64.encode((await _cs.randomSharedSecret()).value.toBytes());
-
-  /// Seal the private part of our header with the group's key, for the
-  /// record [head] it is written to: it cannot be moved to another member's.
-  /// Messages have keys of their own: see [GroupKeys].
-  Future<Map<String, dynamic>> _groupSeal(
+  /// Write [data] to the subkeys of our record from [slot] on. Returns what
+  /// our header says of it.
+  Future<PartsRef> _writeParts(
     Conversation c,
-    String head,
-    List<int> plain,
+    int slot,
+    int slots,
+    Uint8List data,
   ) async {
-    final nonce = await _cs.randomNonce();
-    final body = await _cs.encryptAead(
-      Uint8List.fromList(plain),
-      nonce,
-      _groupSecret(c.group!.key!),
-      groupAad(c.id, head, 'h'),
-    );
-    return {
-      'gk': 1,
-      'n': base64.encode(nonce.toBytes()),
-      'c': base64.encode(body),
-    };
-  }
-
-  /// Open what [_groupSeal] made, with the group's key or one it had before
-  /// a move. Null if none of them opens it.
-  Future<Uint8List?> _groupOpen(
-    Conversation c,
-    String head,
-    Sealed sealed,
-  ) async {
-    final g = c.group!;
-    final nonce = Nonce.fromBytes(sealed.nonce);
-    final body = sealed.body;
-    for (final key in [?g.key, ...g.oldKeys]) {
-      try {
-        return await _cs.decryptAead(
-          body,
-          nonce,
-          _groupSecret(key),
-          groupAad(c.id, head, 'h'),
-        );
-      } on Object catch (_) {}
-    }
-    return null;
-  }
-
-  /// Message [seq] of member [m], decrypted
-  Future<WireMessage> _groupMessage(
-    Conversation c,
-    GroupMember m,
-    int seq,
-    GroupMessage sealed,
-  ) async {
-    final plain = await c.group!.keys.open(
-      _ratchet,
-      gid: c.id,
-      head: m.tag,
-      seq: seq,
-      epoch: sealed.epoch,
-      writer: sealed.writer,
-      first: sealed.first,
-      nonce: sealed.nonce,
-      body: sealed.body,
-    );
-    return WireMessage.parse(decodeObject(plain), now: _nowMs());
-  }
-
-  /// The members and the name in a group header read from [head]. Nothing,
-  /// if it is not sealed with the group's key.
-  Future<GroupPrivate> _headerPrivate(
-    Conversation c,
-    String head,
-    GroupHeader header,
-  ) async {
-    // Our own head is in the creator's list; no other record of ours can be
-    bool ours(String key) => !sameRecord(key, c.record) && _isOurs(key);
-    final sealed = header.sealed;
-    if (sealed != null) {
-      final plain = await _groupOpen(c, head, sealed);
-      return plain == null
-          ? GroupPrivate()
-          : GroupPrivate.parse(decodeObject(plain), ours: ours);
-    }
-    return GroupPrivate();
-  }
-
-  Future<void> _writeHeader(Conversation c, {String? moved}) async {
-    final pages = {for (final e in c.pages.entries) '${e.key}': e.value.key};
-    final g = c.group;
-    if (g != null) {
-      final acks = g.acksNow;
-      final names = g.admin == c.record ? publishedNames(g) : const {};
-      // Who is in the group and what it is called: for members only
-      final private = <String, dynamic>{
-        if (g.admin == c.record)
-          'members': [
-            for (final m in g.members.values)
-              {'h': m.head, 'n': names[m.head] ?? m.name, 'w': ?m.was},
-          ],
-        'name': g.title,
-        // Sealed too, so that only a member can say who was removed or
-        // that the group moved; whoever was removed still holds this key
-        if (g.removed.isNotEmpty) 'removed': g.removed.toList(),
-        'moved': ?moved,
-        // Whoever was sent its secret can divide it once they read this
-        if (g.admin == c.record && g.keys.epochs.isNotEmpty)
-          'ep': {'e': g.keys.newest, 'w': g.keys.writers.toList()},
-      };
-      final confirmed = {for (final m in g.members.values) m.head: m.seenFloor};
-      // What only a member can seal says what the open part has to be:
-      // a relay that writes for us has no group key to say otherwise
-      g.headerCount = max(_nowMs(), g.headerCount + 1);
-      final digest = await _cs.generateHash(
-        utf8.encode(
-          groupHeaderText(
-            head: c.record,
-            count: g.headerCount,
-            next: c.nextSeq,
-            main: c.mainPage,
-            pages: {for (final e in c.pages.entries) e.key: e.value.key},
-            acks: confirmed,
-            first: g.first,
-            left: g.leaving,
+    final size = c.maxValue;
+    final count = (data.length + size - 1) ~/ size;
+    if (count > slots) throw StateError('too large for its place');
+    await Future.wait([
+      for (var i = 0; i < count; i++)
+        _retry(
+          'publish group keys',
+          () => _setValue(
+            c.key,
+            slot + i,
+            Uint8List.sublistView(
+              data,
+              i * size,
+              min(data.length, (i + 1) * size),
+            ),
           ),
         ),
-      );
-      private['hc'] = g.headerCount;
-      private['hd'] = base64.encode(digest.value.toBytes());
-      final sealed = await _groupSeal(
-        c,
-        c.record,
-        utf8.encode(jsonEncode(private)),
-      );
-      final bytes = utf8.encode(
-        jsonEncode({
-          'v': 3,
-          'next': c.nextSeq,
-          'main': c.mainPage,
-          if (pages.isNotEmpty) 'pages': pages,
-          'acks': confirmed,
-          'x': sealed,
-          if (g.first > 1) 'first': g.first,
-          if (g.leaving) 'left': true,
-        }),
-      );
-      if (bytes.length > c.maxValue) {
-        _log('${c.name}: the group has too many members for its header');
-        return;
-      }
-      await _retry(
-        'publish group header',
-        () => _setValue(c.key, 0, Uint8List.fromList(bytes)),
-      );
-      g.acksSent = acks;
-      return;
+    ]);
+    return PartsRef(count, _hexHash(data));
+  }
+
+  /// Read what a member's header says is in the subkeys from [slot] on. Null
+  /// if what is there is not that, or not yet.
+  Future<Uint8List?> _readParts(RecordKey key, int slot, PartsRef ref) async {
+    final parts = await Future.wait([
+      for (var i = 0; i < ref.count; i++)
+        _retry(
+          'read group keys',
+          () => _rc.getDHTValue(key, slot + i, forceRefresh: true),
+        ),
+    ]);
+    final out = BytesBuilder();
+    for (final p in parts) {
+      if (p == null) return null;
+      out.add(p.data);
     }
+    final data = out.toBytes();
+    return _hexHash(data) == ref.hash ? data : null;
+  }
+
+  /// Seal something for the members in our header's keys: [what] says
+  /// which, 'head' or 'list'
+  Future<(Uint8List, Uint8List)> _sealForMembers(
+    Conversation c,
+    String what,
+    Object value,
+  ) {
+    final g = c.group!;
+    return _ratchet.seal(
+      g.keys.headKey!,
+      utf8.encode(jsonEncode(value)),
+      utf8.encode('$groupDomain|$what|${c.id}|${g.me}|${g.keys.epoch}'),
+    );
+  }
+
+  Future<Uint8List?> _openOfMember(
+    Conversation c,
+    String what,
+    GroupMember m,
+    int epoch,
+    Uint8List nonce,
+    Uint8List body,
+  ) async {
+    final key = c.group!.keys.headKeyOf(m.tag, epoch);
+    if (key == null) return null;
+    return _ratchet.open(
+      key,
+      nonce,
+      body,
+      utf8.encode('$groupDomain|$what|${c.id}|${m.tag}|$epoch'),
+    );
+  }
+
+  /// Whether the header in the record [head] is signed by [public]
+  Future<bool> _headerIsBy(
+    Conversation c,
+    String head,
+    String public,
+    GroupHeader header,
+  ) => _cs.verify(
+    PublicKey.fromString(public),
+    utf8.encode(GroupHeader.signedText(c.id, head, header.body)),
+    Signature(
+      kind: cryptoKindVLD0,
+      value: BareSignature.fromBytes(header.signature),
+    ),
+  );
+
+  /// Publish our side of a group: what changed of our offer, the boxes with
+  /// our keys and the list of members, and then the header that vouches for
+  /// them. With [to], the last header of this record: it names the next one,
+  /// for those who have our newest keys, and [cut] is where that begins.
+  Future<void> _writeGroupHeader(Conversation c, {String? to, int? cut}) async {
+    final g = c.group!;
+    final keys = g.keys;
+    final offer = keys.offer;
+    if (g.closed || offer == null) return;
+    g.stale = false;
+    final acks = g.acksNow;
+    final id = offerId(offer);
+    if (g.wrote['o'] != id) {
+      await _retry(
+        'publish group keys',
+        () => _setValue(
+          c.key,
+          groupOfferSlot,
+          utf8.encode(jsonEncode(offer.toJson())),
+        ),
+      );
+      g.wrote['o'] = id;
+    }
+    PartsRef? boxes;
+    Map<String, dynamic>? sealed;
+    if (keys.canWrite) {
+      final data = keys.boxes(groupBoxSlots * c.maxValue);
+      if (g.wrote['k'] != _hexHash(data)) {
+        boxes = await _writeParts(c, groupBoxSlot, groupBoxSlots, data);
+        g.wrote['k'] = boxes.hash;
+      } else {
+        boxes = PartsRef(
+          (data.length + c.maxValue - 1) ~/ c.maxValue,
+          g.wrote['k']!,
+        );
+      }
+      final heads = g.headsWith(to ?? c.record);
+      final digest = g.roster!.digest(heads);
+      if (g.wrote['l'] != '$digest ${keys.epoch}') {
+        final (nonce, body) = await _sealForMembers(c, 'list', {
+          'say': [for (final s in g.roster!.statements) s.toJson()],
+          'at': heads,
+        });
+        final ref = await _writeParts(
+          c,
+          groupListSlot,
+          groupListSlots,
+          Uint8List.fromList([...nonce, ...body]),
+        );
+        g.wrote['l'] = '$digest ${keys.epoch}';
+        g.wrote['lh'] = '${ref.count} ${ref.hash}';
+      }
+      final [count, hash] = g.wrote['lh']!.split(' ');
+      final (nonce, body) = await _sealForMembers(c, 'head', {
+        'to': ?to,
+        'l': [int.parse(count), hash],
+        'd': digest,
+      });
+      sealed = {'n': base64.encode(nonce), 'c': base64.encode(body)};
+    }
+    final got = keys.got;
+    g.headerCount = max(_nowMs(), g.headerCount + 1);
+    final text = jsonEncode({
+      'v': 4,
+      'c': g.headerCount,
+      // A record that is given up holds nothing from where the next begins
+      'next': cut ?? c.nextSeq,
+      'main': c.mainPage,
+      if (c.pages.isNotEmpty)
+        'pages': {for (final e in c.pages.entries) '${e.key}': e.value.key},
+      'acks': {for (final m in g.members.values) m.tag: m.seenFloor},
+      if (got.isNotEmpty) 'got': got,
+      if (keys.canWrite) 'e': keys.epoch,
+      'o': id,
+      'k': ?boxes?.toJson(),
+      'x': ?sealed,
+      if (g.first > 1) 'first': g.first,
+      if (g.leaving) 'left': true,
+      if (to != null) 'over': true,
+      if (to != null) 'gone': g.gone.toList(),
+    });
+    final own = KeyPair.fromString(g.pair!);
+    final sig = await _cs.sign(
+      own.key,
+      own.secret,
+      utf8.encode(GroupHeader.signedText(c.id, c.record, text)),
+    );
+    final bytes = utf8.encode(
+      jsonEncode({'b': text, 's': base64.encode(sig.value.toBytes())}),
+    );
+    if (bytes.length > c.maxValue) {
+      throw StateError('the group has too many members for its header');
+    }
+    await _retry('publish group header', () => _setValue(c.key, 0, bytes));
+    g.acksSent = acks;
+  }
+
+  Future<void> _writeHeader(Conversation c) async {
+    final pages = {for (final e in c.pages.entries) '${e.key}': e.value.key};
+    if (c.isGroup) return _writeGroupHeader(c);
     final route = hidePresence ? null : _ownRoute?.blob;
     final ack = c.seenFloor;
     await _ensureOffer(c);
@@ -4471,10 +4551,9 @@ class ChatEngine extends ChangeNotifier {
     c.ackSent = ack;
   }
 
-  /// The name a member goes by in the list the creator publishes to the
-  /// group: the one they chose for themselves, once they have said it.
-  /// What the creator calls a contact is the creator's own business, and
-  /// is published only for a contact who has given no name.
+  /// The name we publish for a member we invited: the one they chose for
+  /// themselves, once they have said it. What we call a contact is our own
+  /// business, and is published only for a contact who has given no name.
   @visibleForTesting
   String publishedName(GroupMember m) {
     final contact = m.via == null
@@ -4482,28 +4561,6 @@ class ChatEngine extends ChangeNotifier {
         : conversations.where((o) => o.id == m.via && !o.isGroup).firstOrNull;
     final own = cleanName(contact?.peerName ?? '', max: maxMemberNameLength);
     return own.isEmpty ? m.name : own;
-  }
-
-  /// The names the creator publishes for the members of a group, by head
-  /// record: each one's [publishedName], with a number after it where two
-  /// would read the same. A member's app makes names unique for itself;
-  /// one from before that tells members apart by these names alone.
-  @visibleForTesting
-  Map<String, String> publishedNames(GroupState g) {
-    final names = <String, String>{};
-    final taken = {nameKey(GroupState.self)};
-    for (final m in g.members.values) {
-      final name = publishedName(m);
-      var unique = nameKey(name) == nameKey(GroupState.self)
-          ? '$name (member)'
-          : name;
-      for (var i = 2; taken.contains(nameKey(unique)); i++) {
-        unique = '$name ($i)';
-      }
-      taken.add(nameKey(unique));
-      names[m.head] = unique;
-    }
-    return names;
   }
 
   Future<void> _flush(Conversation c, String what) async {
@@ -4599,9 +4656,19 @@ class ChatEngine extends ChangeNotifier {
                 value.data,
                 per: c.ring,
                 sent: maxSeq,
-                ourRecord: c.record,
+                me: g.me,
                 ours: (_) => false,
               );
+        if (head != null &&
+            g != null &&
+            !await _headerIsBy(
+              c,
+              c.record,
+              KeyPair.fromString(g.pair!).key.toString(),
+              head,
+            )) {
+          throw const WireError('it is not signed with our key');
+        }
       } on WireError catch (e) {
         _log('${c.name}: what the network holds of ours is not usable: $e');
       }
@@ -4632,38 +4699,19 @@ class ChatEngine extends ChangeNotifier {
           ..mainPage = h.main;
       }
       if (g != null && head != null) {
-        final private = await _headerPrivate(c, c.record, head);
-        if (private.moved != null || head.left) {
-          // Its records were replaced since, with keys the backup lacks
+        if (head.over || head.left) {
+          // We went on in a record that the backup knows nothing of
           g.closed = true;
           _event(
             c,
             'This group changed after the backup was made. Ask to be invited '
             'again.',
           );
-        } else if (g.admin == c.record) {
-          // The list of members is ours to publish: an older one from the
-          // backup would take people out
-          g.removed.addAll(private.removed);
-          for (final r in private.removed) {
-            g.members.remove(r);
-          }
-          for (final m in private.members) {
-            if (m.head != c.record && !g.members.containsKey(m.head)) {
-              g.members[m.head] = GroupMember(
-                head: m.head,
-                name: g.label(m.name, was: m.was),
-                was: m.was,
-                past: g.pastOf(m.was),
-              );
-            }
-          }
-          if (head.first > g.first) g.first = head.first;
-          // The next epoch comes after the last one the others know
-          g.keys
-            ..told = max(g.keys.told, private.epoch)
-            ..due = true;
         }
+        g
+          ..first = max(g.first, head.first)
+          ..headerCount = max(g.headerCount, head.count)
+          ..wrote.clear();
       }
     }
     c.restored = false;
@@ -4997,18 +5045,31 @@ class ChatEngine extends ChangeNotifier {
     if (ctl is GroupInvitation) {
       // Nothing is made of a group until the user says so: the invitation
       // is noted, and shown with the question
-      if (_isOurs(ctl.admin)) {
+      if (_isOurs(ctl.head)) {
         _log('${c.name}: #$seq invites to a group at one of our own records');
         await _saveProfile();
         return;
+      }
+      final joined = conversations
+          .where((o) => o.id == ctl.gid && o.isGroup && !o.outdated)
+          .firstOrNull
+          ?.group;
+      if (joined != null && !joined.closed) {
+        // Said again while we joined: they write elsewhere by now
+        for (final m in joined.members.values) {
+          if (m.via == c.id && m.public == ctl.by && m.head != ctl.head) {
+            m.elsewhere = ctl.head;
+          }
+        }
       }
       c.addInvite(
         GroupInvite(
           gid: ctl.gid,
           title: ctl.title,
-          admin: ctl.admin,
+          creator: ctl.creator,
+          by: ctl.by,
+          head: ctl.head,
           slots: ctl.slots,
-          key: ctl.key,
           seq: seq,
           ts: ts,
         ),
@@ -5166,15 +5227,15 @@ class ChatEngine extends ChangeNotifier {
     await _serial('test', () async {});
   }
 
-  /// For tests: make new keys whenever a member asks
-  @visibleForTesting
-  bool epochPauseOff = false;
-
-  /// How old an epoch that was written in gets while the creator is there:
+  /// How old our keys in a group get once they were used:
   /// whoever copied a phone's keys can read no further than that. Changed
   /// only by tests.
   @visibleForTesting
   int epochAge = 24 * 3600 * 1000;
+
+  /// How old the one-time keys we publish in a group get once used, and how
+  /// long they are kept after that for what is on its way
+  static const _offerAge = 3600 * 1000;
 
   /// For tests: read one conversation and nothing else
   @visibleForTesting
@@ -5184,11 +5245,18 @@ class ChatEngine extends ChangeNotifier {
   Future<void> sendControl(Conversation c, Map<String, dynamic> ctl) =>
       _post(c, '', ctl: ctl);
 
+  @visibleForTesting
+  Future<(Map<String, dynamic>, Object)> backupForTests() =>
+      _backupContent(withMedia: false);
+
   /// For tests: go on from the profile as a backup holds it, or as it was
   /// last saved
   @visibleForTesting
-  Future<void> startAgain({required bool fromBackup}) async {
-    final (profile, _) = await _backupContent(withMedia: false);
+  Future<void> startAgain({
+    required bool fromBackup,
+    Map<String, dynamic>? profile,
+  }) async {
+    profile ??= (await _backupContent(withMedia: false)).$1;
     _applyProfile(
       fromBackup
           ? profile
@@ -5238,130 +5306,51 @@ class ChatEngine extends ChangeNotifier {
           break;
         case GroupJoin():
           final g = conversations
-              .where(
-                (o) => o.id == gid && o.isGroup && o.group!.admin == o.record,
-              )
+              .where((o) => o.id == gid && o.isGroup && !o.outdated)
               .firstOrNull;
-          if (g == null) {
+          final group = g?.group;
+          if (g == null || group == null || group.closed || !group.isAdmin) {
             return;
           }
-          final group = g.group!;
-          if (!group.invited.containsKey(c.id) &&
-              !group.moving.containsKey(c.id)) {
+          if (!group.invited.containsKey(c.id)) {
             _log(
               '${g.name}: ignored a reply from ${c.name}, who was not invited',
             );
             return;
           }
-          // The record they say is theirs: not one of ours, and not one
-          // that already is, or was, somebody's in this group. Taken as it
-          // comes, a reply could put its sender in another member's place.
-          final head = ctl.head;
-          if (_isOurs(head) ||
-              group.reads(head) ||
-              group.removed.any((r) => sameRecord(r, head))) {
+          // The record and the key they say are theirs: not ours, and not
+          // somebody's who is or was in this group. Taken as it comes, a
+          // reply could put its sender in another member's place.
+          final tag = memberTag(ctl.public);
+          if (_isOurs(ctl.head) ||
+              group.reads(ctl.head) ||
+              tag == group.me ||
+              group.withTag(tag) != null ||
+              group.roster!.isGone(tag)) {
             _log(
-              '${g.name}: ignored a reply from ${c.name}: the record in it '
-              'is already in use',
+              '${g.name}: ignored a reply from ${c.name}: the record or the '
+              'key in it is already in use',
             );
             return;
           }
           group.invited.remove(c.id);
-          final tag = group.moving.remove(c.id);
-          group.members[head] = GroupMember(
-            head: head,
-            name: group.label(c.name, was: tag),
+          final m = GroupMember(
+            head: ctl.head,
+            public: ctl.public,
+            name: group.label(c.name),
             via: c.id,
-            was: tag,
-            past: group.pastOf(tag),
           );
+          await _declare(
+            g,
+            'add',
+            public: ctl.public,
+            head: ctl.head,
+            name: publishedName(m),
+          );
+          group.members[m.head] = m;
           await _saveProfile();
           notifyListeners();
-          _log('${g.name}: ${c.name} ${tag == null ? 'joined' : 'followed'}');
-          if (tag == null) {
-            // Keys they can read and write with from now on, and none of
-            // what was said before
-            await _newEpoch(g);
-          } else {
-            await _writeHeader(g);
-          }
-          // Read their old record a last time before letting go of it
-          await _sync(g);
-          if (tag != null) {
-            for (final h
-                in g.group!.old.keys.where((h) => headTag(h) == tag).toList()) {
-              g.group!.old.remove(h);
-              await _dropRecord(h);
-            }
-            await _saveProfile();
-            notifyListeners();
-          }
-        case GroupMove():
-          final g = conversations
-              .where(
-                (o) => o.id == gid && o.isGroup && o.group!.admin != o.record,
-              )
-              .firstOrNull;
-          if (g == null || g.group!.closed) {
-            return;
-          }
-          // Only the creator says where the group went, over the
-          // conversation its invitation came through. Another member knows
-          // the new record too, once the creator's old one proves it: taken
-          // from them, our reply would go to them and not to the creator.
-          if (!_createdBy(g, c)) {
-            _log(
-              '${g.name}: ignored word from ${c.name} that the group moved: '
-              'they did not create it',
-            );
-            return;
-          }
-          if (_isOurs(ctl.admin) || g.group!.reads(ctl.admin)) {
-            _log('${g.name}: ignored a move to a record already in use');
-            return;
-          }
-          // Acted on only once the creator's old record confirms it
-          g.group!.pendingMove = {
-            'admin': ctl.admin,
-            'via': c.id,
-            'key': ?ctl.key,
-          };
-          await _saveProfile();
-          _log('${g.name}: told that the group moved; checking');
-          await _sync(g);
-        case GroupEpochKeys():
-          final g = conversations
-              .where(
-                (o) => o.id == gid && o.isGroup && o.group!.admin != o.record,
-              )
-              .firstOrNull;
-          if (g == null || g.outdated || g.group!.closed) return;
-          if (!_createdBy(g, c)) {
-            _log(
-              '${g.name}: ignored keys from ${c.name}, who did not create it',
-            );
-            return;
-          }
-          if (g.group!.keys.take(ctl.epoch, ctl.secret)) {
-            await _saveProfile();
-            _log('${g.name}: new keys arrived');
-            await _sync(g);
-          }
-        case GroupWant():
-          final g = conversations
-              .where(
-                (o) => o.id == gid && o.isGroup && o.group!.admin == o.record,
-              )
-              .firstOrNull;
-          if (g == null ||
-              !g.group!.everyone.any(
-                (m) => !m.left && identical(_with(m), c),
-              )) {
-            return;
-          }
-          _log('${g.name}: ${c.name} asks for new keys');
-          g.group!.keys.due = true;
-          await _saveProfile();
+          _log('${g.name}: ${c.name} joined');
           await _sync(g);
         case GroupOther():
           break;
@@ -5393,9 +5382,6 @@ class ChatEngine extends ChangeNotifier {
       return 'This group is still on this phone from before. Delete it '
           'there, then join again.';
     }
-    if (invite.key == null) {
-      return 'This invitation is from an earlier version. Ask for a new one.';
-    }
     if (phase != EnginePhase.ready ||
         link != Link.online ||
         offline ||
@@ -5417,10 +5403,14 @@ class ChatEngine extends ChangeNotifier {
           cryptoKindVLD0,
           DHTSchema.dflt(oCnt: invite.slots),
         );
-        final group = GroupState(title: invite.title, admin: invite.admin)
-          ..key = invite.key;
-        group.members[invite.admin] = GroupMember(
-          head: invite.admin,
+        final pair = await Veilid.instance.generateKeyPair(cryptoKindVLD0);
+        final group = GroupState(title: invite.title)
+          ..pair = pair.toString()
+          ..roster = Roster(gid, invite.creator);
+        // The list comes from them, once they have let us in
+        group.members[invite.head] = GroupMember(
+          head: invite.head,
+          public: invite.by,
           name: group.label(c.name),
           via: c.id,
         );
@@ -5439,11 +5429,21 @@ class ChatEngine extends ChangeNotifier {
         c.invites.remove(gid);
         await _saveProfile();
         notifyListeners();
-        await _writeHeader(g);
+        // First our offer, so that whoever invited us can seal keys to it
+        await _tend(g);
         await _flush(g, 'group');
         _log('${g.name}: joined the group, invited by ${c.name}');
         unawaited(
-          _post(c, '', ctl: {'t': 'join', 'gid': gid, 'head': g.record}),
+          _post(
+            c,
+            '',
+            ctl: {
+              't': 'join',
+              'gid': gid,
+              'head': g.record,
+              'i': pair.key.toString(),
+            },
+          ),
         );
         await _sync(g);
       } on Object catch (e) {
@@ -5465,120 +5465,51 @@ class ChatEngine extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Whether [c] is the conversation with the creator of group [g]: the one
-  /// its invitation came through.
-  bool _createdBy(Conversation g, Conversation c) {
-    final group = g.group!;
-    final creator = group.members[group.admin];
-    if (creator == null || c.isGroup) return false;
-    // A group joined before conversations were noted knows the name only
-    return creator.via != null ? creator.via == c.id : creator.name == c.name;
-  }
+  /// The most people a group is offered to: what fits in a member's record
+  static const maxPeople = 32;
 
-  /// Creator only: our conversation with a member
-  Conversation? _with(GroupMember m) => conversations
-      .where(
-        (o) => !o.isGroup && (m.via != null ? o.id == m.via : o.name == m.name),
-      )
-      .firstOrNull;
-
-  /// Creator only: make the secret of a new epoch for everyone who is in the
-  /// group now. Our header has to be written after it, for the others to use
-  /// it; [_payOwed] sends it to them.
-  Future<void> _makeEpoch(Conversation c) async {
+  /// Say something about the group's members, signed with our key there
+  Future<void> _declare(
+    Conversation c,
+    String kind, {
+    String public = '',
+    String? head,
+    String subject = '',
+    int upTo = 0,
+    String name = '',
+  }) async {
     final g = c.group!;
-    final secret = await _newGroupKey();
-    final epoch = g.keys.nextEpoch(_nowMs());
-    final members = [...g.everyone.where((m) => !m.left)];
-    final own = headTag(c.record);
-    final writers = {own, ...members.map((m) => m.tag)};
-    g.keys
-      ..take(epoch, base64.decode(secret))
-      ..divide(
-        gid: c.id,
-        told: epoch,
-        listed: writers,
-        known: const {},
-        own: [own],
-      );
-    final to = {for (final m in members) ?_with(m)?.id};
-    if (to.isNotEmpty) g.keys.owed.add(OwedSecret(epoch, secret, to));
-    await _saveProfile();
+    final roster = g.roster!;
+    final own = KeyPair.fromString(g.pair!);
+    final s = Statement(
+      author: g.me,
+      kind: kind,
+      count: roster.nextCount(g.me, _nowMs()),
+      public: public,
+      head: kind == 'add' ? head ?? c.record : '',
+      subject: subject,
+      upTo: upTo,
+      name: cleanName(name, max: maxMemberNameLength),
+    );
+    final sig = await _cs.sign(own.key, own.secret, utf8.encode(s.text(c.id)));
+    roster.say(s.signed(base64.encode(sig.value.toBytes())));
+    g.stale = true;
   }
 
-  /// Creator only: change the keys of the group's messages
-  Future<void> _newEpoch(Conversation c) async {
-    final g = c.group!;
-    // Until the others can use it, it still has to be done
-    g.keys.due = true;
-    await _makeEpoch(c);
-    await _writeHeader(c);
-    g.keys.due = false;
-    await _saveProfile();
-    await _flush(c, 'group');
-    _log('${c.name}: new keys for ${g.everyone.length} members');
-    notifyListeners();
-    unawaited(_payOwed(c));
-  }
-
-  final Set<String> _paying = {};
-
-  /// Creator only: send the secrets members have still to get, each in the
-  /// conversation with them. What cannot be sent now is tried again later.
-  /// Not to be waited for in [_serial]: storing a message takes its turn.
-  Future<void> _payOwed(Conversation c) async {
-    final keys = c.group!.keys;
-    if (keys.owed.isEmpty || !_paying.add(c.id)) return;
+  Future<bool> _verify(String public, String text, String signature) async {
     try {
-      for (final o in [...keys.owed]) {
-        for (final id in [...o.to]) {
-          final conv = conversations.where((v) => v.id == id).firstOrNull;
-          if (conv != null) {
-            if (!conv.open || !conv.ready || offline || meteredHold) continue;
-            final seq = conv.nextSeq;
-            await _post(
-              conv,
-              '',
-              ctl: {'t': 'epoch', 'gid': c.id, 'e': o.epoch, 's': o.secret},
-            );
-            if (conv.nextSeq == seq || conv.unstored.contains(seq)) continue;
-          }
-          o.to.remove(id);
-          if (o.to.isEmpty) keys.owed.remove(o);
-          await _saveProfile();
-        }
-      }
-    } finally {
-      _paying.remove(c.id);
+      if (!isPublicKey(public)) return false;
+      return await _cs.verify(
+        PublicKey.fromString(public),
+        utf8.encode(text),
+        Signature(
+          kind: cryptoKindVLD0,
+          value: BareSignature.fromBytes(base64.decode(signature)),
+        ),
+      );
+    } on Object catch (_) {
+      return false;
     }
-  }
-
-  /// Since when a member has lacked keys the creator made, by group id
-  final Map<String, int> _behindSince = {};
-
-  /// A member who lacks keys asks the creator for new ones: at once after a
-  /// backup was restored, or else when they have had time to arrive.
-  Future<void> _askKeys(Conversation c) async {
-    final g = c.group!;
-    final keys = g.keys;
-    // Whoever has just joined was never given any: that they joined says it
-    if (!keys.behind ||
-        g.pendingMove != null ||
-        !keys.lost && keys.since == 0) {
-      _behindSince.remove(c.id);
-      return;
-    }
-    final since = _behindSince.putIfAbsent(c.id, _nowMs);
-    final atOnce = keys.lost && keys.since == 0;
-    if (keys.asked == keys.told || !atOnce && _nowMs() - since < 120000) return;
-    final via = conversations.where((o) => _createdBy(c, o)).firstOrNull;
-    if (via == null || !via.open || !via.ready || offline || meteredHold) {
-      return;
-    }
-    keys.asked = keys.told;
-    await _saveProfile();
-    _log('${c.name}: asked for new keys');
-    unawaited(_post(via, '', ctl: {'t': 'want', 'gid': c.id}));
   }
 
   /// Create a group and invite [contacts] to it over their conversations.
@@ -5599,31 +5530,35 @@ class ChatEngine extends ChangeNotifier {
       DHTSchema.dflt(oCnt: _groupSlots),
     );
     final rng = Random.secure();
+    final id = base64Url
+        .encode(List.generate(12, (_) => rng.nextInt(256)))
+        .replaceAll('=', '');
+    final pair = await Veilid.instance.generateKeyPair(cryptoKindVLD0);
     final g = Conversation(
       name: name,
-      id: base64Url
-          .encode(List.generate(12, (_) => rng.nextInt(256)))
-          .replaceAll('=', ''),
+      id: id,
       record: desc.key.toString(),
       writer: desc.ownerKeyPair!.toString(),
       side: 0,
       identity: '',
       slots: _groupSlots,
-      group: GroupState(title: name, admin: desc.key.toString())
-        ..key = await _newGroupKey(),
+      group: GroupState(title: name)
+        ..pair = pair.toString()
+        ..roster = Roster(id, pair.key.toString()),
     )..open = true;
     g.created = _nowMs();
+    await _declare(g, 'add', public: pair.key.toString(), name: myName);
     conversations.add(g);
     await _saveProfile();
     notifyListeners();
-    await _serial('publish ${g.name}', () => _newEpoch(g));
+    await _serial('publish ${g.name}', () => _tend(g));
     for (final c in contacts) {
       await inviteToGroup(g, c);
     }
     return g;
   }
 
-  /// Creator only: invite a contact to a group. With [again], send the
+  /// Admins only: invite a contact to a group. With [again], send the
   /// invitation of someone already invited once more, as the group is now,
   /// without a second notice in the conversation.
   Future<void> inviteToGroup(
@@ -5632,8 +5567,12 @@ class ChatEngine extends ChangeNotifier {
     bool again = false,
   }) async {
     final group = g.group!;
+    if (!group.isAdmin || group.closed) return;
     if (phase != EnginePhase.ready) {
       throw const FormatException('Connect before inviting someone');
+    }
+    if (!again && group.members.length + group.invited.length >= maxPeople) {
+      throw const FormatException('A group holds $maxPeople people at most');
     }
     if (!c.open || offline || meteredHold) {
       throw FormatException('${c.name} cannot be reached right now');
@@ -5648,9 +5587,10 @@ class ChatEngine extends ChangeNotifier {
         't': 'invite',
         'gid': g.id,
         'name': group.title,
-        'admin': g.record,
+        'creator': group.roster!.creator,
+        'by': KeyPair.fromString(group.pair!).key.toString(),
+        'head': g.record,
         'slots': g.slots,
-        'key': ?group.key,
       },
       shown: group.title,
       invite: g.id,
@@ -5729,240 +5669,473 @@ class ChatEngine extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Read every other member's head: the member list from the creator, and
-  /// from each the messages we lack.
+  /// Read every other member's record: from each what they say of the list
+  /// of members, their keys, and the messages we lack. Then see to our own.
   Future<void> _syncGroup(Conversation c) async {
     final g = c.group!;
-    if (g.closed) {
-      return;
-    }
-    final queue = <String>[
-      if (g.admin != c.record) g.admin,
-      ...g.members.entries
-          .where((e) => e.key != g.admin && !e.value.left)
-          .map((e) => e.key),
-      ...g.old.keys,
+    if (g.closed || g.roster == null) return;
+    final queue = [
+      for (final m in g.members.values)
+        if (!m.left) m.tag,
     ];
-    final followed = <String>{};
-    String? proof;
     for (var i = 0; i < queue.length; i++) {
-      final head = queue[i];
-      final key = RecordKey.fromString(head);
-      if (await _ensureOpen(head)) {
-        if (!await _rc.watchDHTValues(key)) {
-          _log('${c.name}: a member could not be watched; relying on polling');
-        }
-      }
-      final value = await _retry(
-        'read member header',
-        () => _rc.getDHTValue(key, 0, forceRefresh: true),
-      );
-      if (value == null) {
-        continue;
-      }
-      final GroupHeader header;
-      GroupPrivate? private;
-      try {
-        header = GroupHeader.parse(
-          value.data,
-          per: c.ring,
-          sent: c.nextSeq - 1,
-          ourRecord: c.record,
-          ours: _isOurs,
-        );
-        final opened = header.sealed != null || head == g.admin
-            ? await _headerPrivate(c, head, header)
-            : null;
-        if (head == g.admin) private = opened;
-        final problem = await _headerUnvouched(c, head, header, opened);
-        if (problem != null) throw WireError(problem);
-        _headerProblems.remove(head);
-      } on WireError catch (e) {
-        _badHeader(c, head, e);
-        continue;
-      }
-      if (private != null) {
-        proof = private.moved;
-        final removed = private.removed;
-        if (removed.any((r) => sameRecord(r, c.record))) {
-          g.closed = true;
-          _event(c, 'You were removed from the group', quiet: false);
-          _log('${c.name}: we were removed from the group');
-          await _saveProfile();
-          notifyListeners();
-          return;
-        }
-        for (final h in removed) {
-          final gone = g.members.remove(h) ?? g.old.remove(h);
-          if (gone != null) {
-            _event(c, '${gone.name} was removed from the group');
-            _log('${c.name}: ${gone.name} was removed');
-            await _dropRecord(h);
-            await _saveProfile();
-            notifyListeners();
-          }
-        }
-        for (final e in private.members) {
-          final h = e.head;
-          final was = e.was;
-          if (was != null) {
-            // Their old record is read once more in this round, then dropped
-            followed.addAll(g.old.keys.where((o) => headTag(o) == was));
-          }
-          if (!sameRecord(h, c.record) &&
-              !g.reads(h) &&
-              g.members.length < maxMembers) {
-            g.members[h] = GroupMember(
-              head: h,
-              // The creator's word for who this is; what they are called
-              // here is made to be nobody else's
-              name: g.label(e.name, was: was),
-              was: was,
-              past: g.pastOf(was),
-            );
-            queue.add(h);
-            _log('${c.name}: ${e.name} is in the group');
-            await _saveProfile();
-            notifyListeners();
-          }
-        }
-        if (g.keys.divide(
-          gid: c.id,
-          told: private.epoch,
-          listed: private.writers,
-          known: {
-            headTag(g.admin),
-            for (final m in g.everyone) m.tag,
-            for (final m in g.everyone) ?m.was,
-          },
-          own: [headTag(c.record), ?g.ownWas],
-        )) {
-          await _saveProfile();
-          notifyListeners();
-        }
-      }
-      final m = g.members[head] ?? g.old[head];
-      if (m == null) {
-        continue;
-      }
-      // A record the member moved to starts at the number they had reached
-      m.raiseSeen(header.first - 1);
-      var leftNow = header.left && !m.left && g.members.containsKey(head);
-      var unread = 0;
-      if (header.ack > m.acked) {
-        m.acked = header.ack;
-        notifyListeners();
-      }
-      // What their records no longer keep is given up, by arithmetic; what
-      // is left to fetch is no more than those records can hold
-      var lost = m.skipLost(header, c.ring);
-      final wanted = m.missing(header, c.ring);
-      for (var b = 0; b < wanted.length; b += _fetchBatch) {
-        final batch = wanted.sublist(b, min(b + _fetchBatch, wanted.length));
-        final got = await _fetch(key, 0, c.ring, header, batch);
-        for (var j = 0; j < batch.length; j++) {
-          final v = got[j];
-          if (v == null) continue;
-          try {
-            final sealed = GroupMessage.decode(v.data);
-            if (!m.wrote(sealed.writer)) {
-              throw const WireError('it names another writer');
-            }
-            switch (_standing(c, m, sealed.epoch)) {
-              case EpochStanding.ahead:
-                // Its keys are on their way: it is read when they are here
-                leftNow = false;
-                followed.remove(head);
-              case EpochStanding.before || EpochStanding.missed:
-                m.markSeen(batch[j]);
-                if (g.keys.lost || sealed.epoch >= g.keys.since) unread++;
-              case EpochStanding.here:
-                final msg = await _groupMessage(c, m, batch[j], sealed);
-                if (msg.seq == batch[j]) await _deliverGroup(c, m, msg);
-            }
-          } on Object catch (e) {
-            _log('${c.name}: unreadable message #${batch[j]}: $e');
-          }
-        }
-      }
-      if (unread > 0) {
-        _log('${c.name}: no keys for $unread messages from ${m.name}');
-        _unreadable(c, m);
-        await _saveProfile();
-        notifyListeners();
-      }
-      g.keys.tidy([m.tag, ?m.was], m.seenFloor);
-      lost += m.skipLost(header, c.ring);
-      if (lost > 0) {
-        _log(
-          '${c.name}: $lost older messages from ${m.name} are no longer available',
-        );
-        await _saveProfile();
-      }
-      if (leftNow) {
-        // After their last messages, which were just read
-        m.left = true;
-        if (g.admin == c.record) {
-          // They still hold the keys: the others move to new ones
-          g.rotate = true;
-        }
-        _event(c, '${m.name} left the group');
-        _log('${c.name}: ${m.name} left');
-        await _saveProfile();
-        notifyListeners();
+      final m = g.withTag(queue[i]);
+      if (m == null) continue;
+      final found = await _syncMember(c, m);
+      if (g.closed) return;
+      // Those we have just heard of, and one who goes on elsewhere
+      queue.addAll(found);
+      if (queue.length > 4 * maxMembers) break;
+    }
+    await _tend(c);
+  }
+
+  /// Read one member's record. Returns the tags of those to read next.
+  Future<List<String>> _syncMember(Conversation c, GroupMember m) async {
+    final g = c.group!;
+    final keys = g.keys;
+    if (await _ensureOpen(m.head)) {
+      if (!await _rc.watchDHTValues(m.key)) {
+        _log('${c.name}: a member could not be watched; relying on polling');
       }
     }
-    if (followed.isNotEmpty) {
-      for (final h in followed) {
-        g.old.remove(h);
-        await _dropRecord(h);
+    final value = await _retry(
+      'read member header',
+      () => _rc.getDHTValue(m.key, 0, forceRefresh: true),
+    );
+    if (value == null) return const [];
+    final GroupHeader header;
+    try {
+      header = GroupHeader.parse(
+        value.data,
+        per: c.ring,
+        sent: c.nextSeq - 1,
+        me: g.me,
+        ours: _isOurs,
+      );
+      if (!await _headerIsBy(c, m.head, m.public!, header)) {
+        throw const WireError('it is not signed with their key');
       }
+      if (header.count < m.headerCount) {
+        throw const WireError('it is older than one already read');
+      }
+      _headerProblems.remove(m.head);
+    } on WireError catch (e) {
+      _badHeader(c, m.head, e);
+      return const [];
+    }
+    m
+      ..headerCount = header.count
+      ..got = header.got;
+    if (header.gone.contains(g.me) && g.roster!.isAdmin(m.tag)) {
+      await _removed(c);
+      return const [];
+    }
+    if (header.offer case final id? when id != m.offerId) {
+      final data = await _retry(
+        'read group keys',
+        () => _rc.getDHTValue(m.key, groupOfferSlot, forceRefresh: true),
+      );
+      try {
+        final offer = data == null ? null : groupOfferOf(data.data);
+        if (offer != null && offerId(offer) == id) {
+          m
+            ..offer = offer
+            ..offerId = id;
+        }
+      } on WireError catch (e) {
+        _badHeader(c, m.head, e);
+      }
+    }
+    await _takeBoxes(c, m, header);
+    final next = <String>[];
+    GroupPrivate? private;
+    if (header.sealed case final sealed?) {
+      try {
+        final plain = await _openOfMember(
+          c,
+          'head',
+          m,
+          header.epoch,
+          header.nonce!,
+          sealed,
+        );
+        if (plain != null) private = GroupPrivate.decode(plain);
+        if (private != null) {
+          next.addAll(await _takeList(c, m, header.epoch, private));
+        }
+      } on Object catch (e) {
+        _log('${c.name}: the list of ${m.name} was not taken: $e');
+      }
+    }
+    if (g.closed || g.members[m.head] != m) return next;
+    if (header.over && private == null) {
+      // They went on without having given us the keys to see where: another
+      // member's word has to do
+      final to = m.elsewhere;
+      final tried = header.boxes == null || m.tried == header.boxes!.hash;
+      if (to != null && tried && await _goTo(c, m, to)) next.add(m.tag);
+      return next;
+    }
+
+    // A record the member moved to starts at the number they had reached
+    m.raiseSeen(header.first - 1);
+    if (header.ack > m.acked) {
+      m.acked = header.ack;
+      notifyListeners();
+    }
+    if (!keys.reads(m.tag)) return next;
+    // What their records no longer keep is given up, by arithmetic; what is
+    // left to fetch is no more than those records can hold
+    var lost = m.skipLost(header, c.ring);
+    var unread = 0;
+    var waiting = false;
+    final wanted = m.missing(header, c.ring);
+    for (var b = 0; b < wanted.length; b += _fetchBatch) {
+      final batch = wanted.sublist(b, min(b + _fetchBatch, wanted.length));
+      final got = await _fetch(m.key, c.ringBase(0), c.ring, header, batch);
+      for (var j = 0; j < batch.length; j++) {
+        final v = got[j];
+        if (v == null) continue;
+        try {
+          final sealed = GroupMessage.decode(v.data);
+          switch (keys.standing(m.tag, sealed.epoch)) {
+            case EpochStanding.ahead:
+              // Its keys are on their way: it is read when they are here
+              waiting = true;
+            case EpochStanding.missed:
+              m.markSeen(batch[j]);
+              unread++;
+            case EpochStanding.here:
+              final msg = await _groupMessage(c, m, batch[j], sealed);
+              if (msg.seq == batch[j]) await _deliverGroup(c, m, msg);
+          }
+        } on Object catch (e) {
+          _log('${c.name}: unreadable message #${batch[j]}: $e');
+        }
+      }
+    }
+    if (unread > 0) {
+      _log('${c.name}: no keys for $unread messages from ${m.name}');
+      _unreadable(c, m);
+      await _saveProfile();
+      notifyListeners();
+    }
+    keys.tidy(m.tag, m.seenFloor);
+    lost += m.skipLost(header, c.ring);
+    if (lost > 0) {
+      _log(
+        '${c.name}: $lost older messages from ${m.name} are no longer available',
+      );
       await _saveProfile();
     }
-    final pending = g.pendingMove;
-    if (pending != null && proof != null) {
-      if (proof == moveProof('${pending['admin']}')) {
-        await _followMove(c, pending);
-        return;
+    if (header.left && !waiting && !m.left) {
+      // After their last messages, which were just read
+      m.left = true;
+      _event(c, '${m.name} left the group');
+      _log('${c.name}: ${m.name} left');
+      await _saveProfile();
+      notifyListeners();
+    }
+    if (header.over && !waiting) {
+      // Only once their old record is read to its end, or what is missing
+      // there has had time to turn up
+      final since = m.overSince ??= _nowMs();
+      final to = private?.to;
+      if (to != null &&
+          (m.missing(header, c.ring).isEmpty || _nowMs() - since > 600000)) {
+        if (await _goTo(c, m, to)) next.add(m.tag);
       }
-      _log('${c.name}: the group moved, but not to where we were told');
     }
-    if (!hidePresence && g.acksNow != g.acksSent) {
+    return next;
+  }
+
+  /// Read [m]'s further messages in the record [to]
+  Future<bool> _goTo(Conversation c, GroupMember m, String to) async {
+    final g = c.group!;
+    if (_isOurs(to) || g.reads(to) || g.members[m.head] != m) return false;
+    g.members
+      ..remove(m.head)
+      ..[to] = m.at(to);
+    g.stale = true;
+    _log('${c.name}: ${m.name} goes on in a new record');
+    await _saveProfile();
+    await _dropRecord(m.head);
+    return true;
+  }
+
+  /// Open the boxes a member has for us, if they have newer keys than we
+  Future<void> _takeBoxes(
+    Conversation c,
+    GroupMember m,
+    GroupHeader header,
+  ) async {
+    final g = c.group!;
+    final ref = header.boxes;
+    if (ref == null ||
+        (g.keys.got[m.tag] ?? 0) >= header.epoch ||
+        m.tried == ref.hash) {
+      return;
+    }
+    final data = await _readParts(m.key, groupBoxSlot, ref);
+    if (data == null) return;
+    int? start;
+    try {
+      final parcels = groupBoxesFor(g.me, data);
+      start = await c.withKeys(
+        () => g.keys.open(
+          _ratchet,
+          gid: c.id,
+          me: g.me,
+          writer: m.tag,
+          parcels: parcels,
+        ),
+      );
+    } on WireError catch (e) {
+      _badHeader(c, m.head, e);
+    }
+    if (start == null) {
+      m.tried = ref.hash;
+      return;
+    }
+    if (start > m.seenFloor + 1) {
+      // From before we were given keys. After a backup was restored, some
+      // of it may have been for us
+      if (g.keys.lost) _unreadable(c, m);
+      m.raiseSeen(start - 1);
+    }
+    _log('${c.name}: new keys from ${m.name}');
+    g.stale = true;
+    await _saveProfile();
+    notifyListeners();
+  }
+
+  /// Take in the list of members as [m] has it. Returns the tags of those
+  /// who are new.
+  Future<List<String>> _takeList(
+    Conversation c,
+    GroupMember m,
+    int epoch,
+    GroupPrivate private,
+  ) async {
+    final g = c.group!;
+    final ref = private.list;
+    final digest = private.digest;
+    if (ref == null ||
+        digest == null ||
+        digest == m.listed ||
+        digest == g.roster!.digest(g.headsWith(c.record))) {
+      return const [];
+    }
+    final data = await _readParts(m.key, groupListSlot, ref);
+    if (data == null || data.length < 24) return const [];
+    final plain = await _openOfMember(
+      c,
+      'list',
+      m,
+      epoch,
+      data.sublist(0, 24),
+      data.sublist(24),
+    );
+    if (plain == null) return const [];
+    final (said, heads) = groupListOf(plain);
+    if (await g.roster!.merge([
+      for (final s in said) ?Statement.of(s),
+    ], _verify)) {
+      g.stale = true;
+    }
+    m.listed = digest;
+    return _followList(c, heads);
+  }
+
+  /// Make the members the ones the statements lead to. [heads] says where
+  /// they write, as another member has it. Returns the tags of those who are
+  /// new.
+  Future<List<String>> _followList(
+    Conversation c,
+    Map<String, String> heads,
+  ) async {
+    final g = c.group!;
+    final roster = g.roster!;
+    if (roster.isGone(g.me)) {
+      await _removed(c);
+      return const [];
+    }
+    final listed = roster.members;
+    final news = <String>[];
+    for (final m in g.members.values.toList()) {
+      if (listed.containsKey(m.tag)) {
+        if (heads[m.tag] case final head? when head != m.head) {
+          m.elsewhere = head;
+        }
+        continue;
+      }
+      // Whoever invited us is not on any list before we have theirs
+      if (!roster.isGone(m.tag)) continue;
+      g.members.remove(m.head);
+      g.keys.forget(m.tag);
+      if (!m.left) _event(c, '${m.name} was removed from the group');
+      _log('${c.name}: ${m.name} was removed');
+      await _dropRecord(m.head);
+    }
+    for (final MapEntry(key: tag, value: who) in listed.entries) {
+      if (tag == g.me || g.withTag(tag) != null) continue;
+      final head = heads[tag] ?? who.head;
+      if (!isPublicKey(who.public) ||
+          !isRecordKey(head) ||
+          _isOurs(head) ||
+          g.reads(head) ||
+          g.members.length >= maxMembers) {
+        continue;
+      }
+      g.members[head] = GroupMember(
+        head: head,
+        public: who.public,
+        name: g.label(who.name),
+      );
+      news.add(tag);
+      _log('${c.name}: ${who.name} is in the group');
+    }
+    await _saveProfile();
+    notifyListeners();
+    return news;
+  }
+
+  Future<void> _removed(Conversation c) async {
+    c.group!.closed = true;
+    _event(c, 'You were removed from the group', quiet: false);
+    _log('${c.name}: we were removed from the group');
+    await _saveProfile();
+    notifyListeners();
+  }
+
+  /// See to our own side of a group: our keys, who has them, and whether we
+  /// have to go on in a new record because somebody is gone. Publish what
+  /// changed.
+  Future<void> _tend(Conversation c) async {
+    final g = c.group!;
+    final roster = g.roster!;
+    if (g.closed || g.leaving) return;
+    final now = _nowMs();
+    final keys = g.keys;
+    final listed = roster.members;
+    // Until whoever invited us has let us in, there is nobody to write to
+    final isIn = listed.containsKey(g.me);
+    if (g.isAdmin) await _refreshNames(c, listed);
+    final readers = <String, ReaderState>{
+      for (final m in g.members.values)
+        if (!m.left && listed.containsKey(m.tag))
+          m.tag: (offer: m.offer, got: m.got),
+    };
+    g.gone.addAll(keys.readers.where((t) => !readers.containsKey(t)));
+    final could = keys.canWrite;
+    final changed = await c.withKeys(() async {
+      var changed = await keys.renewOffer(
+        _ratchet,
+        now,
+        now - min(epochAge, _offerAge),
+      );
+      if (!isIn) return changed;
+      if (!keys.canWrite ||
+          keys.worn(now - epochAge) ||
+          keys.readers.any((t) => !readers.containsKey(t))) {
+        keys.begin(
+          await _cs.randomBytes(64),
+          now: now,
+          next: c.unsealed.fold(c.nextSeq, min),
+        );
+        changed = true;
+      }
+      return await keys.share(
+            _ratchet,
+            gid: c.id,
+            me: g.me,
+            readers: readers,
+          ) ||
+          changed;
+    });
+    if (changed) await _saveProfile();
+    if (g.gone.isNotEmpty) {
+      await _moveOn(c);
+    } else if (changed || g.stale || !hidePresence && g.acksNow != g.acksSent) {
       await _writeHeader(c);
+      if (changed) await _flush(c, 'group');
+      await _saveProfile();
     }
-    if (g.admin != c.record) {
-      await _askKeys(c);
-    } else if (g.rotate) {
-      unawaited(_serial('renew ${c.name}', () => _rotate(c)));
-    } else if ((g.keys.due || !g.keys.canWrite) &&
-            (epochPauseOff || _nowMs() - g.keys.newest > _epochPause) ||
-        g.keys.worn(_nowMs() - epochAge)) {
-      await _newEpoch(c);
-    } else {
-      unawaited(_payOwed(c));
+    if (!could && keys.canWrite) notifyListeners();
+  }
+
+  /// Publish the name a member we invited has chosen since
+  Future<void> _refreshNames(Conversation c, Map<String, Listed> listed) async {
+    final g = c.group!;
+    for (final m in g.members.values.toList()) {
+      final said = listed[m.tag];
+      if (said == null || said.by != g.me || m.via == null) continue;
+      final name = publishedName(m);
+      if (name != said.name) {
+        await _declare(c, 'add', public: m.public!, head: m.head, name: name);
+      }
     }
   }
 
-  /// The least time between two epochs that members ask for
-  static const _epochPause = 60000;
-
-  /// Since when messages of an epoch nobody has told us of have waited, by
-  /// record and epoch
-  final Map<String, int> _aheadSince = {};
-
-  /// How the epoch of a message from [m] stands to our keys. One that the
-  /// creator's header does not name either, for as long as it takes to be
-  /// sure of that, is not waited for: only the creator makes epochs.
-  EpochStanding _standing(Conversation c, GroupMember m, int epoch) {
-    final keys = c.group!.keys;
-    final standing = keys.standing(epoch);
-    final name = '${m.tag}|$epoch';
-    if (standing != EpochStanding.ahead || epoch <= keys.told) {
-      _aheadSince.remove(name);
-      return standing;
+  /// Go on in a new record, which those who are gone never learn. The old
+  /// one says where, sealed with keys they were not given. Nobody else has
+  /// to be there for it: each of the others does the same.
+  Future<void> _moveOn(Conversation c) async {
+    final g = c.group!;
+    if (link != Link.online || offline || meteredHold) {
+      return;
     }
-    final since = _aheadSince.putIfAbsent(name, _nowMs);
-    return _nowMs() - since < 600000 ? standing : EpochStanding.missed;
+    if (g.next == null) {
+      final desc = await _rc.createDHTRecord(
+        cryptoKindVLD0,
+        DHTSchema.dflt(oCnt: c.slots),
+      );
+      g.next = (
+        record: desc.key.toString(),
+        writer: desc.ownerKeyPair!.toString(),
+      );
+      await _saveProfile();
+    }
+    final next = g.next!;
+    // What is numbered and not stored yet goes to the new record
+    final cut = c.unstored.fold(c.nextSeq, min);
+    await _writeGroupHeader(c, to: next.record, cut: cut);
+    await _flush(c, 'group');
+    // Closed after a restart, the app could not write to it otherwise
+    await _retry(
+      'open record',
+      () => _rc.openDHTRecord(
+        RecordKey.fromString(next.record),
+        writer: KeyPair.fromString(next.writer),
+      ),
+    );
+    c.moveTo(next.record, next.writer);
+    g
+      ..first = cut
+      ..next = null
+      ..gone.clear()
+      ..wrote.clear();
+    _event(c, 'The group moved to new keys');
+    _log('${c.name}: went on in a new record');
+    await _saveProfile();
+    notifyListeners();
+    await _writeHeader(c);
+    await _flush(c, 'group');
+    await _saveProfile();
+    if (!g.isAdmin) return;
+    // Whoever was invited and has not answered was told of the old record
+    for (final id in g.invited.keys.toList()) {
+      final conv = conversations
+          .where((o) => o.id == id && !o.isGroup)
+          .firstOrNull;
+      if (conv == null) continue;
+      unawaited(
+        inviteToGroup(c, conv, again: true).catchError((Object e) {
+          _log('${c.name}: ${conv.name} could not be invited again: $e');
+        }),
+      );
+    }
   }
 
   /// Show once that messages from a member could not be read
@@ -5982,205 +6155,25 @@ class ChatEngine extends ChangeNotifier {
     );
   }
 
-  /// The creator moved the group to new records, after someone left or was
-  /// removed: make a new head record of our own there and tell the creator.
-  /// What was already read from the old records stays in the conversation.
-  Future<void> _followMove(Conversation c, Map<String, dynamic> pending) async {
-    final g = c.group!;
-    final via = conversations
-        .where((o) => o.id == pending['via'] && !o.isGroup)
-        .firstOrNull;
-    // Also for word of a move noted by a version that took it from anyone
-    if (via == null || !_createdBy(c, via)) {
-      g.pendingMove = null;
-      return;
-    }
-    final newAdmin = pending['admin'];
-    if (newAdmin is! String ||
-        !isRecordKey(newAdmin) ||
-        _isOurs(newAdmin) ||
-        g.reads(newAdmin)) {
-      g.pendingMove = null;
-      return;
-    }
-    final desc = await _rc.createDHTRecord(
-      cryptoKindVLD0,
-      DHTSchema.dflt(oCnt: c.slots),
-    );
-    final oldOwn = c.record;
-    final oldAdmin = g.admin;
-    final creator = g.members[oldAdmin];
-    // The creator at a new record is who they were: what they wrote
-    // before stays theirs
-    final creatorWas = creator?.tag ?? headTag(oldAdmin);
-    final creatorPast = g.pastOf(creatorWas);
-    for (final m in g.members.values) {
-      if (m.head != oldAdmin && !m.left) {
-        g.old[m.head] = m;
-      }
-    }
-    g.members.clear();
-    g.members[newAdmin] = GroupMember(
-      head: newAdmin,
-      name: creator?.name ?? g.label(via.name),
-      via: via.id,
-      was: creatorWas,
-      past: creatorPast,
-    );
-    g
-      ..admin = newAdmin
-      ..first = c.nextSeq
-      ..pendingMove = null
-      ..acksSent = '';
-    if (pending['key'] case final String next) g.rekey(next);
-    // The keys that whoever left still has are not written with any more
-    g.keys.stopWriting();
-    g.ownWas = headTag(oldOwn);
-    c.moveTo(desc.key.toString(), desc.ownerKeyPair!.toString());
-    _event(c, 'The group moved to new keys');
-    _log('${c.name}: followed the group to its new records');
-    await _saveProfile();
-    notifyListeners();
-    await _writeHeader(c);
-    await _flush(c, 'group');
-    unawaited(
-      _post(
-        via,
-        '',
-        ctl: {
-          't': 'join',
-          'gid': c.id,
-          'head': c.record,
-          'was': headTag(oldOwn),
-        },
+  /// Message [seq] of member [m], decrypted
+  Future<WireMessage> _groupMessage(
+    Conversation c,
+    GroupMember m,
+    int seq,
+    GroupMessage sealed,
+  ) async {
+    final plain = await c.withKeys(
+      () => c.group!.keys.openMessage(
+        _ratchet,
+        gid: c.id,
+        writer: m.tag,
+        seq: seq,
+        epoch: sealed.epoch,
+        nonce: sealed.nonce,
+        body: sealed.body,
       ),
     );
-    await _dropRecord(oldAdmin);
-    await _syncGroup(c);
-  }
-
-  /// Creator only: move the group to new records, so that whoever left or
-  /// was removed, and still holds the old keys, can read nothing new. Each
-  /// remaining member is told the new record over their own conversation.
-  Future<void> _rotate(Conversation c) async {
-    final g = c.group!;
-    if (g.admin != c.record || !g.rotate || g.closed) {
-      return;
-    }
-    if (link != Link.online || offline || meteredHold) {
-      return;
-    }
-    final desc = await _rc.createDHTRecord(
-      cryptoKindVLD0,
-      DHTSchema.dflt(oCnt: c.slots),
-    );
-    final newHead = desc.key.toString();
-    // The old record says who was removed and proves where the group went
-    await _writeHeader(c, moved: moveProof(newHead));
-    await _flush(c, 'group');
-    final movers = [...g.members.values.where((m) => !m.left), ...g.old.values];
-    g.old.clear();
-    for (final m in movers) {
-      g.old[m.head] = m;
-    }
-    g.members.clear();
-    g.moving.clear();
-    g.removed.clear();
-    g
-      ..admin = newHead
-      ..first = c.nextSeq
-      ..rotate = false
-      ..acksSent = ''
-      ..rekey(await _newGroupKey());
-    c.moveTo(newHead, desc.ownerKeyPair!.toString());
-    g.keys.stopWriting();
-    final told = <(Conversation, GroupMember)>[];
-    for (final m in movers) {
-      final conv = _with(m);
-      if (conv == null) {
-        g.old.remove(m.head);
-        _event(
-          c,
-          '${m.name} could not be told about the new keys. '
-          'Invite them again.',
-        );
-        continue;
-      }
-      g.moving[conv.id] = headTag(m.head);
-      told.add((conv, m));
-    }
-    _event(c, 'The group moved to new keys');
-    _log('${c.name}: moved to new records; ${told.length} members told');
-    g.keys.due = false;
-    await _makeEpoch(c);
-    notifyListeners();
-    await _writeHeader(c);
-    await _flush(c, 'group');
-    for (final (conv, _) in told) {
-      unawaited(
-        _post(
-          conv,
-          '',
-          ctl: {
-            't': 'move',
-            'gid': c.id,
-            'name': g.title,
-            'admin': newHead,
-            'slots': c.slots,
-            'key': ?g.key,
-          },
-        ),
-      );
-    }
-    unawaited(_payOwed(c));
-    // Whoever was invited and has not answered holds an invitation to the
-    // records the group just left: one to where it is now takes its place
-    for (final id in g.invited.keys.toList()) {
-      final conv = conversations
-          .where((o) => o.id == id && !o.isGroup)
-          .firstOrNull;
-      if (conv == null) continue;
-      unawaited(
-        inviteToGroup(c, conv, again: true).catchError((Object e) {
-          _log('${c.name}: ${conv.name} could not be invited again: $e');
-        }),
-      );
-    }
-  }
-
-  /// Why a group member's header is not to be believed as far as what its
-  /// sealed part says of its open part, or null if it is. A header that
-  /// says nothing of it is taken only from a member who never did: an app
-  /// from before, or a group without a key.
-  Future<String?> _headerUnvouched(
-    Conversation c,
-    String head,
-    GroupHeader header,
-    GroupPrivate? opened,
-  ) async {
-    final g = c.group!;
-    final m = g.members[head] ?? g.old[head];
-    final digest = opened?.digest;
-    final count = opened?.count;
-    if (digest == null || count == null) {
-      return m != null && m.headerCount > 0
-          ? 'its counts are not vouched for, and theirs have been'
-          : null;
-    }
-    final want = await _cs.generateHash(
-      utf8.encode(header.digestText(head, count)),
-    );
-    if (!_sameBytes(want.value.toBytes(), digest)) {
-      return 'its counts are not the ones it was sealed with';
-    }
-    if (m != null) {
-      if (count < m.headerCount) return 'it is older than one already read';
-      if (count > m.headerCount) {
-        m.headerCount = count;
-        unawaited(_saveProfile());
-      }
-    }
-    return null;
+    return WireMessage.parse(decodeObject(plain), now: _nowMs());
   }
 
   /// Why a contact's header is not to be believed as far as its signature
@@ -6464,7 +6457,7 @@ class ChatEngine extends ChangeNotifier {
       final batch = wanted.sublist(i, min(i + _fetchBatch, wanted.length));
       final got = await _fetch(
         from,
-        c.headerSlot(c.peerSide),
+        c.ringBase(c.peerSide),
         c.ring,
         header,
         batch,
@@ -8092,33 +8085,66 @@ class ChatEngine extends ChangeNotifier {
     );
   }
 
-  /// Creator only: take a member out of the group. The other members' apps
-  /// stop showing what that member writes, and the member's own app stops
-  /// taking part. The member still holds the keys they were given.
+  /// Admins only: take a member out of the group. The other members' apps
+  /// stop showing what that member writes and go on where they cannot
+  /// follow, and the member's own app stops taking part. Only the creator
+  /// can take out another admin.
   Future<void> removeMember(Conversation c, String head) async {
     final g = c.group!;
-    if (g.admin != c.record) return;
-    final m = g.members.remove(head) ?? g.old.remove(head);
-    if (m == null) return;
-    g.moving.removeWhere((_, tag) => tag == headTag(head));
-    if (_with(m)?.id case final id?) {
-      for (final o in g.keys.owed) {
-        o.to.remove(id);
-      }
-      g.keys.owed.removeWhere((o) => o.to.isEmpty);
-    }
-    g.removed.add(head);
-    g.rotate = true;
+    final m = g.members[head];
+    if (!canRemove(c, m)) return;
+    final roster = g.roster!;
+    if (roster.isAdmin(m!.tag)) await _takeAdmin(c, m);
+    await _declare(c, 'remove', subject: m.tag);
+    g.members.remove(head);
     _event(c, 'You removed ${m.name} from the group');
     await _saveProfile();
     notifyListeners();
     _log('${c.name}: removed ${m.name}');
     await _serial('remove member', () async {
-      await _writeHeader(c);
-      await _flush(c, 'group');
+      g.keys.forget(m.tag);
       await _dropRecord(head);
-      await _rotate(c);
+      await _tend(c);
     });
+  }
+
+  /// Whether we may take [m] out of the group
+  bool canRemove(Conversation c, GroupMember? m) {
+    final g = c.group!;
+    return m != null &&
+        g.isAdmin &&
+        !g.closed &&
+        !g.createdBy(m) &&
+        (g.isCreator || !g.roster!.isAdmin(m.tag));
+  }
+
+  Future<void> _takeAdmin(Conversation c, GroupMember m) => _declare(
+    c,
+    'demote',
+    public: m.public!,
+    upTo: c.group!.roster!.lastCount(m.tag),
+  );
+
+  /// Creator only: let a member invite and remove others, or no longer
+  Future<void> setAdmin(
+    Conversation c,
+    GroupMember m, {
+    required bool admin,
+  }) async {
+    final g = c.group!;
+    if (!g.isCreator || g.closed || g.roster!.isAdmin(m.tag) == admin) return;
+    if (admin) {
+      await _declare(c, 'admin', public: m.public!);
+    } else {
+      await _takeAdmin(c, m);
+    }
+    _event(
+      c,
+      admin ? 'You made ${m.name} an admin' : '${m.name} is no longer an admin',
+    );
+    await _saveProfile();
+    notifyListeners();
+    await _serial('admins of ${c.name}', () => _tend(c));
   }
 
   // -------------------------------------------------------- deleting messages
@@ -8793,7 +8819,7 @@ class ChatEngine extends ChangeNotifier {
       c.messages.add(entry);
     }
     notifyListeners();
-    if (!c.isGroup) c.unsealed.add(seq);
+    c.unsealed.add(seq);
     c.unstored.add(seq);
     var body = <String, dynamic>{
       'seq': seq,
@@ -8884,7 +8910,7 @@ class ChatEngine extends ChangeNotifier {
           final sealed = await c.group!.keys.seal(
             _ratchet,
             gid: c.id,
-            head: headTag(c.record),
+            me: c.group!.me,
             seq: seq,
             plain: utf8.encode(jsonEncode(body)),
           );
@@ -8894,9 +8920,10 @@ class ChatEngine extends ChangeNotifier {
         c.unstored.remove(seq);
         note('not encrypted: $e');
         return;
+      } finally {
+        c.unsealed.remove(seq);
       }
       // The key is used up on this phone before the message leaves it
-      c.group!.keys.tidy([headTag(c.record), ?c.group!.ownWas], seq);
       await _saveProfile();
     } else {
       // In turn with every other use of the keys, which is asked for before
@@ -8951,7 +8978,9 @@ class ChatEngine extends ChangeNotifier {
       // With nobody else in a group yet, nothing needs keeping
       final acked = g == null
           ? c.ackedFloor
-          : g.members.values.fold(1 << 62, (a, m) => min(a, m.acked));
+          : g.members.values
+                .where((m) => !m.left)
+                .fold(1 << 62, (a, m) => min(a, m.acked));
       final (key, subkey) = await _place(c, seq, acked);
       // Encrypted again meanwhile, if new keys were agreed on
       final again = c.again[seq];

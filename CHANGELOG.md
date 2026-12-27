@@ -10,15 +10,21 @@
   in conversations (a Double Ratchet) and in groups. Someone who recorded your messages and later
   takes your phone cannot open those it had read, apart from the history the
   phone shows. See SECURITY.md, "Keys that change" and "Groups".
-- Groups get new keys when someone joins, leaves or is removed, and about once
-  a day while the creator's device is running. Someone who joins cannot read
-  earlier messages, and can write once the creator's device has let them in.
+- Groups no longer depend on their creator's device. Each member makes and
+  hands out their own keys, about once a day and when someone leaves or is
+  removed, and the group goes on if its creator leaves.
+- The creator of a group can appoint admins, who invite and remove members as
+  well. Someone who joins cannot read earlier messages, and can write once the
+  device of whoever invited them has let them in.
 - ML-KEM-768 is part of the key agreement of every conversation, so messages
   recorded today should stay closed to a future quantum computer without
   extra encryption.
 - A backup holds no message keys. After a restore, the two sides agree on new
   ones by themselves.
-- Linux client: `kast renew <contact or group>`, for a profile put back from a copy.
+- Linux client: `kast renew <contact or group>`, for a profile put back from a
+  copy, and `group-invite` and `group-admin`.
+- Linux client: a write that the network refused because it had a newer value
+  was taken for done. It is repeated now.
 - Invites of earlier versions are refused, with a message that says why.
 
 ## 1.0.0-beta.2
