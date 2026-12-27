@@ -69,6 +69,19 @@ jobs:
       - run: flutter pub get --enforce-lockfile
       - run: dart format --output=none --set-exit-if-changed lib test tool
       - run: flutter analyze --no-fatal-infos
+      # The tests build Veilid for this machine, unoptimized. With the debug
+      # information Cargo adds by default that is several gigabytes more than
+      # the runner's disk has left; nothing here reads it. In Cargo's own
+      # configuration, because the build hook passes on almost nothing of the
+      # environment (no CARGO_PROFILE_DEV_DEBUG).
+      - name: Build Veilid without debug information
+        run: |
+          mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
+          cat >> "${CARGO_HOME:-$HOME/.cargo}/config.toml" <<'EOF'
+          [profile.dev]
+          debug = false
+          incremental = false
+          EOF
       - run: flutter test
 
   # Known vulnerabilities in the Rust crates: those of Cargo.lock, and those
