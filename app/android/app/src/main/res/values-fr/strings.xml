@@ -6,6 +6,8 @@
     <string name="call_with">Appel avec %1$s</string>
     <string name="call_a_contact">un contact</string>
     <string name="call_return">Appuyez pour revenir à l’appel</string>
+    <string name="channel_messages">Messages</string>
+    <string name="channel_calls">Appels</string>
     <string name="channel_metered">Réseaux facturés à l’usage</string>
     <string name="metered_title">Kast est en pause sur un réseau facturé à l’usage</string>
     <string name="metered_text">Utiliser ce réseau pour continuer à recevoir des messages ?</string>

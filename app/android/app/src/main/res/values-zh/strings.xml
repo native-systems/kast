@@ -6,6 +6,8 @@
     <string name="call_with">与%1$s通话</string>
     <string name="call_a_contact">联系人</string>
     <string name="call_return">点按即可返回通话</string>
+    <string name="channel_messages">消息</string>
+    <string name="channel_calls">通话</string>
     <string name="channel_metered">按流量计费的网络</string>
     <string name="metered_title">Kast 在按流量计费的网络上已暂停</string>
     <string name="metered_text">要使用此网络继续接收消息吗？</string>

@@ -6,6 +6,8 @@
     <string name="call_with">Ligação com %1$s</string>
     <string name="call_a_contact">um contato</string>
     <string name="call_return">Toque para voltar à ligação</string>
+    <string name="channel_messages">Mensagens</string>
+    <string name="channel_calls">Chamadas</string>
     <string name="channel_metered">Redes limitadas</string>
     <string name="metered_title">O Kast está pausado em uma rede limitada</string>
     <string name="metered_text">Usar esta rede para continuar recebendo mensagens?</string>

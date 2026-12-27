@@ -16,6 +16,10 @@
 - The creator of a group can appoint admins, who invite and remove members as
   well. Someone who joins cannot read earlier messages, and can write once the
   device of whoever invited them has let them in.
+- The app is available in eleven languages: English, Spanish, French, German,
+  Italian, Portuguese, Russian, Chinese, Japanese, Arabic and Hindi. Notices in
+  a conversation, such as a missed call or a relay offered, follow the language
+  in use, those from before included.
 - ML-KEM-768 is part of the key agreement of every conversation, so messages
   recorded today should stay closed to a future quantum computer without
   extra encryption.

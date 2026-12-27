@@ -4165,9 +4165,9 @@ String? _noticeOf(Conversation conv, ChatMessage m) {
   // Notices from before addresses were shortened hold them in full
   if (m.event) return shortOnion(m.text);
   if (m.broken) return null;
-  final key = m.keyLabel;
+  final key = m.keyKind;
   if (key != null) {
-    final pgp = key.startsWith('OpenPGP');
+    final pgp = key == 'pgp';
     if (m.mine) {
       return pgp ? tr.mbYouSentPgpKey : tr.mbYouSentPostQuantumKey;
     }
@@ -4314,11 +4314,7 @@ class _Bubble extends StatelessWidget {
     'failed' => tr.mbExtraCannotOpen,
     'notset' => tr.mbExtraNotSetUp(conv.name),
     'unreadable' => tr.mbMessageUnreadable,
-    _ => switch (message.keyLabel) {
-      null => message.text,
-      final key when key.startsWith('OpenPGP') => tr.keyLabelPgp,
-      _ => tr.keyLabelPostQuantum,
-    },
+    _ => message.keyLabel ?? message.text,
   };
 
   /// The bubble's words, under the message they answer if there is one

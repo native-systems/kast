@@ -6,6 +6,8 @@
     <string name="call_with">%1$s के साथ कॉल</string>
     <string name="call_a_contact">किसी संपर्क</string>
     <string name="call_return">कॉल पर वापस जाने के लिए टैप करें</string>
+    <string name="channel_messages">मैसेज</string>
+    <string name="channel_calls">कॉल</string>
     <string name="channel_metered">मीटर वाले नेटवर्क</string>
     <string name="metered_title">मीटर वाले नेटवर्क पर Kast रुका हुआ है</string>
     <string name="metered_text">मैसेज पाते रहने के लिए इस नेटवर्क का इस्तेमाल करें?</string>

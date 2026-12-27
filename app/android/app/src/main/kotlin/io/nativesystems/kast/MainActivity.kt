@@ -207,9 +207,14 @@ class MainActivity : FlutterActivity() {
 
         private fun setUpChannel(app: Context, engine: FlutterEngine) {
             val manager = app.getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(
-                NotificationChannel(MESSAGE_CHANNEL, "Messages", NotificationManager.IMPORTANCE_HIGH)
+            // Making it again only gives it its name in the language in use
+            fun messageChannel() = manager.createNotificationChannel(
+                NotificationChannel(
+                    MESSAGE_CHANNEL, Texts.get(app, R.string.channel_messages),
+                    NotificationManager.IMPORTANCE_HIGH
+                )
             )
+            messageChannel()
             val channel = MethodChannel(engine.dartExecutor.binaryMessenger, "kast/native")
             this.channel = channel
             // Tell the Dart side whenever the network in use becomes metered
@@ -277,6 +282,7 @@ class MainActivity : FlutterActivity() {
                         // The language chosen in the settings, for the texts of this side
                         "setLanguage" -> {
                             Texts.setLanguage(app, call.argument<String>("code"))
+                            messageChannel()
                             result.success(null)
                         }
                         "setSecure" -> {

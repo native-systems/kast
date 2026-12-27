@@ -43,6 +43,7 @@ import 'group_roster.dart';
 import 'ratchet.dart';
 import 'ratchet_crypto.dart';
 import 'l10n.dart';
+import 'notices.dart';
 import 'relay.dart';
 import 'relay_net.dart';
 import 'tor.dart';
@@ -210,7 +211,7 @@ class ChatMessage {
     required this.mine,
     required this.seq,
     required this.ts,
-    required this.text,
+    this._text = '',
     this.info = '',
     this.from,
     this.by,
@@ -218,6 +219,7 @@ class ChatMessage {
     String? file,
     this.extra,
     this.event = false,
+    this.notice,
     this.quiet = false,
     this.reply,
     this.myReaction,
@@ -238,6 +240,10 @@ class ChatMessage {
           file: j['file'] as String?,
           extra: j['x'] as String?,
           event: (j['ev'] as bool?) ?? false,
+          // Kept as a finished sentence by versions before there was 'n'
+          notice: (j['ev'] as bool?) ?? false
+              ? Notice.fromJson(j['n']) ?? Notice.recognise(j['text'] as String)
+              : null,
           // Events saved before there were quiet ones: told apart by their words
           quiet:
               (j['q'] as bool?) ??
@@ -284,8 +290,13 @@ class ChatMessage {
   final int ts;
 
   /// What was said. For an invitation to a group ([invite]), the group's
-  /// name and nothing else.
-  String text;
+  /// name and nothing else. For a [notice], its words in the language in use.
+  String get text => notice?.text ?? _text;
+  set text(String value) => _text = value;
+  String _text;
+
+  /// What an [event] is, when it is one of those this version knows
+  final Notice? notice;
 
   /// Set on an invitation to a group, ours or the contact's: the group's
   /// id. This, and never what a message says, is what makes it be shown
@@ -422,8 +433,8 @@ class ChatMessage {
   /// What to show in place of the text when the message is a public key for
   /// the extra layer
   String? get keyLabel => switch (keyKind) {
-    'mlkem' => 'Post-quantum public key',
-    'pgp' => 'OpenPGP public key',
+    'mlkem' => tr.keyLabelPostQuantum,
+    'pgp' => tr.keyLabelPgp,
     _ => null,
   };
 
@@ -479,6 +490,7 @@ class ChatMessage {
     if (extra != null) 'x': extra,
     if (event) 'ev': true,
     if (event) 'q': quiet,
+    'n': ?notice?.toJson(),
     're': ?reply?.toJson(),
     'rm': ?myReaction,
     if (reactions.isNotEmpty) 'rt': reactions,
@@ -3627,8 +3639,8 @@ class ChatEngine extends ChangeNotifier {
         _event(
           c,
           hasHomeRelay
-              ? tr.enWithoutTorOwnRelay(c.relayHost)
-              : tr.enWithoutTorNetwork(c.relayHost),
+              ? Notice('torOffOwnRelay', [c.relayHost])
+              : Notice('torOffNetwork', [c.relayHost]),
           quiet: false,
         );
         // Their side still shows the relay in use: it is not, until we answer
@@ -4710,7 +4722,7 @@ class ChatEngine extends ChangeNotifier {
         if (head.over || head.left) {
           // We went on in a record that the backup knows nothing of
           g.closed = true;
-          _event(c, tr.enGroupChangedSinceBackup);
+          _event(c, Notice('groupChangedSinceBackup'));
         }
         g
           ..first = max(g.first, head.first)
@@ -5831,7 +5843,7 @@ class ChatEngine extends ChangeNotifier {
     if (header.left && !waiting && !m.left) {
       // After their last messages, which were just read
       m.left = true;
-      _event(c, tr.enMemberLeft(m.name));
+      _event(c, Notice('groupMemberLeft', [m.name]));
       _log('${c.name}: ${m.name} left');
       await _saveProfile();
       notifyListeners();
@@ -5973,7 +5985,7 @@ class ChatEngine extends ChangeNotifier {
       if (!roster.isGone(m.tag)) continue;
       g.members.remove(m.head);
       g.keys.forget(m.tag);
-      if (!m.left) _event(c, tr.enMemberWasRemoved(m.name));
+      if (!m.left) _event(c, Notice('groupMemberRemoved', [m.name]));
       _log('${c.name}: ${m.name} was removed');
       await _dropRecord(m.head);
     }
@@ -6002,7 +6014,7 @@ class ChatEngine extends ChangeNotifier {
 
   Future<void> _removed(Conversation c) async {
     c.group!.closed = true;
-    _event(c, tr.enYouWereRemoved, quiet: false);
+    _event(c, Notice('groupYouWereRemoved'), quiet: false);
     _log('${c.name}: we were removed from the group');
     await _saveProfile();
     notifyListeners();
@@ -6115,7 +6127,7 @@ class ChatEngine extends ChangeNotifier {
       ..next = null
       ..gone.clear()
       ..wrote.clear();
-    _event(c, tr.enGroupMovedKeys);
+    _event(c, Notice('groupNewKeys'));
     _log('${c.name}: went on in a new record');
     await _saveProfile();
     notifyListeners();
@@ -6764,7 +6776,7 @@ class ChatEngine extends ChangeNotifier {
         // Reached through our relay until now. Directly, that relay would
         // see this phone's address: that is for the user to decide.
         c.relayState = 'asked';
-        _event(c, tr.enWithoutYourRelay(c.relayHost), quiet: false);
+        _event(c, Notice('relayWithoutOurs', [c.relayHost]), quiet: false);
         waiting.add(c);
       }
     }
@@ -6926,8 +6938,8 @@ class ChatEngine extends ChangeNotifier {
     _event(
       c,
       home
-          ? tr.enYouOfferedRelay(c.name, c.relayHost)
-          : tr.enYouProposedRelay(c.relayHost),
+          ? Notice('relayYouOffered', [c.name, c.relayHost])
+          : Notice('relayYouProposed', [c.relayHost]),
     );
     await _saveProfile();
     notifyListeners();
@@ -6948,9 +6960,9 @@ class ChatEngine extends ChangeNotifier {
       c
         ..relayState = 'on'
         ..relayUnasked = false;
-      _event(c, tr.enYouAcceptedRelay(c.relayHost));
+      _event(c, Notice('relayYouAccepted', [c.relayHost]));
     } else {
-      _event(c, tr.enYouDeclinedRelay);
+      _event(c, Notice('relayYouDeclined'));
       _clearRelay(c);
       c.relayRefused = true;
     }
@@ -6968,7 +6980,7 @@ class ChatEngine extends ChangeNotifier {
     if (c.relayState == null) return;
     final uri = _relayUri(c);
     final auth = _relayAuth(c);
-    _event(c, tr.enYouStoppedRelay);
+    _event(c, Notice('relayYouStopped'));
     _clearRelay(c);
     c.relayRefused = true;
     await _saveProfile();
@@ -7027,7 +7039,7 @@ class ChatEngine extends ChangeNotifier {
             ..relayState = 'on'
             ..relayRefused = false
             ..relayUnasked = true;
-          _event(c, tr.enRelayUsedOverTor(c.name, c.relayHost));
+          _event(c, Notice('relayOverTor', [c.name, c.relayHost]));
           if (_torWanted) _warmTor();
           unawaited(_post(c, '', relay: {'t': 'accept'}));
           c.messages.toList().forEach(_autoFetch);
@@ -7036,25 +7048,25 @@ class ChatEngine extends ChangeNotifier {
           _event(
             c,
             home
-                ? tr.enTheyOfferRelay(c.name, c.relayHost)
-                : tr.enTheyProposeRelay(c.name, c.relayHost),
+                ? Notice('relayTheyOffer', [c.name, c.relayHost])
+                : Notice('relayTheyPropose', [c.name, c.relayHost]),
             quiet: false,
           );
         }
       case 'accept' when c.relayState == 'offered':
         c.relayState = 'on';
-        _event(c, tr.enTheyAcceptedRelay(c.name));
+        _event(c, Notice('relayTheyAccepted', [c.name]));
       case 'hold' when c.relayState == 'on':
         c.relayState = 'offered';
-        _event(c, tr.enRelayAcceptAgain(c.name));
+        _event(c, Notice('relayAcceptAgain', [c.name]));
       case 'decline' when c.relayState == 'offered':
         _clearRelay(c);
         c.relayRefused = true;
-        _event(c, tr.enTheyDeclinedRelay(c.name));
+        _event(c, Notice('relayTheyDeclined', [c.name]));
       case 'off' when c.relayState != null:
         _clearRelay(c);
         c.relayRefused = true;
-        _event(c, tr.enTheyStoppedRelay(c.name));
+        _event(c, Notice('relayTheyStopped', [c.name]));
       default:
         return;
     }
@@ -7679,7 +7691,7 @@ class ChatEngine extends ChangeNotifier {
     _callTimer = Timer(callRings, () {
       if (call?.id == id && call?.phase == CallPhase.outgoing) {
         unawaited(_callSay(c, {'t': 'end', 'id': id}));
-        _callOver(tr.enNoAnswer);
+        _callOver(Notice('callNoAnswer'));
       }
     });
     await _callSay(c, {
@@ -7711,8 +7723,8 @@ class ChatEngine extends ChangeNotifier {
           _callNote(
             c,
             c.relayState == 'asked'
-                ? tr.enMissedCallAcceptRelay
-                : tr.enMissedCall,
+                ? Notice('callMissedAcceptRelay')
+                : Notice('callMissed'),
             unread: true,
           );
           return;
@@ -7721,7 +7733,7 @@ class ChatEngine extends ChangeNotifier {
           if (!missed && ours != null) {
             unawaited(_callSay(c, {'t': 'busy', 'id': id}));
           }
-          _callNote(c, tr.enMissedCall, unread: true);
+          _callNote(c, Notice('callMissed'), unread: true);
           return;
         }
         if (k is! String) return;
@@ -7747,7 +7759,7 @@ class ChatEngine extends ChangeNotifier {
           callRings - Duration(milliseconds: max(0, _nowMs() - ts)),
           () {
             if (call?.id == id && call?.phase == CallPhase.incoming) {
-              _callOver(tr.enMissedCall, unread: true);
+              _callOver(Notice('callMissed'), unread: true);
             }
           },
         );
@@ -7757,18 +7769,18 @@ class ChatEngine extends ChangeNotifier {
         }
       case 'decline':
         if (ours?.id == id && ours?.phase == CallPhase.outgoing) {
-          _callOver(tr.enCallDeclinedBy(c.name));
+          _callOver(Notice('callDeclinedBy', [c.name]));
         }
       case 'busy':
         if (ours?.id == id && ours?.phase == CallPhase.outgoing) {
-          _callOver(tr.enInAnotherCall(c.name));
+          _callOver(Notice('callInAnother', [c.name]));
         }
       case 'norelay':
         if (ours?.id == id && ours?.phase == CallPhase.outgoing) {
           _callOver(
             v['s'] == 'asked'
-                ? tr.enNoCallNotAccepted(c.name)
-                : tr.enNoCallNoRelay(c.name),
+                ? Notice('callNotAccepted', [c.name])
+                : Notice('callNoRelay', [c.name]),
           );
         }
         if (c.relayOn) {
@@ -7783,7 +7795,7 @@ class ChatEngine extends ChangeNotifier {
       case 'end':
         if (ours?.id == id) {
           ours!.phase == CallPhase.incoming
-              ? _callOver(tr.enMissedCall, unread: true)
+              ? _callOver(Notice('callMissed'), unread: true)
               : _callOver(null);
         }
     }
@@ -7811,7 +7823,7 @@ class ChatEngine extends ChangeNotifier {
     final c = call;
     if (c == null || c.phase != CallPhase.incoming) return;
     unawaited(_callSay(c.conv, {'t': 'decline', 'id': c.id}));
-    _callOver(tr.enYouDeclinedCall);
+    _callOver(Notice('callYouDeclined'));
   }
 
   /// End the call, or give up one that is still ringing on the other side.
@@ -7820,7 +7832,7 @@ class ChatEngine extends ChangeNotifier {
     if (c == null) return;
     if (c.phase == CallPhase.incoming) return declineCall();
     unawaited(_callSay(c.conv, {'t': 'end', 'id': c.id}));
-    _callOver(c.phase == CallPhase.outgoing ? tr.enCallCancelled : null);
+    _callOver(c.phase == CallPhase.outgoing ? Notice('callCancelled') : null);
   }
 
   void setCallMuted(bool value) {
@@ -7921,7 +7933,7 @@ class ChatEngine extends ChangeNotifier {
       _log('${conv.name}: call not connected: $e');
       if (identical(call, c)) {
         unawaited(_callSay(conv, {'t': 'end', 'id': c.id}));
-        _callOver(tr.enCallFailedRelay);
+        _callOver(Notice('callFailedRelay'));
       }
     }
   }
@@ -7983,15 +7995,15 @@ class ChatEngine extends ChangeNotifier {
     }
   }
 
-  void _callNote(Conversation c, String text, {bool unread = false}) {
-    _event(c, text, quiet: false);
+  void _callNote(Conversation c, Notice notice, {bool unread = false}) {
+    _event(c, notice, quiet: false);
     if (unread && (!identical(viewing, c) || !inForeground)) {
       c.unread++;
       if (!inForeground) {
         _callSound('notify', {
           'id': c.notificationId,
           'title': c.name,
-          'body': text,
+          'body': notice.text,
         });
       }
     }
@@ -8001,7 +8013,7 @@ class ChatEngine extends ChangeNotifier {
 
   /// The call is over: stop everything and leave a note in the conversation.
   /// Without a [note], the note says how long the call lasted.
-  void _callOver(String? note, {bool unread = false, bool cut = false}) {
+  void _callOver(Notice? note, {bool unread = false, bool cut = false}) {
     final c = call;
     if (c == null) return;
     call = null;
@@ -8029,16 +8041,17 @@ class ChatEngine extends ChangeNotifier {
     }
     final length = answered == null
         ? null
-        : callLength(DateTime.now().difference(answered));
-    _log('${c.conv.name}: call over${length == null ? '' : ' after $length'}');
+        : DateTime.now().difference(answered);
+    _log(
+      '${c.conv.name}: call over'
+      '${length == null ? '' : ' after ${callLength(length)}'}',
+    );
     _callNote(
       c.conv,
       note ??
           (length == null
-              ? tr.enCallEnded
-              : cut
-              ? tr.enCallCutOff(length)
-              : tr.enCallLasted(length)),
+              ? Notice('callEnded')
+              : Notice.call(length, cut: cut)),
       unread: unread,
     );
     if (!inForeground && !backgroundReceive) {
@@ -8050,13 +8063,13 @@ class ChatEngine extends ChangeNotifier {
   // ------------------------------------------------------------------ groups
   /// Note something that happened in a conversation. Most of these are
   /// bookkeeping and [quiet]; pass false for what the user should notice.
-  void _event(Conversation c, String text, {bool quiet = true}) {
+  void _event(Conversation c, Notice notice, {bool quiet = true}) {
     c.messages.add(
       ChatMessage(
         mine: false,
         seq: 0,
         ts: _nowMs(),
-        text: text,
+        notice: notice,
         event: true,
         quiet: quiet,
       ),
@@ -8075,7 +8088,7 @@ class ChatEngine extends ChangeNotifier {
     if (roster.isAdmin(m!.tag)) await _takeAdmin(c, m);
     await _declare(c, 'remove', subject: m.tag);
     g.members.remove(head);
-    _event(c, tr.enYouRemovedMember(m.name));
+    _event(c, Notice('groupYouRemoved', [m.name]));
     await _saveProfile();
     notifyListeners();
     _log('${c.name}: removed ${m.name}');
@@ -8116,7 +8129,12 @@ class ChatEngine extends ChangeNotifier {
     } else {
       await _takeAdmin(c, m);
     }
-    _event(c, admin ? tr.enYouMadeAdmin(m.name) : tr.enNoLongerAdmin(m.name));
+    _event(
+      c,
+      admin
+          ? Notice('groupYouMadeAdmin', [m.name])
+          : Notice('groupNoLongerAdmin', [m.name]),
+    );
     await _saveProfile();
     notifyListeners();
     await _serial('admins of ${c.name}', () => _tend(c));
@@ -8327,7 +8345,11 @@ class ChatEngine extends ChangeNotifier {
           mine: false,
           seq: 0,
           ts: m.ts,
-          text: tr.enPictureNotKept(m.from ?? c.name, size.$1, size.$2),
+          notice: Notice('pictureNotKept', [
+            m.from ?? c.name,
+            '${size.$1}',
+            '${size.$2}',
+          ]),
           event: true,
         ),
       ]);

@@ -6,6 +6,8 @@
     <string name="call_with">Звонок: %1$s</string>
     <string name="call_a_contact">контакт</string>
     <string name="call_return">Нажмите, чтобы вернуться к звонку</string>
+    <string name="channel_messages">Сообщения</string>
+    <string name="channel_calls">Звонки</string>
     <string name="channel_metered">Сети с тарификацией трафика</string>
     <string name="metered_title">Kast приостановлен в сети с тарификацией трафика</string>
     <string name="metered_text">Использовать эту сеть, чтобы продолжать получать сообщения?</string>

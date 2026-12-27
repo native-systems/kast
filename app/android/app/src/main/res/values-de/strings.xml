@@ -6,6 +6,8 @@
     <string name="call_with">Anruf mit %1$s</string>
     <string name="call_a_contact">einem Kontakt</string>
     <string name="call_return">Tippen, um zum Anruf zurückzukehren</string>
+    <string name="channel_messages">Nachrichten</string>
+    <string name="channel_calls">Anrufe</string>
     <string name="channel_metered">Kostenpflichtige Netzwerke</string>
     <string name="metered_title">Kast ist in einem kostenpflichtigen Netzwerk pausiert</string>
     <string name="metered_text">Dieses Netzwerk nutzen, um weiter Nachrichten zu empfangen?</string>

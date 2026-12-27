@@ -23,7 +23,7 @@ class CallService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val channel = "kast_call"
         getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(channel, "Calls", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(channel, Texts.get(this, R.string.channel_calls), NotificationManager.IMPORTANCE_LOW)
         )
         val open = PendingIntent.getActivity(
             this, 0,

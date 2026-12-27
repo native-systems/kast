@@ -6,6 +6,8 @@
     <string name="call_with">مكالمة مع %1$s</string>
     <string name="call_a_contact">جهة اتصال</string>
     <string name="call_return">انقر للعودة إلى المكالمة</string>
+    <string name="channel_messages">الرسائل</string>
+    <string name="channel_calls">المكالمات</string>
     <string name="channel_metered">الشبكات ذات التعرفة المحدودة</string>
     <string name="metered_title">تم إيقاف Kast مؤقتًا على شبكة ذات تعرفة محدودة</string>
     <string name="metered_text">هل تريد استخدام هذه الشبكة لمواصلة تلقي الرسائل؟</string>

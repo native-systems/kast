@@ -6,6 +6,8 @@
     <string name="call_with">%1$sとの通話</string>
     <string name="call_a_contact">連絡先</string>
     <string name="call_return">タップして通話に戻ります</string>
+    <string name="channel_messages">メッセージ</string>
+    <string name="channel_calls">通話</string>
     <string name="channel_metered">従量制ネットワーク</string>
     <string name="metered_title">従量制ネットワークのため Kast を一時停止しています</string>
     <string name="metered_text">このネットワークを使用してメッセージの受信を続けますか？</string>

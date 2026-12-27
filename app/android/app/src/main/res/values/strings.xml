@@ -6,6 +6,8 @@
     <string name="call_with">Call with %1$s</string>
     <string name="call_a_contact">a contact</string>
     <string name="call_return">Tap to return to the call</string>
+    <string name="channel_messages">Messages</string>
+    <string name="channel_calls">Calls</string>
     <string name="channel_metered">Metered networks</string>
     <string name="metered_title">Kast is paused on a metered network</string>
     <string name="metered_text">Use this network to keep receiving messages?</string>
