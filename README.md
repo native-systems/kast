@@ -192,9 +192,9 @@ client in `src/` (Rust) and the relay in `relay/` (Rust).
 ## Limits
 
 - **Not audited.** See above, and [SECURITY.md](SECURITY.md#known-gaps).
-- **No forward secrecy.** A conversation's keys do not change over time, with
-  or without extra encryption. Whoever obtains a device's keys can read that
-  conversation's past traffic if they recorded it.
+- **No forward secrecy in groups.** One-to-one messages each have a key of
+  their own, deleted once read. A group has one key until its members change:
+  whoever obtains it can read the group's traffic that they recorded.
 - **Heavy data use while connected**, about 7 MB a minute on screen. Staying
   connected in the background is realistic on Wi-Fi only.
 - **No push notifications.** In the default mode nothing is received, and
@@ -207,8 +207,9 @@ client in `src/` (Rust) and the relay in `relay/` (Rust).
 - **Invite codes are bearer secrets until used.** Whoever uses one first
   takes the invitee's place; the real invitee is then told the invite was
   used. Compare safety codes to rule it out. A used code opens nothing.
-- **1.0.0-beta.1 cannot accept an invite made by this version**, and says
-  the code is not valid. Invites the other way work.
+- **Conversations made with 1.0.0-beta.1 or beta.2 have to be started again**
+  once you build from this source, on both sides: see the
+  [changelog](CHANGELOG.md).
 - **About 1,000 unread messages per contact are kept in the network.** Someone
   who stays away for more loses the oldest. How long the network keeps the
   records of a sender who stays offline has not been measured.

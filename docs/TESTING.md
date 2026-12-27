@@ -394,3 +394,22 @@ unit tests); a conversation started with 1.0.0-beta.1 exchanging messages
 after one side or both update; either kind through a personal relay; a
 restore from a backup of a conversation with two records; the losing side of
 two phones racing to use one invite code, in the app.
+
+### Keys that change
+
+On the public Veilid network on 2026-12-27, with the Linux client and a
+release build of the app for x86-64 on the emulator. Single runs.
+
+| Test | Result |
+|---|---|
+| Linux to Linux: invite, accept, three messages one way and two the other | All arrived in order; direct delivery failed at first, because the keys left no room for the route in the header. The limit was corrected, and the rows below are from after |
+| The same profiles, a message each way | One over the direct route, one through the DHT |
+| A Linux profile put back from an older copy, then `renew` | Refused at first, since the contact had confirmed more than the copy knew of. After the fix it carried on from the right number and agreed on new keys; a message each way arrived directly. The two messages read since the copy was made were reported as unreadable |
+| Invite made by the Linux client, typed into the app | The first attempt, seconds after the app had started, did not join, and its message was not seen; the second joined within 4 s |
+| App and Linux client, three messages each way, the app stopped and started in between | All six arrived in order |
+| Conversations made by an earlier version, opened by this build | History shown, with "start again with a new invite"; nothing can be written |
+
+Not tested on the network: restoring a backup in the app, both sides starting
+a session at once, the change through a personal relay, and calls (the first
+two are covered by tests over a stand-in for the network); a real phone; any
+use longer than a few minutes; reading the keys out of a real profile.

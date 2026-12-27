@@ -10,6 +10,8 @@ import 'package:flutter_test/flutter_test.dart' hide EnginePhase;
 import 'package:kast_app/chat_engine.dart';
 import 'package:kast_app/wire.dart';
 
+import 'session_fixture.dart';
+
 class Got implements SeenState {
   @override
   int seenFloor = 0;
@@ -20,15 +22,18 @@ class Got implements SeenState {
 String rk(int i) => 'VLD0:${i.toString().padLeft(42, 'A')}A';
 final _secret = 's' * 43;
 
-Conversation contact() => Conversation(
-  name: 'Maya',
-  id: 'conv-1',
-  record: '${rk(1)}:$_secret',
-  writer: 'VLD0:${'w' * 43}:$_secret',
-  side: 0,
-  identity: 'VLD0:${'i' * 42}A:$_secret',
-  slots: 128,
-)..peerIdentity = 'VLD0:${'p' * 42}A';
+Conversation contact() =>
+    Conversation(
+        name: 'Maya',
+        id: 'conv-1',
+        record: '${rk(1)}:$_secret',
+        writer: 'VLD0:${'w' * 43}:$_secret',
+        side: 0,
+        identity: 'VLD0:${'i' * 42}A:$_secret',
+        slots: 128,
+      )
+      ..peerIdentity = 'VLD0:${'p' * 42}A'
+      ..session = anySession();
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

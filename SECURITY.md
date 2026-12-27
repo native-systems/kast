@@ -20,8 +20,8 @@ anything that matters.
 | Is there a server? | Not unless you add one. Messages are stored in Veilid's distributed hash table (DHT) and sent over Veilid routes. You can set up a [personal relay](#personal-relay), a server of yours that joins Veilid in your phone's place and carries pictures, files and calls; none is used otherwise. |
 | What can a personal relay read? | Not your messages, pictures, files or calls, with one contact or in a group. It sees who you talk to and when. See [Personal relay](#personal-relay). |
 | What does the network see? | Encrypted values, their sizes and the times they change. Not names, not text. See [What others can observe](#what-others-can-observe). |
-| Does it resist a future quantum computer? | Not by default. A per-contact second layer adds that: see [Extra encryption](#extra-encryption). |
-| Is past traffic safe if a phone is seized later? | No. There is no forward secrecy: see [Known gaps](#known-gaps). |
+| Does it resist a future quantum computer? | One-to-one messages recorded today should stay confidential: ML-KEM-768 is part of how their keys are agreed. Signatures do not resist one. See [Keys that change](#keys-that-change). |
+| Is past traffic safe if a phone is seized later? | One-to-one: yes, for messages the phone had read, except what its history still shows. Groups: no. See [Keys that change](#keys-that-change). |
 
 ## What Kast defends against
 
@@ -34,8 +34,10 @@ anything that matters.
 - **Someone who obtains an invite code after it was used**, for a
   conversation started with this version. The key in the code writes one
   place, where the invitee announced itself, and what is written there is
-  no longer read. Conversations started with 1.0.0-beta.1 are weaker, see
-  [Identities and the invitation](#identities-and-the-invitation).
+  no longer read.
+- **Someone who recorded a one-to-one conversation and later takes a
+  phone.** The keys of messages that were read are gone from it: see
+  [Keys that change](#keys-that-change).
 - **Someone who swaps keys during the invitation**, if the two people compare
   the safety code.
 - **A lost phone that is locked**, to the extent that Android's file
@@ -49,14 +51,18 @@ network closely enough to correlate traffic: see
 ## Algorithms
 
 Everything in the base protocol uses the primitives of Veilid's `VLD0`
-crypto system, called through Veilid's API. Kast contains no implementation
-of these itself.
+crypto system, called through Veilid's API, except the key derivation and
+ML-KEM. Kast implements none of the primitives itself; how they are combined
+into a ratchet is Kast's own code, in `app/lib/ratchet.dart` and
+`src/ratchet.rs`.
 
 | Purpose | Algorithm |
 | --- | --- |
 | Signatures | Ed25519 (pre-hashed, with Veilid's signing domain) |
 | Key agreement | X25519, on keys converted from the Ed25519 keys; the result is hashed with BLAKE3 and a domain string |
 | Message encryption | XChaCha20-Poly1305, 192-bit random nonce |
+| Post-quantum key agreement | ML-KEM-768 (FIPS 203), once per session. Linux: RustCrypto `ml-kem`. App: `pqcrypto`, pure Dart |
+| Key derivation of the ratchet | HKDF and HMAC with SHA-256. Linux: RustCrypto. App: the Dart team's `crypto` |
 | Hashing | BLAKE3 |
 | Key from a passphrase | Argon2id, Veilid's default parameters (19 MiB of memory, 2 passes) |
 | Random numbers | The operating system's generator, through Veilid |
@@ -106,14 +112,9 @@ accept, and the invitee takes the inviter's identity from the code itself,
 not from what the relay returns. The relay can still withhold or delay
 what it carries.
 
-**Conversations started with 1.0.0-beta.1** keep the older layout: one
-record with two writers, the invitee's writer key being in the invite code.
-Their headers are signed once both sides run this version, so a holder of
-the old invite code can no longer quietly hide messages or fake what was
-read. They can still write over the invitee's header, which stalls that
-side until it is written again, and a relay such a conversation was started
-through could have put its own key in at first contact. A new invite
-removes both.
+**Conversations started with an earlier version** have none of the keys
+described below. Their history is kept and shown, but nothing is sent or
+read in them any more: start again with a new invite.
 
 ### Safety code
 
@@ -123,24 +124,81 @@ see the same code if and only if they hold each other's real keys. Comparing
 it in person or on a call is the only protection against a key swapped during
 the invitation, and Kast cannot do it for you.
 
+### Keys that change
+
+One-to-one messages are encrypted with a Double Ratchet, after
+[Signal's specification](https://signal.org/docs/specifications/doubleratchet/).
+Every message has a key of its own, which is deleted once used.
+
+**Starting a session.** Each side always publishes an *offer* in its signed
+header: a one-time X25519 key and a one-time ML-KEM-768 key. The other side
+answers it with a one-time X25519 key and an ML-KEM ciphertext, in its own
+signed header. The first key of the session is derived with HKDF-SHA256 from
+three X25519 results (identity with one-time key, both ways round, and
+one-time with one-time key) and the ML-KEM secret, bound to the
+conversation, both identities and everything exchanged. An offer that was
+used is replaced and its secret keys are deleted. The invitee answers the
+inviter's offer when accepting.
+
+**Within a session.**
+
+- Each message's key comes from a chain that moves on through HMAC-SHA256
+  and cannot be turned back. That is *forward secrecy*: a phone taken today
+  does not hold the keys of messages it has read.
+- When the direction of the conversation changes, a new X25519 key goes with
+  the message and its result is mixed in. That is *recovery*: someone who
+  copied the keys once is shut out after each side has written and read,
+  provided they did not interfere in the meantime.
+
+**What it does not do.**
+
+- It does not protect the history that the phone shows. Whoever can open the
+  profile reads that, whatever became of the keys. Delete messages to be rid
+  of them.
+- The key of a message that has not arrived is kept until it does: at most
+  2,000 per session, and at most two earlier sessions. The keys of a message
+  that you sent cannot be derived again on your side.
+- It cannot remove what a disk still holds of an overwritten file, or what
+  memory held. Dart gives no way to wipe memory.
+- ML-KEM is used when a session starts, not at every turn as in Signal's
+  newer design. Someone with a quantum computer who copied a session's keys
+  once can follow that session. The identities and signatures are Ed25519,
+  so someone who has a quantum computer *during* a conversation can
+  impersonate either side.
+- Someone who holds an identity's secret key can start a new session in its
+  owner's name.
+- Groups have no ratchet: see [Groups](#groups).
+
+**New sessions.** A backup holds no session keys, since going back to old
+ones would undo all of this. After a restore the two sides agree on new keys
+by themselves. The app then encrypts again those of its own messages that
+the contact had not confirmed. Not recovered are messages the lost phone had
+confirmed after the backup was made, and unconfirmed ones from the Linux
+client, which keeps no history. They are shown as unreadable. A Linux
+profile that was put back from an older copy needs `kast renew <contact>`;
+until then it either refuses to read the conversation or goes on with keys it
+had used before.
+
 ### A message
 
 1. The message is a small JSON object: a sequence number, a timestamp, the
    text, and optionally the description of a picture.
-2. The sender signs `kast1|<conversation id>|<message>` with their Ed25519
-   key. The conversation id in the signed data stops a message from being
-   replayed into another conversation.
-3. The message is encrypted with XChaCha20-Poly1305 under the shared secret
-   that X25519 gives for the two conversation keys, with a random nonce.
-4. Nonce, signature and ciphertext are stored in the sender's part of the
-   record, and also sent directly over a Veilid private route when the
-   contact has one.
+2. It is encrypted with XChaCha20-Poly1305 under its own key with a random
+   nonce. The conversation, the side that sends, the session, the ratchet
+   key and the message's number are associated data.
+3. The sender signs the ciphertext together with all of these, with their
+   Ed25519 key, so that nothing can be moved to another place or
+   conversation.
+4. The result is stored in the sender's part of the record, and also sent
+   directly over a Veilid private route when the contact has one.
 
-The receiver decrypts, checks the signature against the contact's key, and
-accepts each sequence number once, so a stored message cannot be replayed.
+The receiver checks the signature against the contact's key before doing
+anything else with a message, decrypts it, and accepts each sequence number
+once, so a stored message cannot be replayed. The session, the ratchet key
+and the number are readable to whoever can read the record.
 
-The shared secret is the same for the whole life of the conversation. There
-is no ratchet: see [Known gaps](#known-gaps).
+Because messages are signed, a contact can prove to others that you wrote
+something. Signal avoids this; Kast does not.
 
 ### Storage in the DHT
 
@@ -163,8 +221,8 @@ on them, so that a number, a list or a name of any size a writer chooses does
 not exhaust the phone or lead it into its own records; the app's checks and
 limits are in `app/lib/wire.dart`, and
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#what-is-taken-from-others) lists
-them. Checking is not authentication: **conversation headers are not
-signed**.
+them. Conversation headers and messages are signed as well; what a contact
+signs is still checked in the same way.
 
 ## Groups
 
@@ -354,10 +412,9 @@ same size. The relay can drop or delay frames, or end the call.
 
 **Limits.**
 
-- The call's key is only as secret as the conversation it was sent in, which
-  has no forward secrecy: someone who later obtains a device's keys, and who
-  recorded both the conversation's messages and the call's frames, can
-  decrypt the call. The post-quantum layer covers the key when it is on.
+- The call's key is as secret as the message it was sent in, whose own key is
+  deleted once read. The Linux client's and the app's history do not show
+  call keys.
 - Nothing authenticates the caller beyond the conversation itself. That is
   the same guarantee as for a message.
 - The phone does not ring unless Kast is connected when the call is made.
@@ -396,7 +453,7 @@ address at which your contacts reach you directly.
 | Conversation headers | can read: message counters, read confirmations, routes, public identity keys, the keys of extra pages |
 | Who you talk to, when, how much | sees all of it, for every conversation, and your phone's address |
 | Forging a one-to-one message from you | cannot: it lacks your identity key |
-| Putting its own key in place of a contact's | cannot, for a conversation started with this version; could, at first contact, for one started through it with 1.0.0-beta.1, unless the safety codes were compared |
+| Putting its own key in place of a contact's | cannot: the inviter's key is in the invite code, and the invitee's announcement needs the code's secret |
 | Posting in a group as you, or removing members | cannot: it lacks the group key, and the app accepts nothing unsealed |
 | Withholding, delaying, dropping | can, in both directions, without either side being able to tell at once |
 | Damaging your records | can: it could overwrite a header or a message with rubbish; your contact's app would reject it, and the conversation would stall |
@@ -542,7 +599,7 @@ is not set up. Groups do not use the layer.
 | Kind | How the key is obtained | What it adds |
 | --- | --- | --- |
 | **Shared secret** | Argon2id of a passphrase both sides typed, salted with the conversation id | A key that never crossed the network. Also resists a quantum computer, as far as the passphrase is strong. |
-| **Post-quantum keys** | Each message carries an ML-KEM-768 ciphertext for the contact's public key; the message key is the BLAKE3 hash of the secret it carries | Messages recorded today stay confidential even if X25519 is broken later. |
+| **Post-quantum keys** | Each message carries an ML-KEM-768 ciphertext for the contact's public key; the message key is the BLAKE3 hash of the secret it carries | A second ML-KEM key, for every message and compared by hand. The base encryption uses ML-KEM as well, once per session. |
 | **OpenPGP keys** | An OpenPGP message, signed by the sender and encrypted to the contact | Keys the user already controls and can keep on other devices; a second, independent signature. |
 
 For the first two, the payload is encrypted with XChaCha20-Poly1305 under a
@@ -587,7 +644,8 @@ leaves room for roughly 900 characters of text.
 - It does not hide that a message was sent, when, or roughly how large it is.
 - The shared secret is only as strong as the passphrase. Twelve characters is
   the minimum the clients accept, not a recommendation.
-- No layer gives forward secrecy. All three use long-lived keys.
+- No layer adds forward secrecy: all three use long-lived keys. The base
+  encryption beneath has it.
 - The Dart libraries `pqcrypto` and `dart_pg` have, to our knowledge, not been
   independently audited, and being pure Dart they are unlikely to run in
   constant time. This is a further reason why the layer is only ever added on
@@ -720,13 +778,12 @@ Kast hides content, not all traffic patterns.
 These are the reasons not to rely on Kast for anything that matters yet,
 roughly in order of weight.
 
-1. **No forward secrecy and no recovery after a compromise.** A
-   conversation's keys never change. Someone who obtains a device's keys can
-   read every past message they recorded and every future one. Fixing this
-   means a ratchet such as Signal's Double Ratchet, which is a change of
-   protocol.
-2. **No independent review** of the protocol, of this code, or of the pure
+1. **No independent review** of the protocol, of this code, or of the pure
    Dart cryptographic libraries.
+2. **The ratchet is new and little tried.** It was written for Kast, after
+   Signal's design but not with Signal's library, and the way a session
+   starts is Kast's own. See [Keys that change](#keys-that-change) for what
+   it leaves out, and [docs/TESTING.md](docs/TESTING.md#keys-that-change).
 3. **Groups are weaker** than one-to-one conversations: one key shared by
    all members, no signature per message, no forward secrecy between two
    moves.
@@ -741,9 +798,7 @@ roughly in order of weight.
    safety code was not compared from someone who obtained the invite code
    and used it first. A relay that holds your writer keys can write a header
    over yours; it is not believed, being unsigned, but until yours is
-   written again your side stalls. Conversations started with 1.0.0-beta.1
-   keep the weaker invitation described under
-   [Identities and the invitation](#identities-and-the-invitation).
+   written again your side stalls.
 6. **Traffic analysis** is possible for whoever knows a record key or watches
    enough of the network.
 7. **One device per person.** There is no way to link devices. A
@@ -779,8 +834,10 @@ numbering and nonces, which requests a relay passes on and to where, the binding
 second layer to its message, ML-KEM round trips, the agreement of both
 clients on an ML-KEM key's fingerprint, and OpenPGP sealing, signing and
 rejection of a wrong signer or recipient (`cargo test`, and `flutter test` in
-`app/`). There are 302 tests of the app, among them tests that give
-`wire.dart` hostile input, 51 of the Linux client and 58 of the relay, which
+`app/`). The ratchet is tested in both languages against one digest, and two
+app engines talk over a stand-in for the network, through lost keys,
+restored backups and an interruption. There are 338 tests of the app, among them tests that give
+`wire.dart` hostile input, 61 of the Linux client and 58 of the relay, which
 include a suite that attacks its HTTP server running in the test process.
 
 After the security changes of December 2026 the Linux client held a

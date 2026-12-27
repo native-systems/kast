@@ -16,6 +16,8 @@ import 'package:kast_app/relay_page.dart';
 import 'package:kast_app/share_app_page.dart';
 import 'package:kast_app/welcome.dart';
 
+import 'session_fixture.dart';
+
 // Made up, never real keys: 32 bytes of 0x11, of 0x22 and of 0x33
 const _a = 'VLD0:ERERERERERERERERERERERERERERERERERERERERERE';
 const _b = 'IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI';
@@ -33,6 +35,7 @@ Conversation _contact(String name, String id) =>
       )
       ..open = true
       ..peerIdentity = 'VLD0:$_c'
+      ..session = anySession()
       ..safetyCode = 'd130 14fa b9ac 63f7\n2409 06f6 169b fab4';
 
 ChatEngine _engine() {

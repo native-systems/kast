@@ -20,20 +20,21 @@ Each side of a conversation writes to a Veilid DHT record of its own:
 | 1 | invitee | created on accepting | 0–127 |
 
 In each record the first subkey is a header (next sequence number, the
-writer's current private route, the writer's identity public key, and the
-identity it takes for the other side's). The other 127 subkeys are a ring
-holding the most recent messages. The header is signed with the identity key
-over a fixed text that names the conversation and the side, with a count
-that only grows.
+writer's current private route, the writer's identity public key, the
+identity it takes for the other side's, and the keys described under *Keys*).
+The other 127 subkeys are a ring holding the most recent messages. The header
+is signed with the identity key over a fixed text (`kast-h4|…`) that names
+the conversation and the side, with a count that only grows.
 
-Conversations started with 1.0.0-beta.1 are one record with two writers:
-side 0 in subkeys 0–127 and side 1 in 128–255, the invitee writing with a
-key that was in the invite code. They keep that layout.
+Conversations started with an earlier version are shown and no longer used.
+Some code for their layout, one record with two writers, is still there.
 
 Veilid limits each value to 1 MiB divided by the record's subkey count, so the
 count trades history for message length: 128 per side allows about 2,800 bytes
 of text per message. 256 per side was tried and rejected, because the header
-then no longer fits whenever the route in it is large. The count travels in
+then no longer fits whenever the route in it is large. A header may take
+about 8,000 bytes, all that a value of the record holds: a route needs about
+2,300 of them, and the keys up to 3,400. The count travels in
 the invite; conversations created before it existed keep 32 subkeys per side
 (31 messages, 4,096 bytes of text).
 
@@ -88,7 +89,7 @@ yet is still read from their old record. The details and what this does and
 does not protect are in
 [SECURITY.md](../SECURITY.md#removing-a-member-and-leaving).
 
-**Invites.** The invite code is base64url JSON: `v` (2), `id`, `k` (the
+**Invites.** The invite code is base64url JSON: `v` (3), `id`, `k` (the
 inviter's record key, which includes the record's encryption key), `hw` (a
 key pair that writes subkey `n` of that record and nothing else), `n`
 (subkeys per side), `s` (a 32-byte secret) and `i` (the inviter's identity
@@ -101,18 +102,51 @@ that text. The inviter takes the first announcement that checks out, and
 from then on names that identity in its own header (`p`). An invitee who
 finds another identity named there knows the code was used by someone else.
 Whoever holds the code first can join, so it must be sent over a channel you
-trust. A code of the first kind (`w` instead of `hw`, no `v`) is still
-accepted.
+trust. Codes of earlier versions are refused.
 
 **Identities.** Each side generates its own identity keypair on its own device
 and publishes the public half in its header. The peer's identity is pinned the
 first time it is seen. Every message is signed with the sender's identity and
-encrypted with a key agreed between the two identities. A party who only
+encrypted with a key of its own (see *Keys*). A party who only
 intercepted the invite code therefore cannot read messages, and neither side can
 forge the other's. Both clients show a safety code; if the two people see the
 same code, nobody used an intercepted invite to sit between them. A holder
 of a used invite code can write only the announcement subkey, which is no
 longer read.
+
+**Keys.** One-to-one messages are sealed with a Double Ratchet
+(`app/lib/ratchet.dart`, `src/ratchet.rs`; both are tested against the same
+digest). Three header fields set up its sessions:
+
+| Field | Holds |
+|---|---|
+| `se` | the *epoch* of the session the writer sends in; 0 for none |
+| `so` | the writer's offer: `k`, an X25519 key, and `m`, an ML-KEM-768 key, both for one use |
+| `sa` | the writer's answer, if it started the session: `e` its epoch, `o` the offered key it answers, `k` a one-time key, `r` the first ratchet key, `c` the ML-KEM ciphertext |
+
+An epoch is the time in milliseconds, or one more than the highest epoch
+known. On reading the other's header, each side goes by three rules:
+
+1. An answer of ours that they have followed (their `se` has reached it) is
+   taken out of our header.
+2. If their answer is to the offer we show and its epoch is above ours, we
+   follow it and make a new offer. Of two with the same epoch, the inviter's
+   counts.
+3. If we have no session, or our answer is to an offer they no longer show,
+   we start one from the offer they show now.
+
+So accepting an invite, restoring a backup on either side or on both, and
+`kast renew` are the same exchange. A session that was replaced is kept for
+messages still on their way, at most two of them.
+
+A message is stored as `{"e","k","f","q","n","s","b"}`: epoch, ratchet key,
+the number of the first message under that ratchet key, its own number,
+nonce, signature and ciphertext. A message's place in its chain is `q - f`,
+so the ratchet needs no counter of its own. The signature covers
+`kast-r1|sent|<conversation>|<side>|e|k|f|q|n|b`, and the associated data is
+`kast-r1|msg|<conversation>|<side>|e|k|f|q`. The profile is saved with the
+chain moved on before a message leaves the device, so a crash skips a key and
+never uses one twice.
 
 **Delivery.** Two paths run side by side, and the receiver removes duplicates by
 sequence number:
@@ -146,6 +180,7 @@ client holds comparable limits.
 | A value read as JSON | 64 KiB |
 | A message number | 1 to 2^40 (the Linux client: up to 2^53-1) |
 | A header's confirmation | no more than was sent, or the header is not used |
+| Keys skipped ahead in a chain / kept for messages that have not come | 100,000 / 2,000 |
 | Extra pages in a header | 16, each a record key, none one of our own |
 | Numbers kept one by one ahead of a gap | 4096 |
 | Subkeys a side of a conversation / of a group record | 2 to 512 / 2 to 1024 |

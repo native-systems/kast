@@ -17,6 +17,7 @@ ureq = { version = "2", features = ["socks-proxy"] }
 ml-kem = "0.3.8"
 getrandom = "0.2"
 sha2 = "0.10"
+hmac = "0.12"
 
 [workspace]
 members = ["relay"]

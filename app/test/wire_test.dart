@@ -4,6 +4,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kast_app/ratchet.dart';
 import 'package:kast_app/wire.dart';
 
 /// A record key that is well formed, different for each [i]
@@ -909,10 +910,13 @@ void main() {
     String code(Map<String, Object?> j) =>
         base64Url.encode(utf8.encode(jsonEncode(j))).replaceAll('=', '');
     Map<String, Object?> invite([Map<String, Object?> change = const {}]) => {
+      'v': 3,
       'id': 'c0ffee',
       'k': rk(1, secret: true),
-      'w': 'VLD0:${'p' * 42}A:${'s' * 43}',
+      'hw': 'VLD0:${'p' * 42}A:${'s' * 43}',
       'n': 64,
+      's': base64.encode(List.filled(32, 7)),
+      'i': 'VLD0:${'p' * 42}A',
       ...change,
     };
 
@@ -921,8 +925,6 @@ void main() {
       expect(i.id, 'c0ffee');
       expect(i.record, rk(1, secret: true));
       expect(i.slots, 64);
-      // A code from before the count travelled in it
-      expect(InviteCode.parse(code(invite({'n': null}))).slots, 32);
     });
 
     test('with a count that leaves no room, or too much', () {
@@ -937,10 +939,10 @@ void main() {
       expect(() => InviteCode.parse(code(invite({'k': 'x'}))), isWireError);
       expect(() => InviteCode.parse(code(invite({'k': null}))), isWireError);
       expect(
-        () => InviteCode.parse(code(invite({'w': 'VLD0:${'p' * 42}A'}))),
+        () => InviteCode.parse(code(invite({'hw': 'VLD0:${'p' * 42}A'}))),
         isWireError,
       );
-      expect(() => InviteCode.parse(code(invite({'w': 5}))), isWireError);
+      expect(() => InviteCode.parse(code(invite({'hw': 5}))), isWireError);
       expect(() => InviteCode.parse(code(invite({'id': ''}))), isWireError);
       expect(() => InviteCode.parse(code(invite({'id': 'a/b'}))), isWireError);
       expect(() => InviteCode.parse(code(invite({'id': 7}))), isWireError);
@@ -964,16 +966,50 @@ void main() {
 
   group('an envelope', () {
     final good = {
+      'e': 1766700000000,
+      'k': 'VLD0:${'k' * 42}A',
+      'f': 3,
+      'q': 7,
       'n': base64.encode(List.filled(24, 0)),
       's': base64.encode(List.filled(64, 0)),
       'b': base64.encode([1, 2, 3]),
     };
 
-    test('is a nonce, a signature and a body', () {
+    test('is its place, a nonce, a signature and a body', () {
       final e = Envelope.decode(bytes(good));
-      expect(e.nonce.length, 24);
+      final m = e.message;
+      expect((m.epoch, m.first, m.seq), (1766700000000, 3, 7));
+      expect(m.nonce.length, 24);
       expect(e.signature.length, 64);
-      expect(e.body, [1, 2, 3]);
+      expect(m.body, [1, 2, 3]);
+      expect(e.toJson(), good);
+      final longest = Envelope.parse({
+        ...good,
+        'f': maxSeq,
+        'q': maxSeq,
+        'b': '',
+      });
+      expect(
+        jsonEncode(longest.toJson()).length,
+        lessThanOrEqualTo(envelopeBytes),
+      );
+      for (final change in <Map<String, Object?>>[
+        {'e': 0},
+        {'e': null},
+        {'k': 'somebody'},
+        {'k': null},
+        {'f': 0},
+        {'f': 8},
+        {'q': 0},
+        {'q': maxSeq + 1},
+        {'q': '7'},
+      ]) {
+        expect(
+          () => Envelope.parse({...good, ...change}),
+          isWireError,
+          reason: '$change',
+        );
+      }
       expect(() => Envelope.parse({...good, 'n': 'AAAA'}), isWireError);
       expect(() => Envelope.parse({...good, 's': 'AAAA'}), isWireError);
       expect(() => Envelope.parse({...good, 'b': 5}), isWireError);
@@ -1254,7 +1290,7 @@ void signedHeaderTests() {
         id: 'VLD0:IIII',
         own: true,
       ),
-      'kast-h3|x|0|5|1|0||||VLD0:IIII|',
+      'kast-h4|x|0|5|1|0||||VLD0:IIII||0||',
     );
     expect(
       headerSignedText(
@@ -1269,9 +1305,19 @@ void signedHeaderTests() {
         id: 'VLD0:IIII',
         own: true,
         pinned: 'VLD0:JJJJ',
+        epoch: 7,
+        offer: const KeyOffer('VLD0:KKKK', 'bQ=='),
+        answer: const KeyAnswer(
+          epoch: 8,
+          offer: 'VLD0:OOOO',
+          once: 'VLD0:EEEE',
+          first: 'VLD0:RRRR',
+          carried: 'Yw==',
+        ),
       ),
-      'kast-h3|AbCdEf0123456789|1|1766700000000|42|17|2|'
-      '3=VLD0:PPPP:EEEE,10=VLD0:QQQQ:FFFF|cnQ=|VLD0:IIII|VLD0:JJJJ',
+      'kast-h4|AbCdEf0123456789|1|1766700000000|42|17|2|'
+      '3=VLD0:PPPP:EEEE,10=VLD0:QQQQ:FFFF|cnQ=|VLD0:IIII|VLD0:JJJJ|7|VLD0:KKKK,bQ==|'
+      '8,VLD0:OOOO,VLD0:EEEE,VLD0:RRRR,Yw==',
     );
     // Whom a header names is not signed where it is not read
     expect(
@@ -1299,13 +1345,13 @@ void signedHeaderTests() {
     expect(helloKeyed([1, 2, 3], 'ab'), [1, 2, 3, 0x61, 0x62]);
   });
 
-  group('an invite code of the second kind', () {
+  group('an invite code with a secret', () {
     final pub = 'VLD0:${'p' * 42}A';
     final pair = 'VLD0:${'p' * 42}A:${'s' * 43}';
     String code(Map<String, Object?> j) =>
         base64Url.encode(utf8.encode(jsonEncode(j))).replaceAll('=', '');
     Map<String, Object?> invite([Map<String, Object?> change = const {}]) => {
-      'v': 2,
+      'v': 3,
       'id': 'c0ffee',
       'k': rk(1, secret: true),
       'hw': pair,
@@ -1326,7 +1372,6 @@ void signedHeaderTests() {
       );
       expect(made, code(invite()));
       final i = InviteCode.parse(made);
-      expect(i.version, 2);
       expect(i.writer, pair);
       expect(i.secret, List.filled(32, 7));
       expect(i.identity, pub);
@@ -1340,15 +1385,22 @@ void signedHeaderTests() {
       expect((j as Map).containsKey('w'), isFalse);
     });
 
-    test('is not taken for the first kind, nor the first for it', () {
-      // A second-kind code with the first kind's key: no key is found
+    test('of another version is not taken, and says which way', () {
       expect(
         () => InviteCode.parse(code(invite({'hw': null, 'w': pair}))),
         isWireError,
       );
-      // Without its version it is of the first kind, and has no "w"
-      expect(() => InviteCode.parse(code(invite({'v': null}))), isWireError);
-      expect(() => InviteCode.parse(code(invite({'v': 3}))), isWireError);
+      for (final (v, said) in [
+        (null, 'earlier version'),
+        (1, 'earlier version'),
+        (2, 'earlier version'),
+        (4, 'later version'),
+      ]) {
+        expect(
+          () => InviteCode.parse(code(invite({'v': v}))),
+          throwsA(isA<WireError>().having((e) => '$e', 'text', contains(said))),
+        );
+      }
       expect(() => InviteCode.parse(code(invite({'v': 0}))), isWireError);
       expect(() => InviteCode.parse(code(invite({'v': '2'}))), isWireError);
     });
@@ -1432,6 +1484,52 @@ void signedHeaderTests() {
       expect(() => Hello.record([0xff, 0xfe]), isWireError);
       expect(() => Hello.record(const []), isWireError);
     });
+  });
+
+  test('a header offers keys, answers ours, or is refused', () {
+    final pub = 'VLD0:${'p' * 42}A';
+    final offer = {'k': pub, 'm': base64.encode(List.filled(1184, 1))};
+    final answer = {
+      'e': 5,
+      'o': pub,
+      'k': pub,
+      'r': pub,
+      'c': base64.encode(List.filled(1088, 2)),
+    };
+    PeerHeader parse(Map<String, Object?> more) => PeerHeader.parse(
+      utf8.encode(jsonEncode({'v': 6, 'next': 1, 'id': pub, ...more})),
+      per: 63,
+      sent: 0,
+      ours: (_) => false,
+    );
+    final none = parse({});
+    expect((none.epoch, none.offer, none.answer), (0, null, null));
+    final all = parse({'se': 4, 'so': offer, 'sa': answer});
+    expect(all.epoch, 4);
+    expect(all.offer!.toJson(), offer);
+    expect(all.answer!.toJson(), answer);
+    for (final change in <Map<String, Object?>>[
+      {'se': -1},
+      {'se': '4'},
+      {'so': 'x'},
+      {
+        'so': {...offer, 'k': 'somebody'},
+      },
+      {
+        'so': {...offer, 'm': base64.encode(List.filled(1183, 1))},
+      },
+      {
+        'sa': {...answer, 'e': 0},
+      },
+      {
+        'sa': {...answer, 'r': null},
+      },
+      {
+        'sa': {...answer, 'c': 'AAAA'},
+      },
+    ]) {
+      expect(() => parse(change), isWireError, reason: '$change');
+    }
   });
 
   test('a header says whom its writer takes for the other side', () {

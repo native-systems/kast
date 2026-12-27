@@ -859,6 +859,8 @@ Widget _conversationTile(
   final preview = last == null
       ? (c.isGroup
             ? 'No messages yet'
+            : c.outdated
+            ? 'Start again with a new invite'
             : c.peerJoined
             ? 'Say hello'
             : 'Invite not accepted yet')
@@ -1522,7 +1524,7 @@ class _ContactsPageState extends State<ContactsPage> {
 
   Future<void> _newGroup(BuildContext context) async {
     final contacts = engine.conversations
-        .where((c) => !c.isGroup && c.peerJoined)
+        .where((c) => !c.isGroup && c.ready)
         .toList();
     if (contacts.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -3857,7 +3859,7 @@ class _ChatPageState extends State<ChatPage> {
       final canSend =
           !closed &&
           conv.open &&
-          conv.peerJoined &&
+          conv.ready &&
           engine.link == Link.online &&
           extraReady;
 
@@ -4030,7 +4032,7 @@ class _ChatPageState extends State<ChatPage> {
             children: [
               _ChatLinkStrip(engine: widget.engine),
               Expanded(
-                child: !conv.peerJoined
+                child: !conv.peerJoined && !conv.outdated
                     ? _waitingCard(context)
                     : items.isEmpty
                     ? _emptyChat(context)
@@ -4107,7 +4109,7 @@ class _ChatPageState extends State<ChatPage> {
                             onPressed:
                                 !closed &&
                                     conv.open &&
-                                    conv.peerJoined &&
+                                    conv.ready &&
                                     extraReady &&
                                     !_sendingPicture
                                 ? _attach
@@ -4128,6 +4130,8 @@ class _ChatPageState extends State<ChatPage> {
                                     ? 'You are no longer in this group'
                                     : !extraReady
                                     ? 'Finish setting up extra encryption'
+                                    : conv.outdated
+                                    ? 'Start again with a new invite'
                                     : conv.peerJoined
                                     ? 'Waiting for network'
                                     : 'Waiting for ${conv.name}',
@@ -4170,7 +4174,7 @@ class _ChatPageState extends State<ChatPage> {
                                     onPressed:
                                         !closed &&
                                             conv.open &&
-                                            conv.peerJoined &&
+                                            conv.ready &&
                                             extraReady &&
                                             !_sendingPicture
                                         ? _recordStart
@@ -5080,8 +5084,8 @@ class _LatestButton extends StatelessWidget {
 String messageProtection(Conversation conv) {
   final group = conv.group;
   if (group == null) {
-    return 'End-to-end: X25519 key agreement, XChaCha20-Poly1305, signed '
-        'with Ed25519';
+    return 'End-to-end, with a key of its own: X25519 and ML-KEM-768 key '
+        'agreement, XChaCha20-Poly1305, signed with Ed25519';
   }
   if (group.key == null) {
     return 'By the keys of the group’s records alone (XChaCha20-Poly1305), '
@@ -5497,8 +5501,12 @@ class _PictureViewState extends State<_PictureView> {
     // here would reach them
     return ('Invite used by someone else · ask for a new one', false);
   }
+  if (conv.outdated) {
+    return ('From an earlier version · start again with a new invite', false);
+  }
   if (!conv.peerJoined) return ('Invite not accepted yet', false);
   if (engine.link != Link.online) return ('Waiting for network', false);
+  if (!conv.ready) return ('Agreeing on new keys…', false);
   if (conv.peerRoute != null) {
     // A relay answers for a phone that is away, and says so
     return conv.peerHeld
@@ -6604,7 +6612,7 @@ class _DetailsPageState extends State<DetailsPage> {
         .where(
           (c) =>
               !c.isGroup &&
-              c.peerJoined &&
+              c.ready &&
               !group.invited.containsKey(c.id) &&
               !names.contains(c.name),
         )
@@ -6735,8 +6743,8 @@ class _DetailsPageState extends State<DetailsPage> {
       _row(
         Icons.lock_outline,
         'End-to-end encryption',
-        'X25519 key agreement, XChaCha20-Poly1305, each message signed with '
-            'Ed25519',
+        'A new key for every message (X25519, ML-KEM-768), '
+            'XChaCha20-Poly1305, Ed25519 signatures',
       ),
       ListTile(
         contentPadding: _pad,
@@ -6758,7 +6766,7 @@ class _DetailsPageState extends State<DetailsPage> {
                     '${engine.extraReady(conv) ? '' : ' · not fully set up'}',
         ),
         trailing: const Icon(Icons.chevron_right),
-        enabled: conv.peerJoined,
+        enabled: conv.ready,
         onTap: () => Navigator.of(context).push(
           MaterialPageRoute<void>(
             builder: (_) => ExtraPage(engine: engine, conv: conv),
@@ -6798,7 +6806,7 @@ class _DetailsPageState extends State<DetailsPage> {
                 child: const Text('Answer'),
               )
             : const Icon(Icons.chevron_right),
-        enabled: conv.peerJoined,
+        enabled: conv.ready,
         onTap: openRelay,
       ),
       _key('Your public key in this conversation', own),

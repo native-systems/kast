@@ -8,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart' hide EnginePhase;
 import 'package:kast_app/chat_engine.dart';
 import 'package:kast_app/extra_layer.dart';
 
+import 'session_fixture.dart';
+
 final _key = base64.encode(
   Uint8List.fromList(List.generate(kemPublicLength, (i) => i * 7 % 251)),
 );
@@ -170,6 +172,7 @@ void main() {
               slots: 128,
             )
             ..peerIdentity = 'VLD0:${'p' * 42}A'
+            ..session = anySession()
             ..extraKind = 'mlkem';
       engine = ChatEngine()
         ..phase = EnginePhase.ready

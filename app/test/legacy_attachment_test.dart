@@ -8,6 +8,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart' hide EnginePhase;
 import 'package:kast_app/chat_engine.dart';
 
+import 'session_fixture.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -27,15 +29,18 @@ void main() {
     addTearDown(() => server.close(force: true));
 
     final secret = 's' * 43;
-    final maya = Conversation(
-      name: 'Maya',
-      id: 'conv-1',
-      record: 'VLD0:${'r' * 42}A:$secret',
-      writer: 'VLD0:${'w' * 43}:$secret',
-      side: 0,
-      identity: 'VLD0:${'i' * 42}A:$secret',
-      slots: 128,
-    )..peerIdentity = 'VLD0:${'p' * 42}A';
+    final maya =
+        Conversation(
+            name: 'Maya',
+            id: 'conv-1',
+            record: 'VLD0:${'r' * 42}A:$secret',
+            writer: 'VLD0:${'w' * 43}:$secret',
+            side: 0,
+            identity: 'VLD0:${'i' * 42}A:$secret',
+            slots: 128,
+          )
+          ..peerIdentity = 'VLD0:${'p' * 42}A'
+          ..session = anySession();
     final engine = ChatEngine()
       ..phase = EnginePhase.ready
       ..conversations.add(maya);

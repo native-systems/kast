@@ -37,6 +37,8 @@ import 'backup.dart';
 import 'call.dart';
 import 'extra_layer.dart';
 import 'group_move.dart';
+import 'ratchet.dart';
+import 'ratchet_crypto.dart';
 import 'relay.dart';
 import 'relay_net.dart';
 import 'tor.dart';
@@ -62,7 +64,6 @@ const _pollInterval = Duration(seconds: 20);
 
 /// How many missed messages to fetch from the DHT at the same time
 const _fetchBatch = 16;
-final _domain = utf8.encode('kast1');
 const _native = MethodChannel('kast/native');
 
 /// Extra records kept per outbox before the oldest unread one is given up
@@ -937,6 +938,24 @@ class Conversation implements SeenState {
     c.avatarChecked = (j['avatar_ok'] as bool?) ?? false;
     c.chosenAvatar = j['chosen_avatar'] as String?;
     c.restored = (j['restored'] as bool?) ?? false;
+    c.outdated = (j['outdated'] as bool?) ?? false;
+    if (j['keys'] case final Map<String, dynamic> k) {
+      List<Map<String, dynamic>> all(String name) => [
+        for (final v in (k[name] as List?) ?? const [])
+          v as Map<String, dynamic>,
+      ];
+      c.session = all('sessions').map(Session.fromJson).firstOrNull;
+      c.pastSessions.addAll(all('sessions').skip(1).map(Session.fromJson));
+      if (k['offer'] case final Map<String, dynamic> o) {
+        c.offer = OwnOffer.fromJson(o);
+      }
+      if (k['answer'] case final Map<String, dynamic> a) {
+        c.answer = KeyAnswer.fromJson(a);
+      }
+      ((k['again'] as Map?) ?? const {}).forEach((seq, sealed) {
+        c.again[int.parse(seq as String)] = sealed as String;
+      });
+    }
     final x = j['extra'] as Map<String, dynamic>?;
     if (x != null) {
       c.extraKind = x['kind'] as String?;
@@ -1116,7 +1135,7 @@ class Conversation implements SeenState {
   String? peerIdentity;
 
   /// The invite code, kept by the inviter so it can be shown again
-  final String? invite;
+  String? invite;
 
   /// Subkeys per side of the record
   final int slots;
@@ -1127,6 +1146,13 @@ class Conversation implements SeenState {
   /// Largest value Veilid accepts in this record
   int get maxValue =>
       min(32768, 1048576 ~/ ((group == null ? 2 : 1) * slots)) - _valueOverhead;
+
+  /// Largest header. With a record of its own each side has one subkey more
+  /// than its slots at most (the announcement), and the header needs the
+  /// room: a route and the public keys for the next session.
+  int get maxHeader => own && !isGroup
+      ? min(32768, 1048576 ~/ (slots + 1)) - _valueOverhead
+      : maxValue;
 
   /// Set for a group: this record is then our head, read by the other members
   final GroupState? group;
@@ -1303,6 +1329,68 @@ class Conversation implements SeenState {
 
   /// Whether the contact has accepted the invite
   bool get peerJoined => group != null || peerIdentity != null && !inviteTaken;
+
+  /// Whether there are keys to write with: from when the two sides agreed
+  /// on them, a moment after the invite is accepted or a backup restored
+  bool get ready => peerJoined && (group != null || session != null);
+
+  /// Made by a version whose messages had one key for the whole
+  /// conversation. What was said is kept; nothing more is sent or read.
+  bool outdated = false;
+
+  /// The keys we write and read with, and those of sessions before it that
+  /// messages may still arrive in
+  Session? session;
+  final List<Session> pastSessions = [];
+
+  /// One-time keys the contact can start a session with, published in our
+  /// header
+  OwnOffer? offer;
+
+  /// What we say of the session we started, until the contact is in it
+  KeyAnswer? answer;
+
+  /// Messages the contact has not confirmed, encrypted again for a new
+  /// session and still to be stored, as they are stored. Our header says
+  /// nothing of the session before they are.
+  final Map<int, String> again = {};
+
+  /// Not persisted: messages with a number that are not encrypted yet, and
+  /// those not stored yet
+  final Set<int> unsealed = {};
+  final Set<int> unstored = {};
+
+  Future<void> _keysTurn = Future.value();
+
+  /// Run [use] alone with the conversation's keys, in the order asked: every
+  /// use of them leads to other keys, and two at once would undo each other.
+  Future<T> withKeys<T>(Future<T> Function() use) {
+    final before = _keysTurn;
+    final done = Completer<void>();
+    _keysTurn = done.future;
+    return before.then((_) => use()).whenComplete(done.complete);
+  }
+
+  /// Go on in [next], and keep a way to read what is still under way in the
+  /// session before
+  void turnTo(Session next) {
+    if (session case final last?) {
+      pastSessions.insert(0, last);
+      if (pastSessions.length > 2) pastSessions.removeLast();
+    }
+    session = next;
+  }
+
+  /// Drop the keys that nothing can come for any more
+  void tidyKeys() {
+    session = session?.forget(seenFloor);
+    final from = session?.heardFrom;
+    if (from != null && seenFloor >= from - 1) pastSessions.clear();
+    for (var i = 0; i < pastSessions.length; i++) {
+      pastSessions[i] = pastSessions[i].forget(seenFloor);
+    }
+  }
+
   String? peerRouteB64;
   RouteId? peerRoute;
 
@@ -1502,6 +1590,18 @@ class Conversation implements SeenState {
     if (avatar != null && avatarChecked) 'avatar_ok': true,
     if (chosenAvatar != null) 'chosen_avatar': chosenAvatar,
     if (restored) 'restored': true,
+    if (outdated) 'outdated': true,
+    if (session != null || offer != null)
+      'keys': {
+        'sessions': [
+          if (session case final now?) now.toJson(),
+          for (final past in pastSessions) past.toJson(),
+        ],
+        'offer': ?offer?.toJson(),
+        'answer': ?answer?.toJson(),
+        if (again.isNotEmpty)
+          'again': {for (final e in again.entries) '${e.key}': e.value},
+      },
     if (extraKind != null || kemSeed != null)
       'extra': {
         'kind': extraKind,
@@ -1732,7 +1832,7 @@ class ChatEngine extends ChangeNotifier {
   /// Whether something can be sent in a conversation at all. Not whether
   /// it is connected right now: a share often starts the app.
   bool canReceiveShare(Conversation c) =>
-      c.peerJoined && !(c.group?.closed ?? false) && extraReady(c);
+      c.ready && !(c.group?.closed ?? false) && extraReady(c);
 
   /// The conversations to offer for something shared, most recent first
   List<Conversation> get shareChoices =>
@@ -2104,12 +2204,20 @@ class ChatEngine extends ChangeNotifier {
         c.noteInvitations();
       }
     }
+    if (((j['fmt'] as int?) ?? 1) < 3) {
+      for (final c in conversations) {
+        if (c.isGroup) continue;
+        c
+          ..outdated = true
+          ..invite = null;
+      }
+    }
   }
 
   /// What a saved profile says of itself, so that what an earlier version
   /// kept differently is converted once: 2 since invitations to groups
-  /// are marked as such
-  static const _profileFormat = 2;
+  /// are marked as such, 3 since conversations have sessions
+  static const _profileFormat = 3;
 
   Future<void> _saveQueue = Future.value();
 
@@ -2648,54 +2756,223 @@ class ChatEngine extends ChangeNotifier {
 
   // ----------------------------------------------------------------- crypto
 
-  Uint8List _signedData(Conversation c, Uint8List plain) => Uint8List.fromList([
-    ..._domain,
-    0x7c,
-    ...utf8.encode(c.id),
-    0x7c,
-    ...plain,
-  ]);
+  RatchetCrypto get _ratchet => VeilidRatchet(_cs);
 
-  Future<SharedSecret> _shared(Conversation c) => _cs.generateSharedSecret(
-    PublicKey.fromString(c.peerIdentity!),
-    KeyPair.fromString(c.identity).secret,
-    _domain,
-  );
-
-  /// Sign with our identity and encrypt for the peer's.
-  Future<Map<String, dynamic>> _seal(Conversation c, Uint8List plain) async {
+  /// Encrypt message [seq] with the next key of the conversation, and sign
+  /// it. Only inside [Conversation.withKeys], and the profile has to be
+  /// saved before what this returns leaves the phone.
+  Future<Envelope> _seal(Conversation c, int seq, Uint8List plain) async {
     final own = KeyPair.fromString(c.identity);
-    final sig = await _cs.sign(own.key, own.secret, _signedData(c, plain));
-    final nonce = await _cs.randomNonce();
-    final body = await _cs.encryptAead(plain, nonce, await _shared(c), null);
-    return {
-      'n': base64.encode(nonce.toBytes()),
-      's': base64.encode(sig.value.toBytes()),
-      'b': base64.encode(body),
-    };
+    final (next, message) = await c.session!.seal(
+      _ratchet,
+      conversation: c.id,
+      side: c.side,
+      seq: seq,
+      plain: plain,
+    );
+    final sig = await _cs.sign(
+      own.key,
+      own.secret,
+      message.signedText(c.id, c.side),
+    );
+    c.session = next;
+    return Envelope(message, sig.value.toBytes());
   }
 
-  /// Decrypt and check the peer's signature.
+  /// Check the contact's signature, and decrypt. The key is gone afterwards.
   Future<WireMessage> _unseal(Conversation c, Envelope env) async {
-    final plain = await _cs.decryptAead(
-      env.body,
-      Nonce.fromBytes(env.nonce),
-      await _shared(c),
-      null,
-    );
-    final sig = Signature(
-      kind: cryptoKindVLD0,
-      value: BareSignature.fromBytes(env.signature),
-    );
+    final message = env.message;
     final ok = await _cs.verify(
       PublicKey.fromString(c.peerIdentity!),
-      _signedData(c, plain),
-      sig,
+      message.signedText(c.id, c.peerSide),
+      Signature(
+        kind: cryptoKindVLD0,
+        value: BareSignature.fromBytes(env.signature),
+      ),
     );
     if (!ok) {
       throw const FormatException('signature does not match the contact');
     }
-    return WireMessage.parse(decodeObject(plain), now: _nowMs());
+    final plain = await c.withKeys(() async {
+      Object? problem;
+      for (final session in [?c.session, ...c.pastSessions]) {
+        if (session.epoch != message.epoch) continue;
+        try {
+          final (next, plain) = await session.open(
+            _ratchet,
+            conversation: c.id,
+            side: c.peerSide,
+            message: message,
+          );
+          if (identical(session, c.session)) {
+            c.session = next;
+          } else {
+            c.pastSessions[c.pastSessions.indexOf(session)] = next;
+          }
+          return plain;
+        } on Object catch (e) {
+          problem = e;
+        }
+      }
+      throw problem ?? const RatchetError('its session is not known here');
+    });
+    final read = WireMessage.parse(decodeObject(plain), now: _nowMs());
+    if (read.seq != message.seq) {
+      throw const FormatException('it has another number inside');
+    }
+    return read;
+  }
+
+  /// See that there are one-time keys to publish in our header
+  Future<void> _ensureOffer(Conversation c) async {
+    if (c.offer != null) return;
+    c.offer = await OwnOffer.make(_ratchet);
+    // Never published without its secret half being safe
+    await _saveProfile();
+  }
+
+  /// Start a session with the keys the contact offers
+  Future<void> _startSession(
+    Conversation c,
+    KeyOffer offer, {
+    int after = 0,
+  }) async {
+    final epoch = [
+      _nowMs(),
+      (c.session?.epoch ?? 0) + 1,
+      after + 1,
+    ].reduce(max);
+    final (session, answer) = await Session.start(
+      _ratchet,
+      conversation: c.id,
+      epoch: epoch,
+      identity: c.identity,
+      identityPublic: KeyPair.fromString(c.identity).key.toString(),
+      peerIdentity: c.peerIdentity!,
+      offer: offer,
+    );
+    c
+      ..turnTo(session)
+      ..answer = answer;
+  }
+
+  /// Agree with the contact on the keys to use, by what their header says:
+  /// follow them into a session they started with the keys we offered, or
+  /// start one with theirs if we have none, or none they can follow into.
+  Future<void> _agreeKeys(Conversation c, PeerHeader header) async {
+    final had = c.session;
+    await c.withKeys(() async {
+      if (c.answer case final ours? when header.epoch >= ours.epoch) {
+        c.answer = null;
+        await _saveProfile();
+      }
+      final now = c.session?.epoch ?? 0;
+      final theirs = header.answer;
+      final offer = c.offer;
+      final ours = c.answer;
+      if (theirs != null &&
+          offer != null &&
+          theirs.offer == offer.offer.public &&
+          // Both may start one at the same time: the later one stands, and
+          // of two at the same moment the inviter's
+          (theirs.epoch > now ||
+              theirs.epoch == now && ours != null && c.side == 1)) {
+        c
+          ..turnTo(
+            await Session.follow(
+              _ratchet,
+              conversation: c.id,
+              identity: c.identity,
+              identityPublic: KeyPair.fromString(c.identity).key.toString(),
+              peerIdentity: c.peerIdentity!,
+              offer: offer,
+              answer: theirs,
+            ),
+          )
+          ..answer = null
+          // Used once, and gone: whoever takes the phone later cannot work
+          // out the session's first keys
+          ..offer = await OwnOffer.make(_ratchet);
+      } else if (header.offer case final offered?
+          when c.session == null ||
+              ours != null &&
+                  ours.offer != offered.public &&
+                  header.epoch < ours.epoch) {
+        await _startSession(
+          c,
+          offered,
+          after: max(header.epoch, theirs?.epoch ?? 0),
+        );
+      } else {
+        return;
+      }
+      await _sealAgain(c);
+      await _saveProfile();
+    });
+    if (identical(had, c.session)) return;
+    _log('${c.name}: new keys agreed on');
+    await _storeAgain(c);
+    await _writeHeader(c);
+    notifyListeners();
+    if (had == null) {
+      _offerHomeRelay();
+      unawaited(_shareProfile(c));
+    }
+  }
+
+  /// Encrypt for a new session the messages the contact has not confirmed:
+  /// they may have lost the keys to read them as they are stored. Only what
+  /// the history shows can be made again, not a deletion or a reaction.
+  Future<void> _sealAgain(Conversation c) async {
+    c.again.clear();
+    final waiting = [
+      for (final m in c.messages)
+        if (m.mine &&
+            !m.event &&
+            m.invite == null &&
+            m.seq > c.ackedFloor &&
+            !c.unsealed.contains(m.seq))
+          m,
+    ]..sort((a, b) => a.seq.compareTo(b.seq));
+    for (final m in waiting) {
+      if (m.extra != null && m.extra != c.extraKind) continue;
+      final answered = m.reply == null ? null : c.find(m.reply!);
+      final re = answered == null ? null : c.wireRef(answered);
+      try {
+        final head = {'seq': m.seq, 'ts': m.ts};
+        final body = m.extra == null
+            ? {...head, 'text': m.text, 'm': ?m.media, 're': ?re}
+            : {
+                ...head,
+                'text': '',
+                'x': await _sealExtra(c, m.seq, m.text, m.media, reply: re),
+              };
+        final env = await _seal(c, m.seq, utf8.encode(jsonEncode(body)));
+        c.again[m.seq] = jsonEncode(env.toJson());
+      } on Object catch (e) {
+        _log('${c.name}: #${m.seq} could not be encrypted again: $e');
+      }
+    }
+  }
+
+  /// Store what [_sealAgain] made in the places the messages had. One that
+  /// was never stored is left to whoever is about to.
+  Future<void> _storeAgain(Conversation c) async {
+    if (c.again.isEmpty) return;
+    for (final seq in c.again.keys.toList()) {
+      if (c.unstored.contains(seq)) continue;
+      final page = (seq - 1) ~/ c.ring;
+      final main = c.mainPage;
+      final given =
+          main != null && page < main && (c.pages[page]?.owner ?? '').isEmpty;
+      if (!given) {
+        final (key, subkey) = await _place(c, seq, c.ackedFloor);
+        final bytes = utf8.encode(c.again[seq]!);
+        await _retry('store message', () => _setValue(key, subkey, bytes));
+      }
+      c.again.remove(seq);
+    }
+    await _saveProfile();
   }
 
   Future<void> _updateSafetyCode(Conversation c) async {
@@ -3421,6 +3698,12 @@ class ChatEngine extends ChangeNotifier {
     // A copy: the live objects go on changing
     final profile =
         jsonDecode(jsonEncode(_profileJson())) as Map<String, dynamic>;
+    for (final c in profile['contacts'] as List) {
+      // Keys that are used once have no place in a copy: an old one would
+      // lead back into a conversation that went on. After a restore the two
+      // sides agree on new ones.
+      (c as Map<String, dynamic>).remove('keys');
+    }
     final files = <String, int>{};
     final names = <String>{};
     for (final path in backupPaths(profile, messages: withMedia)) {
@@ -4121,6 +4404,13 @@ class ChatEngine extends ChangeNotifier {
     }
     final route = hidePresence ? null : _ownRoute?.blob;
     final ack = c.seenFloor;
+    await _ensureOffer(c);
+    // While messages wait to be stored for a new session, nothing is said
+    // of it: the contact would look for them and find what they cannot read
+    final told = c.again.isEmpty;
+    final epoch = told ? c.session?.epoch ?? 0 : 0;
+    final offer = told ? c.offer!.offer : null;
+    final answer = told ? c.answer : null;
     final own = KeyPair.fromString(c.identity);
     final id = own.key.toString();
     c.headerCount = max(_nowMs(), c.headerCount + 1);
@@ -4144,14 +4434,20 @@ class ChatEngine extends ChangeNotifier {
               id: id,
               own: c.own,
               pinned: c.peerIdentity,
+              epoch: epoch,
+              offer: offer,
+              answer: answer,
             ),
           ),
         ),
       );
       return utf8.encode(
         jsonEncode({
-          'v': c.own ? 5 : 4,
-          if (c.own && c.peerIdentity != null) 'p': c.peerIdentity,
+          'v': 6,
+          'p': ?c.peerIdentity,
+          'se': epoch,
+          'so': ?offer?.toJson(),
+          'sa': ?answer?.toJson(),
           'next': c.nextSeq,
           'route': route,
           'id': id,
@@ -4165,7 +4461,7 @@ class ChatEngine extends ChangeNotifier {
     }
 
     var bytes = await encode(route == null ? null : base64.encode(route));
-    if (bytes.length > c.maxValue) {
+    if (bytes.length > c.maxHeader) {
       // Better reachable through the DHT only than not at all
       _log('${c.name}: route too large to publish; they will use the DHT');
       bytes = await encode(null);
@@ -4253,6 +4549,7 @@ class ChatEngine extends ChangeNotifier {
 
   /// Open a conversation's record, publish our route in it and catch up.
   Future<void> _open(Conversation c) async {
+    if (c.outdated) return;
     try {
       await _openRecords(c);
       if (c.restored) {
@@ -4443,7 +4740,6 @@ class ChatEngine extends ChangeNotifier {
   Future<void> acceptInvite(String rawName, String code) async {
     final name = rawName.trim();
     _checkNewName(name);
-    final Conversation c;
     final InviteCode invite;
     try {
       invite = InviteCode.parse(code);
@@ -4451,73 +4747,18 @@ class ChatEngine extends ChangeNotifier {
       throw FormatException(
         e.message.contains('later version')
             ? 'That invite was made by a later version of Kast'
+            : e.message.contains('earlier version')
+            ? 'That invite was made by an earlier version of Kast: ask for a '
+                  'new one, made after they update'
             : 'That is not a valid invite code',
       );
     }
-    if (invite.version == 2) return _acceptOwn(name, invite);
-    try {
-      c = Conversation(
-        name: name,
-        id: invite.id,
-        record: invite.record,
-        writer: invite.writer,
-        side: 1,
-        identity: (await Veilid.instance.generateKeyPair(cryptoKindVLD0))
-            .toString(),
-        slots: invite.slots,
-      );
-      KeyPair.fromString(c.writer);
-    } on Object catch (_) {
-      throw const FormatException('That is not a valid invite code');
-    }
-    if (conversations.any((o) => o.id == c.id)) {
-      throw const FormatException('You are already part of this conversation');
-    }
-    if (_isOurs(c.record)) {
-      // Opening it as the invited side would take our own key from it
-      throw const FormatException(
-        'That invite is for a record this phone already uses',
-      );
-    }
-    // The inviter's side can only be written with the record owner's key, so
-    // the identity found there is the inviter's
-    await _retry(
-      'open conversation',
-      () => _rc.openDHTRecord(c.key, writer: KeyPair.fromString(c.writer)),
-    );
-    final header = await _retry(
-      'read inviter header',
-      () => _rc.getDHTValue(c.key, c.headerSlot(0), forceRefresh: true),
-    );
-    if (header == null) {
-      await _rc.closeDHTRecord(c.key);
-      throw const FormatException(
-        'The invite is not on the network yet; try again shortly',
-      );
-    }
-    try {
-      c.peerIdentity = peerIdentityOf(decodeObject(header.data));
-    } on WireError {
-      await _rc.closeDHTRecord(c.key);
-      throw const FormatException(
-        'The invite does not lead to a conversation: ask for a new one',
-      );
-    }
-    c.created = _nowMs();
-    conversations.add(c);
-    await _saveProfile();
-    notifyListeners();
-    await _serial('join ${c.name}', () async {
-      await _open(c);
-      await _flush(c, 'conversation');
-      _log('${c.name}: joined conversation');
-    });
+    return _acceptOwn(name, invite);
   }
 
-  /// Join the conversation an invite code of the second kind describes:
-  /// one where we write to a record of our own. The inviter's identity key
-  /// is in the code, so nothing a relay or the network hands us stands in
-  /// for it.
+  /// The rest of [acceptInvite]: we write to a record of our own. The
+  /// inviter's identity key is in the code, so nothing a relay or the network
+  /// hands us stands in for it.
   Future<void> _acceptOwn(String name, InviteCode invite) async {
     if (conversations.any((o) => o.id == invite.id)) {
       throw const FormatException('You are already part of this conversation');
@@ -4569,7 +4810,8 @@ class ChatEngine extends ChangeNotifier {
     } on WireError {
       await refuse(useless);
     }
-    if (header.id != invite.identity) await refuse(useless);
+    final offer = header.offer;
+    if (header.id != invite.identity || offer == null) await refuse(useless);
     final desc = await _rc.createDHTRecord(
       cryptoKindVLD0,
       DHTSchema.dflt(oCnt: invite.slots),
@@ -4589,12 +4831,14 @@ class ChatEngine extends ChangeNotifier {
           ..proto = 2
           ..peerRecord = invite.record
           ..helloWriter = invite.writer
-          ..inviteSecret = base64.encode(invite.secret!);
+          ..inviteSecret = base64.encode(invite.secret);
     if (await _headerUnsigned(c, header) != null) {
       await _dropRecord(c.record);
       await refuse(useless);
     }
     _opened.add(invite.record);
+    // From here on we can write: they follow once they read our header
+    await _startSession(c, offer, after: header.epoch);
     c.created = _nowMs();
     conversations.add(c);
     await _saveProfile();
@@ -4691,6 +4935,7 @@ class ChatEngine extends ChangeNotifier {
       return;
     }
     c.markSeen(seq);
+    c.tidyKeys();
     // A deletion, a profile or a word about the relay can be inside the
     // extra layer: it is then taken as if it had been asked for outside
     ExtraInner? opened;
@@ -4897,6 +5142,44 @@ class ChatEngine extends ChangeNotifier {
     Map<String, dynamic> message,
   ) => _deliverGroup(c, m, WireMessage.parse(message, now: _nowMs()));
 
+  /// For tests: run on [net] in place of a network, with Veilid's own [cs],
+  /// and keep the profile in [dir].
+  @visibleForTesting
+  void runOn(VeilidRoutingContext net, VeilidCryptoSystem cs, Directory dir) {
+    _rc = net;
+    _cs = cs;
+    _profileFile = File('${dir.path}/profile.json');
+    _sealedFile = File('${dir.path}/profile.bin');
+    _mediaDir = Directory('${dir.path}/media');
+    phase = EnginePhase.ready;
+  }
+
+  /// For tests: open what is not open, read what the contacts wrote, and
+  /// wait for all that was under way
+  @visibleForTesting
+  Future<void> catchUp() async {
+    for (final c in conversations) {
+      await _serial('test', () => c.open ? _sync(c) : _open(c));
+    }
+    await _serial('test', () async {});
+  }
+
+  /// For tests: go on from the profile as a backup holds it, or as it was
+  /// last saved
+  @visibleForTesting
+  Future<void> startAgain({required bool fromBackup}) async {
+    final (profile, _) = await _backupContent(withMedia: false);
+    _applyProfile(
+      fromBackup
+          ? profile
+          : jsonDecode(await _profileFile.readAsString())
+                as Map<String, dynamic>,
+    );
+    for (final c in conversations) {
+      c.restored = fromBackup;
+    }
+  }
+
   /// Tell the contact how far we have read, shortly after receiving directly.
   void _scheduleAck(Conversation c) {
     if (c.ackTimer != null || c.isGroup || hidePresence) {
@@ -5056,7 +5339,7 @@ class ChatEngine extends ChangeNotifier {
         meteredHold) {
       return 'Connect first to join the group';
     }
-    if (!c.open || !c.peerJoined) {
+    if (!c.open || !c.ready) {
       return '${c.name} cannot be reached right now';
     }
     String? problem;
@@ -5925,6 +6208,17 @@ class ChatEngine extends ChangeNotifier {
       c.ackedFloor = header.ack;
       notifyListeners();
     }
+    if (c.again.isNotEmpty) {
+      // What was interrupted before
+      await _storeAgain(c);
+      await _writeHeader(c);
+    }
+    await _agreeKeys(c, header);
+    if (c.answer != null && c.pastSessions.isEmpty) {
+      // They have yet to follow into the session: nothing they wrote so far
+      // can be read, and they write it again when they do
+      return;
+    }
     // What their records no longer keep is given up, by arithmetic; what is
     // left to fetch is no more than those records can hold
     var lost = c.skipLost(header, c.ring);
@@ -5946,6 +6240,7 @@ class ChatEngine extends ChangeNotifier {
     lost += c.skipLost(header, c.ring);
     if (lost > 0) {
       _log('${c.name}: $lost older messages are no longer available');
+      c.tidyKeys();
       await _saveProfile();
     }
     if (!hidePresence && c.seenFloor != c.ackSent) {
@@ -5969,27 +6264,33 @@ class ChatEngine extends ChangeNotifier {
   Future<void> _takeStored(Conversation c, int seq, ValueData? v) async {
     if (v == null) return;
     try {
-      final msg = await _unseal(c, Envelope.decode(v.data));
-      // Otherwise the slot holds another message; a later sync will retry
-      if (msg.seq == seq) {
-        await _deliver(c, msg, 'dht');
-      }
+      final env = Envelope.decode(v.data);
+      // The slot can hold another message; a later sync will retry
+      if (env.message.seq != seq || c.seen(seq)) return;
+      await _deliver(c, await _unseal(c, env), 'dht');
     } on Object catch (e) {
+      // They write it again once they follow into the session we started
+      if (c.answer != null) return;
       _log('${c.name}: unreadable message #$seq: $e');
       if (!c.seen(seq)) {
         // Counted as received: a message that can never be read must not be
         // fetched again for ever, nor hold back the ones after it
         c.markSeen(seq);
+        c.tidyKeys();
         _scheduleAck(c);
-        c.messages.add(
-          ChatMessage(
-            mine: false,
-            seq: seq,
-            ts: _nowMs(),
-            text: '',
-            extra: 'unreadable',
-          ),
-        );
+        final last = c.messages.lastOrNull;
+        // After a restore there can be many in a row: one word for them all
+        if (last == null || last.mine || last.extra != 'unreadable') {
+          c.messages.add(
+            ChatMessage(
+              mine: false,
+              seq: seq,
+              ts: _nowMs(),
+              text: '',
+              extra: 'unreadable',
+            ),
+          );
+        }
         await _saveProfile();
         notifyListeners();
       }
@@ -6028,7 +6329,7 @@ class ChatEngine extends ChangeNotifier {
       _ => 4 * ((inner + 420) ~/ 3) + 160,
     };
     // Encryption tag, base64, then the nonce, signature and JSON around them
-    final stored = 4 * ((wrapped + 16 + 2) ~/ 3) + 150;
+    final stored = 4 * ((wrapped + 16 + 2) ~/ 3) + envelopeBytes;
     return max(
       max(0, stored - c.maxValue),
       max(0, utf8.encode(trimmed).length - maxTextBytes),
@@ -6323,7 +6624,7 @@ class ChatEngine extends ChangeNotifier {
     for (final c in List.of(conversations)) {
       if (c.isGroup ||
           !c.open ||
-          !c.peerJoined ||
+          !c.ready ||
           c.relayState != null ||
           c.relayRefused ||
           _offering.contains(c.id)) {
@@ -6955,7 +7256,7 @@ class ChatEngine extends ChangeNotifier {
   Future<void> _shareProfile(Conversation c) async {
     if (c.isGroup ||
         !c.open ||
-        !c.peerJoined ||
+        !c.ready ||
         c.profileSent >= profileVersion ||
         link != Link.online ||
         offline ||
@@ -7024,11 +7325,7 @@ class ChatEngine extends ChangeNotifier {
       ? 'Calls go through a private relay: set one up with ${c.name} first'
       : call != null
       ? 'You are already in a call'
-      : !c.open ||
-            !c.peerJoined ||
-            link != Link.online ||
-            offline ||
-            meteredHold
+      : !c.open || !c.ready || link != Link.online || offline || meteredHold
       ? 'Connect first'
       : !extraReady(c)
       ? 'Extra encryption is not fully set up'
@@ -7619,7 +7916,7 @@ class ChatEngine extends ChangeNotifier {
   /// there takes it off again. Returns what stands in the way, or null.
   Future<String?> react(Conversation c, ChatMessage m, String emoji) async {
     if (!c.open ||
-        !c.peerJoined ||
+        !c.ready ||
         offline ||
         meteredHold ||
         link != Link.online ||
@@ -8081,7 +8378,7 @@ class ChatEngine extends ChangeNotifier {
         : fileName == null
         ? 'picture'
         : 'file';
-    if (!c.open || !c.peerJoined || offline || meteredHold) {
+    if (!c.open || !c.ready || offline || meteredHold) {
       return 'Not connected';
     }
     if (!extraReady(c)) {
@@ -8225,7 +8522,7 @@ class ChatEngine extends ChangeNotifier {
     String? invite,
   }) async {
     if (!c.open ||
-        !c.peerJoined ||
+        !c.ready ||
         offline ||
         meteredHold ||
         (c.group?.closed ?? false)) {
@@ -8255,8 +8552,13 @@ class ChatEngine extends ChangeNotifier {
       );
       c.messages.add(entry);
     }
-    await _saveProfile();
     notifyListeners();
+    if (c.isGroup) {
+      await _saveProfile();
+    } else {
+      c.unsealed.add(seq);
+      c.unstored.add(seq);
+    }
     var body = <String, dynamic>{
       'seq': seq,
       'ts': ts,
@@ -8269,62 +8571,65 @@ class ChatEngine extends ChangeNotifier {
       're': ?re,
       'rx': ?react,
     };
-    // Group invitations stay outside the extra layer: they carry no text,
-    // and the other side must be able to act on them. A deletion, a
-    // profile and a word about the relay go inside it for a contact whose
-    // version reads them there, which is one that signs its headers.
-    final control = <String, dynamic>{'d': ?del, 'p': ?profile, 'r': ?relay};
-    if (control.isNotEmpty &&
-        ctl == null &&
-        c.extraKind != null &&
-        !c.isGroup &&
-        !outsideExtra &&
-        c.peerHeaderCount > 0 &&
-        extraReady(c)) {
-      try {
-        final inside = {
-          'seq': seq,
-          'ts': ts,
-          'text': '',
-          'x': await _sealExtra(c, seq, '', null, control: control),
-        };
-        if (4 * ((utf8.encode(jsonEncode(inside)).length + 18) ~/ 3) + 150 >
-            c.maxValue) {
-          throw StateError('too long once encrypted');
+    Future<void> addLayer() async {
+      // Group invitations stay outside the extra layer: they carry no text,
+      // and the other side must be able to act on them. A deletion, a
+      // profile and a word about the relay go inside it for a contact whose
+      // version reads them there, which is one that signs its headers.
+      final control = <String, dynamic>{'d': ?del, 'p': ?profile, 'r': ?relay};
+      if (control.isNotEmpty &&
+          ctl == null &&
+          c.extraKind != null &&
+          !c.isGroup &&
+          !outsideExtra &&
+          c.peerHeaderCount > 0 &&
+          extraReady(c)) {
+        try {
+          final inside = {
+            'seq': seq,
+            'ts': ts,
+            'text': '',
+            'x': await _sealExtra(c, seq, '', null, control: control),
+          };
+          if (4 * ((utf8.encode(jsonEncode(inside)).length + 18) ~/ 3) +
+                  envelopeBytes >
+              c.maxValue) {
+            throw StateError('too long once encrypted');
+          }
+          body = inside;
+        } on Object catch (e) {
+          // As before there was a way to: what it asks for is not lost
+          _log('${c.name}: #$seq goes outside the extra encryption: $e');
         }
-        body = inside;
-      } on Object catch (e) {
-        // As before there was a way to: what it asks for is not lost
-        _log('${c.name}: #$seq goes outside the extra encryption: $e');
-      }
-    } else if (ctl == null &&
-        del == null &&
-        profile == null &&
-        relay == null &&
-        c.extraKind != null &&
-        !c.isGroup &&
-        !outsideExtra) {
-      // If the layer fails, an empty message takes this one's place in the
-      // sequence: it must never go out without the layer
-      final empty = <String, dynamic>{'seq': seq, 'ts': ts, 'text': ''};
-      try {
-        body = {
-          ...empty,
-          'x': await _sealExtra(c, seq, text, media, reply: re, react: react),
-        };
-        // The stored form: encryption tag, base64 and the envelope around it
-        if (4 * ((utf8.encode(jsonEncode(body)).length + 18) ~/ 3) + 150 >
-            c.maxValue) {
-          throw StateError('too long once encrypted');
+      } else if (ctl == null &&
+          del == null &&
+          profile == null &&
+          relay == null &&
+          c.extraKind != null &&
+          !c.isGroup &&
+          !outsideExtra) {
+        // If the layer fails, an empty message takes this one's place in the
+        // sequence: it must never go out without the layer
+        final empty = <String, dynamic>{'seq': seq, 'ts': ts, 'text': ''};
+        try {
+          body = {
+            ...empty,
+            'x': await _sealExtra(c, seq, text, media, reply: re, react: react),
+          };
+          // The stored form: encryption tag, base64 and the envelope around it
+          if (4 * ((utf8.encode(jsonEncode(body)).length + 18) ~/ 3) +
+                  envelopeBytes >
+              c.maxValue) {
+            throw StateError('too long once encrypted');
+          }
+          entry?.extra = c.extraKind;
+        } on Object catch (e) {
+          _log('${c.name}: #$seq not sent, extra encryption failed: $e');
+          entry?.extra = 'failed';
+          body = empty;
         }
-        entry?.extra = c.extraKind;
-      } on Object catch (e) {
-        _log('${c.name}: #$seq not sent, extra encryption failed: $e');
-        entry?.extra = 'failed';
-        body = empty;
       }
     }
-    final plain = utf8.encode(jsonEncode(body));
 
     final notes = <String>[];
     void note(String n) {
@@ -8340,11 +8645,29 @@ class ChatEngine extends ChangeNotifier {
     if (c.isGroup) {
       // Sealed with the group key; a group made before those existed is
       // readable by whoever knows the head record's key
+      final plain = utf8.encode(jsonEncode(body));
       stored = c.group!.key == null
           ? plain
           : utf8.encode(jsonEncode(await _groupSeal(c, c.record, 'm', plain)));
     } else {
-      final env = await _seal(c, plain);
+      // In turn with every other use of the keys, which is asked for before
+      // anything else can happen: messages are sealed in their order
+      final Map<String, dynamic> env;
+      try {
+        env = await c.withKeys(() async {
+          await addLayer();
+          final plain = utf8.encode(jsonEncode(body));
+          return (await _seal(c, seq, plain)).toJson();
+        });
+      } on Object catch (e) {
+        c.unstored.remove(seq);
+        note('not encrypted: $e');
+        return;
+      } finally {
+        c.unsealed.remove(seq);
+      }
+      // The key is used up on this phone before the message leaves it
+      await _saveProfile();
       stored = utf8.encode(jsonEncode(env));
       // Fast path: not queued, so a dead route cannot delay the DHT write
       final route = c.peerRoute;
@@ -8381,7 +8704,12 @@ class ChatEngine extends ChangeNotifier {
           ? c.ackedFloor
           : g.members.values.fold(1 << 62, (a, m) => min(a, m.acked));
       final (key, subkey) = await _place(c, seq, acked);
-      await _retry('store message', () => _setValue(key, subkey, stored));
+      // Encrypted again meanwhile, if new keys were agreed on
+      final again = c.again[seq];
+      final bytes = again == null ? stored : utf8.encode(again);
+      await _retry('store message', () => _setValue(key, subkey, bytes));
+      c.unstored.remove(seq);
+      if (c.again.remove(seq) != null) unawaited(_saveProfile());
       await _writeHeader(c);
       if (key != c.key) {
         await _rc.flushDHTRecord(key, timeout: const Duration(seconds: 60));
@@ -8413,7 +8741,7 @@ class ChatEngine extends ChangeNotifier {
           final c = conversations
               .where((c) => c.id == direct.conversation && !c.isGroup)
               .firstOrNull;
-          if (c != null && c.peerJoined) {
+          if (c != null && c.ready && !c.seen(envelope.message.seq)) {
             await _deliver(c, await _unseal(c, envelope), 'route');
           }
         });

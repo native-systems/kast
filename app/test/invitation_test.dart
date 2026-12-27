@@ -10,6 +10,8 @@ import 'package:kast_app/chat_engine.dart';
 import 'package:kast_app/main.dart';
 import 'package:kast_app/wire.dart';
 
+import 'session_fixture.dart';
+
 /// A record key that is well formed, different for each [i]
 String rk(int i) => 'VLD0:${i.toString().padLeft(42, 'A')}A';
 
@@ -26,6 +28,7 @@ Conversation contact(String name, int i) =>
         slots: 128,
       )
       ..peerIdentity = 'VLD0:${'p' * 42}A'
+      ..session = anySession()
       ..safetyCode = 'd130 14fa b9ac 63f7\n2409 06f6 169b fab4';
 
 var _seq = 0;

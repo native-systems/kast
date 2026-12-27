@@ -13,6 +13,8 @@ import 'package:kast_app/main.dart';
 import 'package:kast_app/picture_clean.dart';
 import 'package:kast_app/picture_scan.dart';
 
+import 'session_fixture.dart';
+
 List<int> _segment(int marker, List<int> data) => [
   0xFF,
   marker,
@@ -352,7 +354,8 @@ void main() {
             slots: 128,
           )
           ..open = true
-          ..peerIdentity = 'VLD0:Zn8BpTARMfAiuUfwVIYCjLo5YSaPGemStos1pf774WY';
+          ..peerIdentity = 'VLD0:Zn8BpTARMfAiuUfwVIYCjLo5YSaPGemStos1pf774WY'
+          ..session = anySession();
     // Offline: what gets as far as being sent is refused there, at once
     final engine = ChatEngine()
       ..phase = EnginePhase.ready

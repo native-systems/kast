@@ -43,6 +43,9 @@ use tokio::io::AsyncBufReadExt;
 use tokio::sync::mpsc;
 use veilid_core::*;
 
+mod ratchet;
+use ratchet::{Between, Envelope, KeyAnswer, KeyOffer, OwnOffer, Primitives, Session};
+
 type AnyResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// Subkeys per side in new conversations: one header plus a ring of messages.
@@ -68,6 +71,16 @@ fn max_value(slots: u16) -> usize {
 /// Largest value Veilid accepts in a single-writer record with this many subkeys.
 fn max_value_single(slots: u16) -> usize {
     (1_048_576 / slots as usize).min(32_768) - VALUE_OVERHEAD
+}
+/// Largest header of a conversation. With a record of its own each side has
+/// one subkey more than its slots at most (the announcement), and the header
+/// needs the room: a route and the public keys for the next session.
+fn max_header(slots: u16, own: bool) -> usize {
+    if own {
+        max_value_single(slots + 1)
+    } else {
+        max_value(slots)
+    }
 }
 /// Start of the text of a message that announces, answers or ends a voice call.
 const CALL_PREFIX: &str = "kast-call:";
@@ -181,6 +194,12 @@ enum Command {
         name: String,
         /// The message's number, as shown when it was sent (#n)
         seq: u64,
+    },
+    /// Agree on new keys with a contact. For a profile that was put back
+    /// from an older copy, whose messages no longer open on the other side
+    Renew {
+        /// The contact
+        name: String,
     },
     /// Show or set a second layer of encryption for a contact. Both sides
     /// must set the same kind.
@@ -651,6 +670,117 @@ struct Contact {
     /// Groups this contact invited us to, which we have not answered
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     invites: Vec<GroupInvite>,
+    /// What the messages are encrypted with. Without any of it, the
+    /// conversation is from a version that had one key for all of them
+    #[serde(default)]
+    keys: Keys,
+}
+
+/// The keys of a conversation, as `ratchet` makes them.
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct Keys {
+    /// The session in use first, then those before it that messages may
+    /// still arrive in
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sessions: Vec<Session>,
+    /// One-time keys the contact can start a session with, published in our
+    /// header
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    offer: Option<OwnOffer>,
+    /// What we say of the session we started, until the contact is in it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answer: Option<KeyAnswer>,
+}
+
+impl Keys {
+    /// The keys of a conversation that has no session yet
+    fn new(api: &VeilidAPI) -> AnyResult<Self> {
+        Ok(Self { offer: Some(OwnOffer::make(&Vld0(api))?), ..Default::default() })
+    }
+
+    /// The number of the session in use, 0 if there is none
+    fn epoch(&self) -> u64 {
+        self.sessions.first().map_or(0, |s| s.epoch)
+    }
+
+    /// Go on in `next`, and keep a way to read what is still under way in
+    /// the session before.
+    fn turn_to(&mut self, next: Session) {
+        self.sessions.insert(0, next);
+        self.sessions.truncate(3);
+    }
+
+    /// Drop the keys that nothing can come for any more, when everything up
+    /// to message `floor` is accounted for.
+    fn tidy(&mut self, floor: u64) {
+        if self.sessions.first().and_then(|s| s.heard_from).is_some_and(|from| floor + 1 >= from) {
+            self.sessions.truncate(1);
+        }
+        for session in &mut self.sessions {
+            session.forget(floor);
+        }
+    }
+}
+
+/// Veilid's cryptography, and the ML-KEM-768 the extra encryption uses too,
+/// for the ratchet.
+struct Vld0<'a>(&'a VeilidAPI);
+
+impl Vld0<'_> {
+    fn with<R>(&self, f: impl FnOnce(&dyn CryptoSystem) -> AnyResult<R>) -> AnyResult<R> {
+        let crypto = self.0.crypto()?;
+        let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
+        f(&*cs)
+    }
+    fn secret(key: &ratchet::Key) -> SharedSecret {
+        SharedSecret::new(CRYPTO_KIND_VLD0, BareSharedSecret::new(key))
+    }
+}
+
+impl Primitives for Vld0<'_> {
+    fn new_pair(&self) -> AnyResult<(String, String)> {
+        let pair = Crypto::generate_keypair(CRYPTO_KIND_VLD0)?;
+        Ok((pair.key().to_string(), pair.to_string()))
+    }
+    fn agree(&self, pair: &str, public: &str) -> AnyResult<ratchet::Key> {
+        let (pair, public) = (KeyPair::from_str(pair)?, PublicKey::from_str(public)?);
+        let domain = format!("{}-dh", ratchet::RATCHET_DOMAIN);
+        self.with(|cs| {
+            let agreed = cs.generate_shared_secret(&public, &pair.secret(), domain.as_bytes())?;
+            Ok(ratchet::Key::try_from(agreed.value().as_ref())?)
+        })
+    }
+    fn new_kem(&self) -> AnyResult<(Vec<u8>, Vec<u8>)> {
+        let seed = self.with(|cs| Ok(cs.random_bytes(64)))?;
+        let public = kem_public(&data_encoding::BASE64.encode(&seed))?;
+        Ok((seed, public))
+    }
+    fn encapsulate(&self, public: &[u8]) -> AnyResult<(Vec<u8>, ratchet::Key)> {
+        let random = self.with(|cs| Ok(cs.random_bytes(32)))?;
+        let (carried, secret) = kem_encapsulate(public, &random)?;
+        Ok((carried, ratchet::Key::try_from(secret.as_slice())?))
+    }
+    fn decapsulate(&self, seed: &[u8], carried: &[u8]) -> AnyResult<ratchet::Key> {
+        Ok(ratchet::Key::try_from(kem_decapsulate(seed, carried)?.as_slice())?)
+    }
+    fn seal(&self, key: &ratchet::Key, plain: &[u8], ad: &[u8]) -> AnyResult<(Vec<u8>, Vec<u8>)> {
+        // Random, though a key is used once: should this profile ever lose
+        // the last state it saved, the same key with another nonce gives
+        // nothing away
+        self.with(|cs| {
+            let nonce = cs.random_nonce();
+            let body = cs.encrypt_aead(plain, &nonce, &Self::secret(key), Some(ad))?;
+            Ok((nonce.as_ref().to_vec(), body))
+        })
+    }
+    fn open(&self, key: &ratchet::Key, nonce: &[u8], body: &[u8], ad: &[u8]) -> AnyResult<Vec<u8>> {
+        if nonce.len() != 24 {
+            return Err("its nonce has the wrong length".into());
+        }
+        self.with(|cs| {
+            Ok(cs.decrypt_aead(body, &Nonce::new(nonce), &Self::secret(key), Some(ad))?)
+        })
+    }
 }
 
 fn first_kind() -> u8 {
@@ -662,6 +792,67 @@ fn is_first_kind(kind: &u8) -> bool {
 }
 
 impl Contact {
+    /// Start a session with the keys the contact offers. `after` is the
+    /// latest session either side is known to have had.
+    fn start_session(&mut self, api: &VeilidAPI, offer: &KeyOffer, after: u64) -> AnyResult<()> {
+        let public = KeyPair::from_str(&self.identity)?.key().to_string();
+        let who = self.between(&public)?;
+        let epoch = now_ms().max(self.keys.epoch() + 1).max(after + 1);
+        let (session, answer) = Session::start(&Vld0(api), &who, epoch, offer)?;
+        self.keys.turn_to(session);
+        self.keys.answer = Some(answer);
+        Ok(())
+    }
+
+    fn between<'a>(&'a self, public: &'a str) -> AnyResult<Between<'a>> {
+        Ok(Between {
+            conversation: &self.id,
+            identity: &self.identity,
+            identity_public: public,
+            peer_identity: self.peer_identity.as_deref().ok_or("the contact is not known yet")?,
+        })
+    }
+
+    /// Agree with the contact on the keys to use, by what their header says:
+    /// follow them into a session they started with the keys we offered, or
+    /// start one with theirs if we have none, or none they can follow into.
+    /// Whether there is a new session, which our header then has to say.
+    fn agree_keys(&mut self, api: &VeilidAPI, header: &PeerHeader) -> AnyResult<bool> {
+        if self.keys.answer.as_ref().is_some_and(|ours| header.epoch >= ours.e) {
+            self.keys.answer = None;
+        }
+        let now = self.keys.epoch();
+        // Both may start a session at the same time: the later one stands,
+        // and of two at the same moment the inviter's
+        let theirs = header.answer.as_ref().filter(|theirs| {
+            self.keys.offer.as_ref().is_some_and(|ours| ours.offer.k == theirs.o)
+                && (theirs.e > now
+                    || theirs.e == now && self.keys.answer.is_some() && self.side == 1)
+        });
+        if let (Some(theirs), Some(offer)) = (theirs, &self.keys.offer) {
+            let public = KeyPair::from_str(&self.identity)?.key().to_string();
+            let session = Session::follow(&Vld0(api), &self.between(&public)?, offer, theirs)?;
+            self.keys.turn_to(session);
+            self.keys.answer = None;
+            // Used once, and gone: whoever takes this profile later cannot
+            // work out the session's first keys
+            self.keys.offer = Some(OwnOffer::make(&Vld0(api))?);
+            return Ok(true);
+        }
+        let Some(offered) = &header.offer else { return Ok(false) };
+        let left_behind = self
+            .keys
+            .answer
+            .as_ref()
+            .is_some_and(|ours| ours.o != offered.k && header.epoch < ours.e);
+        if self.keys.sessions.is_empty() || left_behind {
+            let after = header.epoch.max(header.answer.as_ref().map_or(0, |a| a.e));
+            self.start_session(api, offered, after)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// Whether each side writes to a record of its own
     fn own(&self) -> bool {
         self.proto == 2
@@ -1032,30 +1223,25 @@ async fn relay_put(relay: &RelayConf, body: Vec<u8>) -> AnyResult<String> {
 /// What an invite code decodes to.
 #[derive(Serialize, Deserialize)]
 struct Invite {
-    /// 1: both sides write to the inviter's record, the invited one with
-    /// `w`. 2: the invited side has a record of its own, and `hw` only
-    /// writes where that record is announced.
+    /// 3 since conversations have sessions: the two kinds before are not
+    /// taken
     #[serde(default = "first_kind", skip_serializing_if = "is_first_kind")]
     v: u8,
     id: String,
     /// The inviter's record
     k: String,
-    /// The first kind: the invited side's writer keypair
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    w: Option<String>,
-    /// The second kind: the keypair the invited side announces itself
-    /// with. Named differently, so that a client from before finds no key
-    /// and says the code is not valid.
+    /// The keypair the invited side announces itself with, which writes
+    /// nothing else
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hw: Option<String>,
     /// Subkeys per side
     #[serde(default = "legacy_slots")]
     n: u16,
-    /// The second kind: what only the two who hold the code know, 32 bytes
+    /// What only the two who hold the code know, 32 bytes
     /// in base64
     #[serde(default, skip_serializing_if = "Option::is_none")]
     s: Option<String>,
-    /// The second kind: the inviter's identity key
+    /// The inviter's identity key
     #[serde(default, skip_serializing_if = "Option::is_none")]
     i: Option<String>,
 }
@@ -1063,6 +1249,9 @@ struct Invite {
 /// The longest an invite code can be: those both clients make are under
 /// 500 characters.
 const MAX_INVITE_CODE: usize = 2048;
+
+/// The kind of invite this version makes and takes
+const INVITE_KIND: u8 = 3;
 
 /// Check what an invite code says before a record is opened for it and
 /// before anything of it is kept: the record's key with its encryption key,
@@ -1086,25 +1275,24 @@ fn check_code(profile: &Profile, code: &str) -> AnyResult<(Invite, RecordKey, Ke
     if key.ref_value().ref_encryption_key().is_none() {
         return Err(invalid.into());
     }
-    let writer = match invite.v {
-        1 => invite.w.as_deref(),
-        2 => invite.hw.as_deref(),
+    match invite.v {
+        INVITE_KIND => {}
         0 => return Err(invalid.into()),
+        1 | 2 => {
+            return Err("that invite was made by an earlier version of Kast: ask for a new one, \
+                        made after they update"
+                .into())
+        }
         _ => return Err("that invite was made by a later version of Kast".into()),
-    };
-    let writer = KeyPair::from_str(writer.ok_or(invalid)?).map_err(|_| invalid)?;
+    }
+    let writer = KeyPair::from_str(invite.hw.as_deref().ok_or(invalid)?).map_err(|_| invalid)?;
     if writer.kind() != CRYPTO_KIND_VLD0 {
         return Err(invalid.into());
     }
-    if invite.v == 2 {
-        let secret = invite.s.as_deref().ok_or(invalid)?;
-        let secret = data_encoding::BASE64.decode(secret.as_bytes()).map_err(|_| invalid)?;
-        let inviter = invite.i.as_deref().ok_or(invalid)?;
-        let known = PublicKey::from_str(inviter)
-            .is_ok_and(|k| k.kind() == CRYPTO_KIND_VLD0 && k.to_string() == inviter);
-        if secret.len() != 32 || !known {
-            return Err(invalid.into());
-        }
+    let secret = invite.s.as_deref().ok_or(invalid)?;
+    let secret = data_encoding::BASE64.decode(secret.as_bytes()).map_err(|_| invalid)?;
+    if secret.len() != 32 || !is_public_key(invite.i.as_deref().ok_or(invalid)?) {
+        return Err(invalid.into());
     }
     if !SLOTS.contains(&invite.n) {
         return Err(format!(
@@ -1123,17 +1311,13 @@ fn check_code(profile: &Profile, code: &str) -> AnyResult<(Invite, RecordKey, Ke
 }
 
 /// Check that a conversation's record is laid out as its invite says: as
-/// many subkeys for its owner as for one other writer, who is us. What we
-/// write and read is placed by that number.
-///
-/// In a conversation where the invited side has a record of its own
-/// (`own`), the other writer has the one subkey it announces that record in.
-fn check_layout(schema: &DHTSchema, member: &BareMemberId, slots: u16, own: bool) -> AnyResult<()> {
-    let theirs = if own { 1 } else { slots };
+/// many subkeys for its owner, and one other writer, who is us, with the one
+/// subkey we announce our own record in. What we read is placed by that number.
+fn check_layout(schema: &DHTSchema, member: &BareMemberId, slots: u16) -> AnyResult<()> {
     let fits = match schema {
         DHTSchema::SMPL(smpl) => {
             smpl.o_cnt() == slots
-                && matches!(smpl.members(), [one] if one.m_cnt == theirs && one.m_key == *member)
+                && matches!(smpl.members(), [one] if one.m_cnt == 1 && one.m_key == *member)
         }
         _ => false,
     };
@@ -1263,6 +1447,15 @@ struct Header {
     /// identity key the writer takes for the other side's
     #[serde(default, skip_serializing_if = "Option::is_none")]
     p: Option<String>,
+    /// Conversations: the session the writer sends in, 0 before there is one
+    #[serde(default, skip_serializing_if = "no_count")]
+    se: u64,
+    /// Conversations: one-time keys to start a session with the writer, and
+    /// what they say of a session they started with ours: see `ratchet`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    so: Option<KeyOffer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sa: Option<KeyAnswer>,
 }
 
 /// The largest count a header can carry: far beyond any clock
@@ -1279,12 +1472,20 @@ const MAX_HEADER_COUNT: u64 = 1 << 50;
 /// app makes the same text; the two have to agree to the byte.
 ///
 /// Where each side has a record of its own (`own`), the text starts with
-/// `kast-h3` and ends with one more field: whom the writer takes for the
-/// other side, or nothing.
+/// `kast-h4` and goes on with whom the writer takes for the other side, the
+/// session they send in, their offer of keys and their answer to ours, each
+/// empty if there is none.
 fn header_signed_text(conversation: &str, side: u8, header: &Header, own: bool) -> String {
     let pages: Vec<String> = header.pages.iter().map(|(p, key)| format!("{p}={key}")).collect();
     let (kind, pinned) = if own {
-        ("kast-h3", format!("|{}", header.p.as_deref().unwrap_or("")))
+        let more = format!(
+            "|{}|{}|{}|{}",
+            header.p.as_deref().unwrap_or(""),
+            header.se,
+            header.so.as_ref().map(KeyOffer::text).unwrap_or_default(),
+            header.sa.as_ref().map(KeyAnswer::text).unwrap_or_default(),
+        );
+        ("kast-h4", more)
     } else {
         ("kast-h2", String::new())
     };
@@ -1365,6 +1566,33 @@ fn check_signature(
         return Err("it is older than one already read".into());
     }
     Ok(count)
+}
+
+/// Let a contact's outbox go on from where a signed header, of `side`, says
+/// it had come: our own by what it counts, theirs by what it confirms.
+fn carry_on(contact: &mut Contact, side: u8, header: &Header) {
+    let ours = side == contact.side;
+    let next = if ours { header.next } else { header.ack.saturating_add(1) };
+    if next <= contact.next_seq || next > MAX_SEQ {
+        return;
+    }
+    contact.next_seq = next;
+    if !ours {
+        return;
+    }
+    // Pages made since are left to the contact to read: without their keys
+    // we cannot write there, so the one in use is made anew
+    let current = page_of(next, contact.slots);
+    let had = std::mem::take(&mut contact.spill.pages);
+    for (page, key) in header.pages.iter().take(MAX_PAGES) {
+        let rec = match had.get(page) {
+            Some(rec) if rec.key == *key => rec.clone(),
+            _ if *page != current => PageRec { key: key.clone(), owner: String::new() },
+            _ => continue,
+        };
+        contact.spill.pages.insert(*page, rec);
+    }
+    contact.spill.main = header.main;
 }
 
 /// Whom a header's writer takes for the other side, where each side has a
@@ -1594,6 +1822,11 @@ struct PeerHeader {
     left: bool,
     /// Groups: what only members may read
     listed: Listed,
+    /// Conversations: the session they send in, the keys they offer, and
+    /// their answer to ours
+    epoch: u64,
+    offer: Option<KeyOffer>,
+    answer: Option<KeyAnswer>,
 }
 
 /// The private part of a group header, checked.
@@ -1627,7 +1860,7 @@ fn check_header(header: Header, private: HeaderPrivate, expect: &Expect) -> AnyR
         // Taking it would let the writer of this header make us drop pages
         // and reuse the ring over messages that were never read
         return Err(format!(
-            "it confirms message #{ack}, and only {} were sent; was this profile restored from an old copy?",
+            "it confirms message #{ack}, and only {} were sent; if this profile was put back from an older copy, `kast renew` with the contact's name mends that",
             expect.sent
         )
         .into());
@@ -1679,7 +1912,24 @@ fn check_header(header: Header, private: HeaderPrivate, expect: &Expect) -> AnyR
             (String::new(), first, header.left, check_listed(private))
         }
     };
+    let sized = |text: &str, bytes: usize| {
+        data_encoding::BASE64.decode(text.as_bytes()).is_ok_and(|raw| raw.len() == bytes)
+    };
+    if header.so.as_ref().is_some_and(|o| !is_public_key(&o.k) || !sized(&o.m, 1184)) {
+        return Err("the keys it offers are not keys".into());
+    }
+    let answers = |a: &KeyAnswer| {
+        (1..=MAX_HEADER_COUNT).contains(&a.e)
+            && [&a.o, &a.k, &a.r].iter().all(|k| is_public_key(k))
+            && sized(&a.c, 1088)
+    };
+    if header.se > MAX_HEADER_COUNT || header.sa.as_ref().is_some_and(|a| !answers(a)) {
+        return Err("what it says of its session cannot be used".into());
+    }
     Ok(PeerHeader {
+        epoch: header.se,
+        offer: header.so,
+        answer: header.sa,
         next: header.next,
         route,
         id,
@@ -1841,17 +2091,6 @@ struct GroupCtl {
     key: Option<String>,
 }
 
-/// A signed and encrypted message, as stored in the DHT.
-#[derive(Serialize, Deserialize)]
-struct Envelope {
-    /// Nonce, base64
-    n: String,
-    /// Signature over the plaintext, base64
-    s: String,
-    /// Ciphertext, base64
-    b: String,
-}
-
 /// A message sent over a private route.
 #[derive(Serialize, Deserialize)]
 struct Direct {
@@ -1860,55 +2099,48 @@ struct Direct {
     e: Envelope,
 }
 
-const DOMAIN: &[u8] = b"kast1";
-
-/// What a signature covers: the conversation and the plaintext.
-fn signed_data(conversation: &str, plain: &[u8]) -> Vec<u8> {
-    let mut data = Vec::with_capacity(DOMAIN.len() + conversation.len() + plain.len() + 2);
-    data.extend_from_slice(DOMAIN);
-    data.push(b'|');
-    data.extend_from_slice(conversation.as_bytes());
-    data.push(b'|');
-    data.extend_from_slice(plain);
-    data
-}
-
-/// Sign with our identity and encrypt for the peer's.
-fn seal(api: &VeilidAPI, contact: &Contact, plain: &[u8]) -> AnyResult<Envelope> {
-    let peer =
-        contact.peer_identity.as_deref().ok_or("the contact has not accepted the invite yet")?;
-    let peer = PublicKey::from_str(peer)?;
+/// Encrypt message `seq` with the next key of the conversation, and sign it.
+/// The contact has to be saved before the message leaves.
+fn seal(api: &VeilidAPI, contact: &mut Contact, seq: u64, plain: &[u8]) -> AnyResult<Envelope> {
     let own = KeyPair::from_str(&contact.identity)?;
+    let session =
+        contact.keys.sessions.first_mut().ok_or("the contact has not accepted the invite yet")?;
+    let mut env = session.seal(&Vld0(api), &contact.id, contact.side, seq, plain)?;
+    let text = env.signed_text(&contact.id, contact.side);
     let crypto = api.crypto()?;
     let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
-    let shared = cs.generate_shared_secret(&peer, &own.secret(), DOMAIN)?;
-    let sig = cs.sign(&own.key(), &own.secret(), &signed_data(&contact.id, plain))?;
-    let nonce = cs.random_nonce();
-    let body = cs.encrypt_aead(plain, &nonce, &shared, None)?;
-    let b64 = &data_encoding::BASE64;
-    Ok(Envelope {
-        n: b64.encode(nonce.as_ref()),
-        s: b64.encode(sig.value().as_ref()),
-        b: b64.encode(&body),
-    })
+    let sig = cs.sign(&own.key(), &own.secret(), text.as_bytes())?;
+    env.s = data_encoding::BASE64.encode(sig.value().as_ref());
+    Ok(env)
 }
 
-/// Decrypt and check the peer's signature.
-fn unseal(api: &VeilidAPI, contact: &Contact, env: &Envelope) -> AnyResult<Message> {
+/// Check the contact's signature, and decrypt. The key is gone afterwards.
+fn unseal(api: &VeilidAPI, contact: &mut Contact, env: &Envelope) -> AnyResult<Message> {
     let peer = contact.peer_identity.as_deref().ok_or("the contact's identity is not known yet")?;
     let peer = PublicKey::from_str(peer)?;
-    let own = KeyPair::from_str(&contact.identity)?;
-    let crypto = api.crypto()?;
-    let cs = crypto.get(CRYPTO_KIND_VLD0).ok_or("VLD0 crypto unavailable")?;
-    let shared = cs.generate_shared_secret(&peer, &own.secret(), DOMAIN)?;
-    let b64 = &data_encoding::BASE64;
-    let nonce = Nonce::new(&b64.decode(env.n.as_bytes())?);
-    let plain = cs.decrypt_aead(&b64.decode(env.b.as_bytes())?, &nonce, &shared, None)?;
-    let sig = Signature::new(CRYPTO_KIND_VLD0, BareSignature::new(&b64.decode(env.s.as_bytes())?));
-    if !cs.verify(&peer, &signed_data(&contact.id, &plain), &sig)? {
+    let side = 1 - contact.side;
+    let sig = data_encoding::BASE64.decode(env.s.as_bytes())?;
+    if sig.len() != 64 {
+        return Err("its signature is not one".into());
+    }
+    let sig = Signature::new(CRYPTO_KIND_VLD0, BareSignature::new(&sig));
+    let text = env.signed_text(&contact.id, side);
+    let real = Vld0(api).with(|cs| Ok(cs.verify(&peer, text.as_bytes(), &sig)?))?;
+    if !real {
         return Err("signature does not match the contact's identity".into());
     }
-    Ok(serde_json::from_slice(&plain)?)
+    let mut opened = Err("its session is not known here".into());
+    for session in contact.keys.sessions.iter_mut().filter(|s| s.epoch == env.e) {
+        opened = session.open(&Vld0(api), &contact.id, side, env);
+        if opened.is_ok() {
+            break;
+        }
+    }
+    let msg: Message = serde_json::from_slice(&opened?)?;
+    if msg.seq != env.q {
+        return Err("it has another number inside".into());
+    }
+    Ok(msg)
 }
 
 /// Short code both sides can compare to confirm nobody sits between them.
@@ -2041,6 +2273,26 @@ fn kem_public(seed_b64: &str) -> AnyResult<Vec<u8>> {
 /// Hex fingerprint without spaces, upper case, for comparing.
 /// Marks an ML-KEM public key sent as an ordinary message
 const KEM_PREFIX: &str = "kast-mlkem:";
+
+/// What carries a fresh secret to the holder of an ML-KEM-768 key, and the
+/// secret, from 32 random bytes.
+fn kem_encapsulate(public: &[u8], random: &[u8]) -> AnyResult<(Vec<u8>, Vec<u8>)> {
+    use ml_kem::kem::TryKeyInit;
+    let public = ml_kem::EncapsulationKey768::new_from_slice(public)
+        .map_err(|_| "the contact's ML-KEM key is not valid")?;
+    let random = ml_kem::B32::try_from(random).map_err(|_| "no randomness")?;
+    let (carried, secret) = public.encapsulate_deterministic(&random);
+    Ok((carried.to_vec(), secret.to_vec()))
+}
+
+fn kem_decapsulate(seed: &[u8], carried: &[u8]) -> AnyResult<Vec<u8>> {
+    use ml_kem::kem::Decapsulate;
+    let seed = ml_kem::Seed::try_from(seed).map_err(|_| "bad ML-KEM seed")?;
+    let secret = ml_kem::DecapsulationKey768::from_seed(seed)
+        .decapsulate_slice(carried)
+        .map_err(|_| "the ML-KEM ciphertext has the wrong size")?;
+    Ok(secret.to_vec())
+}
 
 /// A short stand-in for an ML-KEM public key: the first 16 bytes of its
 /// SHA-256, in groups of four hex digits, as the app shows it
@@ -2415,13 +2667,9 @@ fn seal_inner(node: &Node, contact: &Contact, conf: &ExtraConf, inner: &Inner) -
             (psk_key(node, &contact.id, secret)?, String::new())
         }
         "mlkem" => {
-            use ml_kem::kem::TryKeyInit;
             let peer = conf.peer_key.as_deref().ok_or("the contact's ML-KEM key is not set")?;
-            let peer = ml_kem::EncapsulationKey768::new_from_slice(&b64.decode(peer.as_bytes())?)
-                .map_err(|_| "the contact's ML-KEM key is not valid")?;
-            let random = cs.random_bytes(32);
-            let random = ml_kem::B32::try_from(random.as_slice()).map_err(|_| "no randomness")?;
-            let (ct, shared) = peer.encapsulate_deterministic(&random);
+            let peer = b64.decode(peer.as_bytes())?;
+            let (ct, shared) = kem_encapsulate(&peer, &cs.random_bytes(32))?;
             (kem_key(&node.api, &shared)?, b64.encode(&ct))
         }
         other => return Err(format!("unknown kind of extra encryption: {other}").into()),
@@ -2434,7 +2682,6 @@ fn seal_inner(node: &Node, contact: &Contact, conf: &ExtraConf, inner: &Inner) -
 /// Open a message's extra layer. Returns what it held and a note on what
 /// protected it.
 fn open_extra(node: &Node, contact: &Contact, seq: u64, x: &Extra) -> AnyResult<(Inner, String)> {
-    use ml_kem::kem::Decapsulate;
     let b64 = &data_encoding::BASE64;
     let conf = contact.extra.as_ref().filter(|c| c.kind == x.t).ok_or_else(|| {
         let kind: String = x.t.chars().take(16).collect();
@@ -2454,11 +2701,7 @@ fn open_extra(node: &Node, contact: &Contact, seq: u64, x: &Extra) -> AnyResult<
             "mlkem" => {
                 let seed = conf.kem_seed.as_deref().ok_or("our ML-KEM key is missing")?;
                 let seed = b64.decode(seed.as_bytes())?;
-                let seed =
-                    ml_kem::Seed::try_from(seed.as_slice()).map_err(|_| "bad ML-KEM seed")?;
-                let shared = ml_kem::DecapsulationKey768::from_seed(seed)
-                    .decapsulate_slice(&b64.decode(x.e.as_bytes())?)
-                    .map_err(|_| "the ML-KEM ciphertext has the wrong size")?;
+                let shared = kem_decapsulate(&seed, &b64.decode(x.e.as_bytes())?)?;
                 (kem_key(&node.api, &shared)?, "ML-KEM-768")
             }
             other => {
@@ -3498,7 +3741,7 @@ impl Node {
         let (side, slots) = (contact.side, contact.slots);
         let own = KeyPair::from_str(&contact.identity)?;
         let mut header = Header {
-            v: 4,
+            v: 6,
             next: contact.next_seq,
             route: route.map(|b| data_encoding::BASE64.encode(b)),
             id: own.key().to_string(),
@@ -3507,6 +3750,9 @@ impl Node {
             pages: contact.spill.pages.iter().map(|(p, r)| (*p, r.key.clone())).collect(),
             c: Some(next_header_count()),
             p: contact.peer_identity.clone().filter(|_| contact.own()),
+            se: contact.keys.epoch(),
+            so: contact.keys.offer.as_ref().map(|ours| ours.offer.clone()),
+            sa: contact.keys.answer.clone(),
             ..Default::default()
         };
         // Signed with the identity key: the record's writer key is not
@@ -3520,7 +3766,7 @@ impl Node {
             Ok(serde_json::to_vec(header)?)
         };
         let mut bytes = sign(&mut header)?;
-        if bytes.len() > max_value(slots) {
+        if bytes.len() > max_header(slots, contact.own()) {
             // Better reachable through the DHT only than not at all
             status("route too large to publish; the contact will use the DHT");
             header.route = None;
@@ -3960,12 +4206,12 @@ impl Node {
             relay: None,
             relay_asked: None,
             invites: Vec::new(),
+            keys: Keys::new(&self.api)?,
         };
         let invite = Invite {
-            v: 2,
+            v: INVITE_KIND,
             id,
             k: contact.record.clone(),
-            w: None,
             hw: Some(member.to_string()),
             n: slots,
             s: contact.invite_secret.clone(),
@@ -3994,80 +4240,14 @@ impl Node {
             self.rc.open_dht_record(key.clone(), Some(writer.clone()), None).await
         })
         .await?;
-        if invite.v == 2 {
-            // Open with a key of ours, but the inviter's record
-            self.opened.lock().unwrap().insert(key.opaque(), Held::Theirs);
-            let done = self.join_own(name, invite, &key, &member, opened.ref_schema()).await;
-            self.close_opened().await;
-            return done;
-        }
-        self.created(&key);
-        let done = self.join(name, invite, &key, &member, opened.ref_schema()).await;
+        // Open with a key of ours, but the inviter's record
+        self.opened.lock().unwrap().insert(key.opaque(), Held::Theirs);
+        let done = self.join_own(name, invite, &key, &member, opened.ref_schema()).await;
         self.close_opened().await;
         done
     }
 
-    /// The rest of `accept`, with the conversation's record open.
-    async fn join(
-        &mut self,
-        name: &str,
-        invite: Invite,
-        key: &RecordKey,
-        member: &BareMemberId,
-        schema: &DHTSchema,
-    ) -> AnyResult<()> {
-        check_layout(schema, member, invite.n, false)?;
-        // The inviter's side can only be written with the record owner's key,
-        // so the identity found there is the inviter's
-        let header = retry("read inviter header", || async {
-            self.rc.get_dht_value(key.clone(), header_slot(0, invite.n), true).await
-        })
-        .await?
-        .ok_or("the invite is not on the network yet; try again shortly")?;
-        // We have sent nothing yet, so the inviter cannot have read anything
-        let expect = Expect { slots: invite.n, sent: 0, group: None };
-        let stored = header;
-        let header = peer_header(&self.api, stored.data(), &expect, None)
-            .map_err(|e| format!("the inviter's side of the conversation cannot be used: {e}"))?;
-        // Signed by the identity it names, if it is signed at all
-        let peer_header_count =
-            check_signature(&self.api, stored.data(), &invite.id, 0, &header.id, 0, false)
-                .map_err(|e| {
-                    format!("the inviter's side of the conversation cannot be used: {e}")
-                })?;
-        let contact = Contact {
-            id: invite.id,
-            record: invite.k,
-            writer: invite.w.unwrap_or_default(),
-            side: 1,
-            identity: Crypto::generate_keypair(CRYPTO_KIND_VLD0)?.to_string(),
-            peer_identity: Some(header.id),
-            next_seq: 1,
-            seen: Seen::default(),
-            slots: invite.n,
-            spill: Spill::default(),
-            acked: Seen::default(),
-            peer_header_count,
-            proto: 1,
-            peer_record: None,
-            hello_writer: None,
-            invite_secret: None,
-            joined: false,
-            invite_taken: false,
-            extra: None,
-            relay: None,
-            relay_asked: None,
-            invites: Vec::new(),
-        };
-        self.profile.contacts.insert(name.to_owned(), contact.clone());
-        self.save()?;
-        self.write_header(key, &contact, None).await?;
-        self.flush(key, "conversation").await;
-        Ok(())
-    }
-
-    /// The rest of `accept` for an invite of the second kind, with the
-    /// inviter's record open: we write to a record of our own. The inviter's
+    /// The rest of `accept`, with the inviter's record open: we write to a record of our own. The inviter's
     /// identity key is in the code, so nothing the network hands us stands
     /// in for it.
     async fn join_own(
@@ -4078,7 +4258,7 @@ impl Node {
         member: &BareMemberId,
         schema: &DHTSchema,
     ) -> AnyResult<()> {
-        check_layout(schema, member, invite.n, true)?;
+        check_layout(schema, member, invite.n)?;
         let stored = retry("read inviter header", || async {
             self.rc.get_dht_value(theirs.clone(), 0, true).await
         })
@@ -4098,6 +4278,7 @@ impl Node {
         if header.id != inviter {
             return Err("the inviter's side of the conversation is not the inviter's".into());
         }
+        let offer = header.offer.clone().ok_or("the inviter offers no keys to begin with")?;
         let peer_header_count =
             check_signature(&self.api, stored.data(), &invite.id, 0, &header.id, 0, true)
                 .map_err(useless)?;
@@ -4105,7 +4286,7 @@ impl Node {
             self.rc.create_dht_record(CRYPTO_KIND_VLD0, DHTSchema::dflt(invite.n)?, None).await?;
         let owner = desc.owner_keypair().ok_or("new record has no owner keypair")?;
         self.created(&desc.key());
-        let contact = Contact {
+        let mut contact = Contact {
             id: invite.id,
             record: desc.key().to_string(),
             writer: owner.to_string(),
@@ -4128,7 +4309,10 @@ impl Node {
             relay: None,
             relay_asked: None,
             invites: Vec::new(),
+            keys: Keys::new(&self.api)?,
         };
+        // From here on we can write: they follow once they read our header
+        contact.start_session(&self.api, &offer, header.epoch)?;
         self.profile.contacts.insert(name.to_owned(), contact.clone());
         self.save()?;
         // Our header first: the announcement names a record that has one
@@ -4197,6 +4381,13 @@ impl Chat {
         if !SLOTS.contains(&contact.slots) || contact.next_seq == 0 || contact.side > 1 {
             return Err(format!(
                 "the conversation with {name} is not usable as it is stored; ask for a new invite"
+            )
+            .into());
+        }
+        if contact.keys.offer.is_none() {
+            return Err(format!(
+                "the conversation with {name} was made by an earlier version of Kast: \
+                 start again with a new invite"
             )
             .into());
         }
@@ -4610,6 +4801,7 @@ impl Chat {
             return Ok(());
         }
         self.contact.seen.insert(msg.seq);
+        self.contact.keys.tidy(self.contact.seen.floor);
         if let Some(ctl) = &msg.r {
             self.take_relay(ctl);
             return self.save();
@@ -4752,6 +4944,16 @@ impl Chat {
         }
 
         self.contact.acked.raise(header.ack);
+        if self.contact.agree_keys(&self.node.api, &header)? {
+            status("new keys agreed on");
+            self.save()?;
+            self.write_header().await?;
+        }
+        if self.contact.keys.answer.is_some() && self.contact.keys.sessions.len() == 1 {
+            // They have yet to follow into the session: nothing they wrote
+            // so far can be read, and they write it again when they do
+            return Ok(());
+        }
         // Only what the contact still keeps is fetched; the rest is counted
         // as lost below, without going through the numbers one by one
         let wanted = header.wanted(&self.contact.seen, slots);
@@ -4765,6 +4967,7 @@ impl Chat {
         let lost = header.settle(&mut self.contact.seen, slots);
         if lost > 0 {
             status(format!("{lost} older messages are no longer available"));
+            self.contact.keys.tidy(self.contact.seen.floor);
             self.save()?;
         }
         self.publish_ack().await?;
@@ -4775,18 +4978,22 @@ impl Chat {
     /// Open one message read from the peer's side of the record and deliver it.
     fn take_stored(&mut self, seq: u64, value: Option<ValueData>) -> AnyResult<()> {
         let Some(value) = value else { return Ok(()) };
-        let opened = serde_json::from_slice::<Envelope>(value.data())
-            .map_err(Into::into)
-            .and_then(|env| unseal(&self.node.api, &self.contact, &env));
+        let opened = match serde_json::from_slice::<Envelope>(value.data()) {
+            // The slot can hold another message; a later sync will retry
+            Ok(env) if env.q != seq || self.contact.seen.contains(seq) => return Ok(()),
+            Ok(env) => unseal(&self.node.api, &mut self.contact, &env),
+            Err(e) => Err(e.into()),
+        };
         match opened {
-            Ok(msg) if msg.seq == seq => self.deliver(&msg, "dht")?,
-            // The slot holds an older or newer message; a later sync will retry
-            Ok(_) => {}
+            Ok(msg) => self.deliver(&msg, "dht")?,
+            // They write it again once they follow into the session we started
+            Err(_) if self.contact.keys.answer.is_some() => {}
             Err(e) => {
                 // Counted as received: a message that can never be read must
                 // not be fetched again for ever, nor hold back the ones after
                 status(format!("unreadable message #{seq}: {e}"));
                 self.contact.seen.insert(seq);
+                self.contact.keys.tidy(self.contact.seen.floor);
                 self.save()?;
             }
         }
@@ -4812,6 +5019,56 @@ impl Chat {
             return Err(format!("you have not sent a message #{target}").into());
         }
         self.send_full("", None, None, Some(target)).await
+    }
+
+    /// Forget the keys of this conversation, and start a session anew.
+    async fn renew(&mut self) -> AnyResult<()> {
+        if self.contact.peer_identity.is_none() {
+            return Err("the contact has not accepted the invite yet".into());
+        }
+        self.catch_up_own().await?;
+        self.contact.keys = Keys::new(&self.node.api)?;
+        self.save()?;
+        self.sync().await?;
+        if self.contact.keys.sessions.is_empty() {
+            return Err("the contact's keys cannot be read right now: try again later".into());
+        }
+        Ok(())
+    }
+
+    /// Go on from the number our messages had reached, as far as the network
+    /// tells: an older copy of the profile does not know what was sent since.
+    async fn catch_up_own(&mut self) -> AnyResult<()> {
+        let mut found = Vec::new();
+        let ours = self.key.clone();
+        let theirs = self.in_key.clone().ok_or("the contact has not accepted the invite yet")?;
+        for (key, side) in [(ours, self.contact.side), (theirs, self.peer_side())] {
+            let subkey = self.contact.base(side);
+            let stored = retry("read header", || async {
+                self.node.rc.get_dht_value(key.clone(), subkey, true).await
+            })
+            .await?;
+            let Some(stored) = stored else { continue };
+            let id = if side == self.contact.side {
+                KeyPair::from_str(&self.contact.identity)?.key().to_string()
+            } else {
+                self.contact.peer_identity.clone().ok_or("the contact is not known yet")?
+            };
+            // Only what its writer signed: others can write the record
+            let (api, own) = (&self.node.api, self.contact.own());
+            match check_signature(api, stored.data(), &self.contact.id, side, &id, 0, own) {
+                Ok(_) => found.push((side, serde_json::from_slice::<Header>(stored.data())?)),
+                Err(e) => status(format!("a header on the network is not used: {e}")),
+            }
+        }
+        let had = self.contact.next_seq;
+        for (side, header) in found {
+            carry_on(&mut self.contact, side, &header);
+        }
+        if self.contact.next_seq > had {
+            status(format!("carrying on from message #{}", self.contact.next_seq));
+        }
+        Ok(())
     }
 
     /// Tell the contact our name and, optionally, our picture.
@@ -4933,7 +5190,9 @@ impl Chat {
             }
             _ => msg,
         };
-        let env = seal(&self.node.api, &self.contact, &serde_json::to_vec(&msg)?)?;
+        // On a copy, whose keys are taken over once the message is sure to go
+        let mut sealing = self.contact.clone();
+        let env = seal(&self.node.api, &mut sealing, seq, &serde_json::to_vec(&msg)?)?;
         let bytes = serde_json::to_vec(&env)?;
         let slots = self.contact.slots;
         if bytes.len() > max_value(slots) {
@@ -4947,6 +5206,7 @@ impl Chat {
         let acked = self.contact.acked.floor;
         let extra = self.node.place(&mut self.contact.spill, seq, slots, acked).await?;
         self.contact.next_seq = seq + 1;
+        self.contact.keys = sealing.keys;
         self.save()?;
 
         // Fast path: runs in the background so a dead route cannot delay the DHT write
@@ -5014,15 +5274,19 @@ impl Chat {
                     return Ok(());
                 }
                 match serde_json::from_slice::<Direct>(call.message()) {
+                    // Its number is the contact's to choose: one far from what
+                    // was received is not kept from here
+                    Ok(d) if d.c == self.contact.id && !self.contact.seen.near(d.e.q) => {
+                        self.node.once(
+                            "a message that came over a route is numbered far ahead of what \
+                             was received: left for the read of the DHT"
+                                .into(),
+                        )
+                    }
+                    // Read from the DHT already
+                    Ok(d) if d.c == self.contact.id && self.contact.seen.contains(d.e.q) => {}
                     Ok(d) if d.c == self.contact.id => {
-                        match unseal(&self.node.api, &self.contact, &d.e) {
-                            // Its number is the contact's to choose: one far
-                            // from what was received is not kept from here
-                            Ok(msg) if !self.contact.seen.near(msg.seq) => self.node.once(
-                                "a message that came over a route is numbered far ahead of what \
-                                 was received: left for the read of the DHT"
-                                    .into(),
-                            ),
+                        match unseal(&self.node.api, &mut self.contact, &d.e) {
                             Ok(msg) => {
                                 self.deliver(&msg, "route")?;
                                 self.process_ctl().await?;
@@ -5742,6 +6006,14 @@ async fn run() -> AnyResult<()> {
             }
             Err(e) => Err(e),
         },
+        Command::Renew { name } => match Chat::open(node, name).await {
+            Ok(mut chat) => {
+                let r = chat.renew().await;
+                chat.close().await.shutdown().await;
+                r
+            }
+            Err(e) => Err(e),
+        },
         Command::Unsend { name, seq } => match Chat::open(node, name).await {
             Ok(mut chat) => {
                 let r = chat.unsend(*seq).await;
@@ -6057,6 +6329,7 @@ mod tests {
         for slots in [8u16, 32, 128, 512] {
             assert!(2 * slots as usize * (max_value(slots) + VALUE_OVERHEAD) <= 1_048_576);
             assert!(slots as usize * (max_value_single(slots) + VALUE_OVERHEAD) <= 1_048_576);
+            assert!((slots as usize + 1) * (max_header(slots, true) + VALUE_OVERHEAD) <= 1_048_576);
         }
         const { assert!(MEDIA_CHUNKS * (MEDIA_CHUNK + VALUE_OVERHEAD) <= 1_048_576) };
     }
@@ -7116,8 +7389,10 @@ mod header_tests {
         let code = |invite: serde_json::Value| {
             data_encoding::BASE64URL_NOPAD.encode(invite.to_string().as_bytes())
         };
-        let plain =
-            || json!({"id": "Zm9vYmFyYmF6cXV4", "k": record(1), "w": writer.to_string(), "n": 128});
+        let plain = || {
+            json!({"v": 3, "id": "Zm9vYmFyYmF6cXV4", "k": record(1), "hw": writer.to_string(), "n": 128,
+                "i": identity(), "s": data_encoding::BASE64.encode(&[7; 32])})
+        };
         let with = |field: &str, value: serde_json::Value| {
             let mut invite = plain();
             invite[field] = value;
@@ -7152,7 +7427,17 @@ mod header_tests {
             assert!(check_code(&profile, &with("k", k.clone())).is_err(), "{k}");
         }
         for w in [json!(""), json!("x"), json!(writer.key().to_string()), json!(null)] {
-            assert!(check_code(&profile, &with("w", w.clone())).is_err(), "{w}");
+            assert!(check_code(&profile, &with("hw", w.clone())).is_err(), "{w}");
+        }
+        for (field, value) in
+            [("s", json!("AAAA")), ("s", json!(null)), ("i", json!("x")), ("i", json!(null))]
+        {
+            assert!(check_code(&profile, &with(field, value.clone())).is_err(), "{field} {value}");
+        }
+        // Of another version, and which way it differs is said
+        for (v, said) in [(1, "earlier"), (2, "earlier"), (4, "later"), (0, "not a valid")] {
+            let refused = check_code(&profile, &with("v", json!(v))).err().unwrap().to_string();
+            assert!(refused.contains(said), "{v}: {refused}");
         }
         for text in ["", "hello", "!!!", "e30", &"A".repeat(MAX_INVITE_CODE + 4)] {
             assert!(check_code(&profile, text).is_err(), "{text:.20}");
@@ -7458,32 +7743,27 @@ mod invite_tests {
         let other = node.api.generate_member_id(&other.key()).unwrap().value();
         let entry = |who: &BareMemberId, m_cnt| DHTSchemaSMPLMember { m_key: who.clone(), m_cnt };
         let smpl = |o_cnt, m_cnt| DHTSchema::smpl(o_cnt, vec![entry(&member, m_cnt)]).unwrap();
-        assert!(check_layout(&smpl(128, 128), &member, 128, false).is_ok());
-        assert!(check_layout(&smpl(32, 32), &member, 32, false).is_ok());
+        assert!(check_layout(&smpl(128, 1), &member, 128).is_ok());
+        assert!(check_layout(&smpl(32, 1), &member, 32).is_ok());
         // Fewer subkeys than the invite says, or more, on either side
-        for (o_cnt, m_cnt, said) in [(128, 128, 32), (4, 4, 128), (128, 4, 128), (4, 128, 128)] {
-            assert!(check_layout(&smpl(o_cnt, m_cnt), &member, said, false).is_err());
+        for (o_cnt, m_cnt, said) in [(128, 1, 32), (4, 1, 128), (128, 128, 128), (128, 2, 128)] {
+            assert!(check_layout(&smpl(o_cnt, m_cnt), &member, said).is_err());
         }
         // One writer only, a writer who is not us, or a third one
-        assert!(check_layout(&DHTSchema::dflt(256).unwrap(), &member, 128, false).is_err());
-        assert!(check_layout(&smpl(128, 128), &other, 128, false).is_err());
-        // Where the invited side has a record of its own, the other writer
-        // has one subkey, and no more
-        assert!(check_layout(&smpl(128, 1), &member, 128, true).is_ok());
-        assert!(check_layout(&smpl(128, 128), &member, 128, true).is_err());
-        assert!(check_layout(&smpl(128, 1), &member, 128, false).is_err());
-        assert!(check_layout(&smpl(128, 1), &other, 128, true).is_err());
-        let three = DHTSchema::smpl(128, vec![entry(&member, 128), entry(&other, 128)]).unwrap();
-        assert!(check_layout(&three, &member, 128, false).is_err());
+        assert!(check_layout(&DHTSchema::dflt(128).unwrap(), &member, 128).is_err());
+        assert!(check_layout(&smpl(128, 1), &other, 128).is_err());
+        let three = DHTSchema::smpl(128, vec![entry(&member, 1), entry(&other, 1)]).unwrap();
+        assert!(check_layout(&three, &member, 128).is_err());
 
         // Through `accept`: a record of four subkeys a side, and an invite
         // that says 128. Nothing is kept of it.
-        let desc = node.rc.create_dht_record(CRYPTO_KIND_VLD0, smpl(4, 4), None).await.unwrap();
+        let desc = node.rc.create_dht_record(CRYPTO_KIND_VLD0, smpl(4, 1), None).await.unwrap();
         node.rc.close_dht_record(desc.key()).await.unwrap();
         let code = |n: u32| {
             let invite = serde_json::json!({
-                "id": "Zm9vYmFyYmF6cXV4", "k": desc.key().to_string(), "w": writer.to_string(),
-                "n": n,
+                "v": 3, "id": "Zm9vYmFyYmF6cXV4", "k": desc.key().to_string(),
+                "hw": writer.to_string(), "n": n, "i": writer.key().to_string(),
+                "s": data_encoding::BASE64.encode(&[7; 32]),
             });
             data_encoding::BASE64URL_NOPAD.encode(invite.to_string().as_bytes())
         };
@@ -7706,17 +7986,25 @@ mod layer_tests {
             }))
             .unwrap()
         };
-        let (mine, peer) = (side(&ours, &theirs), side(&theirs, &ours));
-        // As the contact sends them over a route, signed and sealed
-        let numbers = [1, 3, 1 + ROUTE_AHEAD, 2 + ROUTE_AHEAD, 5000, 1 << 40, MAX_SEQ, 2];
-        let calls: Vec<VeilidUpdate> = numbers
-            .iter()
-            .map(|&seq| {
-                let plain = serde_json::to_vec(&message(seq, "hello")).unwrap();
-                let e = seal(&node.api, &peer, &plain).unwrap();
+        let (mut mine, mut peer) = (side(&ours, &theirs), side(&theirs, &ours));
+        peer.side = 1;
+        key_tests::acquaint(&node.api, &mut mine, &mut peer);
+        // As the contact sends them over a route, sealed and signed
+        let mut sealed = |seq: u64| {
+            let plain = serde_json::to_vec(&message(seq, "hello")).unwrap();
+            seal(&node.api, &mut peer, seq, &plain).unwrap()
+        };
+        let (one, two, three) = (sealed(1), sealed(2), sealed(3));
+        let ahead = sealed(1 + ROUTE_AHEAD);
+        // Looked at for its number before anything else
+        let far = |q: u64| Envelope { q, ..ahead.clone() };
+        let numbers = [2 + ROUTE_AHEAD, 5000, 1 << 40, MAX_SEQ].map(far);
+        let sent = [one.clone(), three, ahead.clone()].into_iter().chain(numbers).chain([two, one]);
+        let calls: Vec<VeilidUpdate> = sent
+            .map(|e| {
+                let id = OperationId::new(e.q);
                 let direct = serde_json::to_vec(&Direct { c: "conv".into(), e }).unwrap();
-                let call = VeilidAppCall::new(None, None, direct, OperationId::new(seq));
-                VeilidUpdate::AppCall(Box::new(call))
+                VeilidUpdate::AppCall(Box::new(VeilidAppCall::new(None, None, direct, id)))
             })
             .collect();
         let key = node
@@ -8165,12 +8453,25 @@ mod signed_header_tests {
             Header { v: 4, next: 1, id: "VLD0:IIII".into(), c: Some(5), ..Default::default() };
         assert_eq!(header_signed_text("x", 0, &bare, false), "kast-h2|x|0|5|1|0||||VLD0:IIII");
         // Where each side has a record of its own: the app has these too
-        assert_eq!(header_signed_text("x", 0, &bare, true), "kast-h3|x|0|5|1|0||||VLD0:IIII|");
-        let named = Header { p: Some("VLD0:JJJJ".into()), ..header };
+        assert_eq!(header_signed_text("x", 0, &bare, true), "kast-h4|x|0|5|1|0||||VLD0:IIII||0||");
+        let named = Header {
+            p: Some("VLD0:JJJJ".into()),
+            se: 7,
+            so: Some(KeyOffer { k: "VLD0:KKKK".into(), m: "bQ==".into() }),
+            sa: Some(KeyAnswer {
+                e: 8,
+                o: "VLD0:OOOO".into(),
+                k: "VLD0:EEEE".into(),
+                r: "VLD0:RRRR".into(),
+                c: "Yw==".into(),
+            }),
+            ..header
+        };
         assert_eq!(
             header_signed_text("AbCdEf0123456789", 1, &named, true),
-            "kast-h3|AbCdEf0123456789|1|1766700000000|42|17|2|\
-             3=VLD0:PPPP:EEEE,10=VLD0:QQQQ:FFFF|cnQ=|VLD0:IIII|VLD0:JJJJ"
+            "kast-h4|AbCdEf0123456789|1|1766700000000|42|17|2|\
+             3=VLD0:PPPP:EEEE,10=VLD0:QQQQ:FFFF|cnQ=|VLD0:IIII|VLD0:JJJJ|7|VLD0:KKKK,bQ==|\
+             8,VLD0:OOOO,VLD0:EEEE,VLD0:RRRR,Yw=="
         );
         // Whom a header names is not signed where it is not read
         let named = Header { p: Some("VLD0:JJJJ".into()), ..bare };
@@ -8228,5 +8529,161 @@ mod signed_header_tests {
         let c = next_header_count();
         assert!(a < b && b < c);
         assert!(a >= now_ms() - 1000);
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The two sides of a conversation, as kept before either has keys.
+    fn two() -> (Contact, Contact) {
+        let ann = Crypto::generate_keypair(CRYPTO_KIND_VLD0).unwrap();
+        let ben = Crypto::generate_keypair(CRYPTO_KIND_VLD0).unwrap();
+        let side = |side: u8, own: &KeyPair, peer: &KeyPair| -> Contact {
+            serde_json::from_value(json!({
+                "id": "conv", "record": "", "writer": "", "side": side, "next_seq": 1, "proto": 2,
+                "slots": 128, "identity": own.to_string(), "peer_identity": peer.key().to_string(),
+            }))
+            .unwrap()
+        };
+        (side(0, &ann, &ben), side(1, &ben, &ann))
+    }
+
+    /// What the other side reads in a contact's header.
+    fn header(contact: &Contact) -> PeerHeader {
+        let header = json!({
+            "v": 6, "next": 1, "id": contact.peer_identity, "se": contact.keys.epoch(),
+            "so": contact.keys.offer.as_ref().map(|o| o.offer.clone()),
+            "sa": contact.keys.answer.clone(),
+        });
+        let header: Header = serde_json::from_value(header).unwrap();
+        let expect = Expect { slots: 128, sent: 0, group: None };
+        check_header(header, HeaderPrivate::default(), &expect).unwrap()
+    }
+
+    /// Give two sides keys, as an invite and its acceptance do.
+    pub(super) fn acquaint(api: &VeilidAPI, ann: &mut Contact, ben: &mut Contact) {
+        ann.keys = Keys::new(api).unwrap();
+        ben.keys = Keys::new(api).unwrap();
+        ben.start_session(api, header(ann).offer.as_ref().unwrap(), 0).unwrap();
+        assert!(ann.agree_keys(api, &header(ben)).unwrap());
+        assert!(!ben.agree_keys(api, &header(ann)).unwrap());
+        assert!(ben.keys.answer.is_none());
+    }
+
+    fn said(api: &VeilidAPI, from: &mut Contact, to: &mut Contact, seq: u64) -> AnyResult<()> {
+        let plain = json!({"seq": seq, "ts": 1, "text": format!("#{seq}")}).to_string();
+        let env = seal(api, from, seq, plain.as_bytes())?;
+        assert_eq!(unseal(api, to, &env)?.text, format!("#{seq}"));
+        Ok(())
+    }
+
+    /// Let each read the other's header until neither changes its keys.
+    fn settle(api: &VeilidAPI, a: &mut Contact, b: &mut Contact) {
+        for _ in 0..6 {
+            let (of_a, of_b) = (header(a), header(b));
+            let changed = a.agree_keys(api, &of_b).unwrap() | b.agree_keys(api, &of_a).unwrap();
+            if !changed && a.keys.answer.is_none() && b.keys.answer.is_none() {
+                assert_eq!(a.keys.epoch(), b.keys.epoch());
+                return;
+            }
+        }
+        panic!("they never agree");
+    }
+
+    #[test]
+    fn an_older_copy_goes_on_from_where_the_network_says() {
+        let (mut ann, _) = two();
+        let page = |key: &str, owner: &str| PageRec { key: key.into(), owner: owner.into() };
+        ann.next_seq = 130;
+        ann.spill.main = Some(0);
+        ann.spill.pages.insert(1, page("one", "owner"));
+        let header = Header {
+            next: 390,
+            main: Some(0),
+            pages: [(1, "one"), (2, "two"), (3, "three")].map(|(p, k)| (p, k.into())).into(),
+            ..Default::default()
+        };
+        carry_on(&mut ann, 0, &header);
+        assert_eq!(ann.next_seq, 390);
+        let kept: Vec<_> =
+            ann.spill.pages.iter().map(|(p, r)| (*p, r.key.as_str(), r.owner.as_str())).collect();
+        // The page in use is ours to write only with its keys
+        assert_eq!(kept, [(1, "one", "owner"), (2, "two", "")]);
+        // Never back, and at least past what the contact has read
+        carry_on(&mut ann, 0, &Header { next: 5, ..Default::default() });
+        carry_on(&mut ann, 1, &Header { next: 900, ack: 388, ..Default::default() });
+        assert_eq!(ann.next_seq, 390);
+        carry_on(&mut ann, 1, &Header { ack: 395, ..Default::default() });
+        assert_eq!((ann.next_seq, ann.spill.pages.len()), (396, 2));
+        carry_on(&mut ann, 1, &Header { ack: u64::MAX, ..Default::default() });
+        assert_eq!(ann.next_seq, 396);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_sides_agree_on_keys_and_agree_again() {
+        let (node, dir) = record_tests::offline("keys").await;
+        let api = &node.api;
+        let (mut ann, mut ben) = two();
+        assert!(seal(api, &mut ann, 1, b"{}").is_err());
+        acquaint(api, &mut ann, &mut ben);
+        // Either can write first, and the offer that was used is gone
+        said(api, &mut ann, &mut ben, 1).unwrap();
+        said(api, &mut ben, &mut ann, 1).unwrap();
+        said(api, &mut ann, &mut ben, 2).unwrap();
+        let first = header(&ann).offer;
+        settle(api, &mut ann, &mut ben);
+        assert_eq!(header(&ann).offer, first);
+
+        // Kept and read back as the profile is
+        ann = serde_json::from_str(&serde_json::to_string(&ann).unwrap()).unwrap();
+        said(api, &mut ben, &mut ann, 2).unwrap();
+
+        // Someone else's signature, and a message changed on the way
+        let plain = br##"{"seq":3,"ts":1,"text":"#3"}"##;
+        let env = seal(api, &mut ben, 3, plain).unwrap();
+        let mut forged = env.clone();
+        forged.f = 1;
+        forged.q = 4;
+        assert!(unseal(api, &mut ann, &forged).unwrap_err().to_string().contains("signature"));
+        let other = Crypto::generate_keypair(CRYPTO_KIND_VLD0).unwrap();
+        let mut stranger = ben.clone();
+        stranger.identity = other.to_string();
+        let forged = seal(api, &mut stranger, 4, plain).unwrap();
+        assert!(unseal(api, &mut ann, &forged).unwrap_err().to_string().contains("signature"));
+        // One whose number inside is not the one outside
+        let odd = seal(api, &mut ben.clone(), 4, plain).unwrap();
+        assert!(unseal(api, &mut ann.clone(), &odd).unwrap_err().to_string().contains("number"));
+        // Still on its way when ben loses his keys
+        ben.keys = Keys::new(api).unwrap();
+        assert!(ben.agree_keys(api, &header(&ann)).unwrap());
+        said(api, &mut ben, &mut ann.clone(), 4).unwrap_err();
+        assert!(ann.agree_keys(api, &header(&ben)).unwrap());
+        assert_eq!(unseal(api, &mut ann, &env).unwrap().text, "#3");
+        said(api, &mut ben, &mut ann, 5).unwrap();
+        said(api, &mut ann, &mut ben, 3).unwrap();
+        settle(api, &mut ann, &mut ben);
+
+        // Both lose them, and each answers an offer the other no longer has
+        let (of_ann, of_ben) = (header(&ann), header(&ben));
+        ann.keys = Keys::new(api).unwrap();
+        ben.keys = Keys::new(api).unwrap();
+        ann.agree_keys(api, &of_ben).unwrap();
+        ben.agree_keys(api, &of_ann).unwrap();
+        settle(api, &mut ann, &mut ben);
+        said(api, &mut ann, &mut ben, 10).unwrap();
+        said(api, &mut ben, &mut ann, 10).unwrap();
+
+        // Both start a session with the other's fresh offer at one time
+        ann.keys = Keys::new(api).unwrap();
+        ben.keys = Keys::new(api).unwrap();
+        settle(api, &mut ann, &mut ben);
+        said(api, &mut ben, &mut ann, 11).unwrap();
+        said(api, &mut ann, &mut ben, 11).unwrap();
+
+        node.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

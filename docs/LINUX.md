@@ -21,6 +21,7 @@ Build it with `cargo build`, then:
 ./target/debug/kast -p bob relay alice accept             # or decline; `off` stops it, no argument shows it
 ./target/debug/kast -p alice send bob --file report.pdf   # any file up to 8 MiB, under its own name
 ./target/debug/kast -p alice unsend bob 12                # ask bob's client to remove your message #12
+./target/debug/kast -p alice renew bob                    # agree on new keys, after putting alice's profile back from a copy
 ./target/debug/kast -p alice profile bob --as Alice --picture me.jpg   # tell bob your name and picture
 ```
 
@@ -43,6 +44,12 @@ with that contact.
 
 Commands that change a profile run one at a time (`profile.lock`): while
 `chat` is open, `send` and other such commands on the same profile are refused.
+
+Each message has a key of its own, and the profile moves on with every one.
+A profile put back from an older copy is therefore behind: run `renew` for
+each contact before anything else. It carries on from the message number the
+network shows and agrees on new keys. Messages that had been read after the
+copy was made cannot be read again, and are reported as unreadable.
 
 A relay's address must be `http://` or `https://` with a host and no user name,
 query or fragment. A relay a contact proposes waits for your `accept` or

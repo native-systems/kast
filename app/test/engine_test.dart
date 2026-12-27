@@ -11,20 +11,25 @@ import 'package:kast_app/group_move.dart';
 import 'package:kast_app/wire.dart';
 import 'package:veilid/veilid.dart';
 
+import 'session_fixture.dart';
+
 /// A record key that is well formed, different for each [i]
 String rk(int i) => 'VLD0:${i.toString().padLeft(42, 'A')}A';
 
 final _secret = 's' * 43;
 
-Conversation contact(String name, int i) => Conversation(
-  name: name,
-  id: 'conv-$i',
-  record: '${rk(i)}:$_secret',
-  writer: 'VLD0:${'w' * 43}:$_secret',
-  side: 0,
-  identity: 'VLD0:${'i' * 42}A:$_secret',
-  slots: 128,
-)..peerIdentity = 'VLD0:${'p' * 42}A';
+Conversation contact(String name, int i) =>
+    Conversation(
+        name: name,
+        id: 'conv-$i',
+        record: '${rk(i)}:$_secret',
+        writer: 'VLD0:${'w' * 43}:$_secret',
+        side: 0,
+        identity: 'VLD0:${'i' * 42}A:$_secret',
+        slots: 128,
+      )
+      ..peerIdentity = 'VLD0:${'p' * 42}A'
+      ..session = anySession();
 
 /// A group with id [gid] whose own head record is [own] and whose creator's
 /// is [admin]

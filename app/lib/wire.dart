@@ -14,6 +14,8 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'extra_layer.dart' show kemCiphertextLength, kemPublicLength;
+import 'ratchet.dart' show KeyAnswer, KeyOffer, SealedMessage;
 import 'relay.dart' show inRelay, isBlobId;
 
 /// Something from the network is not what the protocol says it is
@@ -460,6 +462,9 @@ class PeerHeader extends Outbox {
     this.count,
     this.signature,
     this.pinned,
+    this.epoch,
+    this.offer,
+    this.answer,
   ) : super(next: box.next, main: box.main, pages: box.pages);
 
   /// [per] is how many messages the record's ring holds, [sent] the number
@@ -504,6 +509,29 @@ class PeerHeader extends Outbox {
       count,
       signature,
       pinned as String?,
+      _int(j, 'se', min: 0, max: maxHeaderCount, orElse: 0),
+      _offerOf(j['so']),
+      _answerOf(j['sa']),
+    );
+  }
+
+  static KeyOffer? _offerOf(Object? json) {
+    if (json == null) return null;
+    final j = _object(json, 'the offer of keys');
+    _bytes(j, 'm', length: kemPublicLength);
+    return KeyOffer(_publicKeyOf(j, 'k'), j['m'] as String);
+  }
+
+  static KeyAnswer? _answerOf(Object? json) {
+    if (json == null) return null;
+    final j = _object(json, 'the answer to our keys');
+    _bytes(j, 'c', length: kemCiphertextLength);
+    return KeyAnswer(
+      epoch: _int(j, 'e', min: 1, max: maxHeaderCount),
+      offer: _publicKeyOf(j, 'o'),
+      once: _publicKeyOf(j, 'k'),
+      first: _publicKeyOf(j, 'r'),
+      carried: j['c'] as String,
     );
   }
 
@@ -524,7 +552,18 @@ class PeerHeader extends Outbox {
         id: id,
         own: own,
         pinned: pinned,
+        epoch: epoch,
+        offer: offer,
+        answer: answer,
       );
+
+  /// The session the writer sends in, 0 before there is one
+  final int epoch;
+
+  /// One-time keys to start a session with the writer, and what they say of
+  /// a session they started with ours: see ratchet.dart
+  final KeyOffer? offer;
+  final KeyAnswer? answer;
 
   /// Whose identity key the writer takes for the other side's, in a
   /// conversation where each side has a record of its own; null while the
@@ -561,6 +600,10 @@ const maxHeaderCount = 1 << 50;
 /// with `main` empty when there is none, `pages` as `page=key` in rising
 /// order of page joined by commas, and `route` as published or empty. No
 /// field can contain the separator.
+///
+/// Where each side has a record of its own ([own]) the text starts with
+/// `kast-h4` and goes on with whom the writer takes for the other side, the
+/// session they send in, their offer of keys and their answer to ours.
 String headerSignedText({
   required String conversation,
   required int side,
@@ -573,10 +616,13 @@ String headerSignedText({
   required String id,
   bool own = false,
   String? pinned,
+  int epoch = 0,
+  KeyOffer? offer,
+  KeyAnswer? answer,
 }) {
   final listed = pages.keys.toList()..sort();
   return [
-    own ? 'kast-h3' : 'kast-h2',
+    own ? 'kast-h4' : 'kast-h2',
     conversation,
     side,
     count,
@@ -586,7 +632,7 @@ String headerSignedText({
     [for (final p in listed) '$p=${pages[p]}'].join(','),
     route ?? '',
     id,
-    if (own) pinned ?? '',
+    if (own) ...[pinned ?? '', epoch, offer?.text ?? '', answer?.text ?? ''],
   ].join('|');
 }
 
@@ -627,6 +673,14 @@ String groupHeaderText({
 
 /// The identity key in a conversation header, which is all that is read of
 /// an inviter's header before the conversation exists
+String _publicKeyOf(Map<String, dynamic> j, String key) {
+  final v = j[key];
+  if (v is! String || !isPublicKey(v)) {
+    throw WireError('"$key" is not a public key');
+  }
+  return v;
+}
+
 String peerIdentityOf(Map<String, dynamic> header) {
   final id = header['id'];
   if (id is! String || !isPublicKey(id)) {
@@ -868,25 +922,47 @@ class GroupHeader extends Outbox {
 
 // --------------------------------------------------------------- envelopes
 
-/// A one-to-one message as stored and sent: signed, then encrypted
+/// A one-to-one message as stored and sent: encrypted, then signed
 class Envelope {
-  Envelope(this.nonce, this.signature, this.body);
+  Envelope(this.message, this.signature);
 
   factory Envelope.parse(Object? json) {
     final j = _object(json, 'the message');
+    final seq = _int(j, 'q', min: 1, max: maxSeq);
     return Envelope(
-      _bytes(j, 'n', length: 24),
+      SealedMessage(
+        epoch: _int(j, 'e', min: 1, max: maxHeaderCount),
+        key: _publicKeyOf(j, 'k'),
+        first: _int(j, 'f', min: 1, max: seq),
+        seq: seq,
+        nonce: _bytes(j, 'n', length: 24),
+        body: _bytes(j, 'b'),
+      ),
       _bytes(j, 's', length: 64),
-      _bytes(j, 'b'),
     );
   }
 
   factory Envelope.decode(List<int> data) => Envelope.parse(_decode(data));
 
-  final Uint8List nonce;
+  Map<String, dynamic> toJson() => {
+    'e': message.epoch,
+    'k': message.key,
+    'f': message.first,
+    'q': message.seq,
+    'n': base64.encode(message.nonce),
+    's': base64.encode(signature),
+    'b': base64.encode(message.body),
+  };
+
+  final SealedMessage message;
+
+  /// The sender's identity key's signature over the message as encrypted
   final Uint8List signature;
-  final Uint8List body;
 }
+
+/// The most an [Envelope] adds to the encrypted message in base64: keys,
+/// numbers, nonce and signature, and the JSON around them
+const envelopeBytes = 256;
 
 /// What arrives over our route: a message of a conversation, or the
 /// question whether we are there
@@ -1795,19 +1871,14 @@ class WireMessage {
 
 /// What an invite code holds
 class InviteCode {
-  InviteCode(this.id, this.record, this.writer, this.slots)
-    : version = 1,
-      secret = null,
-      identity = null;
-
-  InviteCode.own(
+  InviteCode(
     this.id,
     this.record,
     this.writer,
     this.slots,
-    Uint8List this.secret,
-    String this.identity,
-  ) : version = 2;
+    this.secret,
+    this.identity,
+  );
 
   factory InviteCode.parse(String code) {
     final text = code.trim();
@@ -1825,31 +1896,22 @@ class InviteCode {
       throw const WireError('the invite names no conversation');
     }
     final version = _int(j, 'v', min: 1, max: 1 << 20, orElse: 1);
-    if (version > 2) {
+    if (version > _version) {
       throw const WireError('the invite is of a later version of Kast');
     }
-    // The key is named differently in the two kinds, so that an app from
-    // before the second finds none and says the code is not valid, instead
-    // of writing where the first kind's key wrote
-    final writer = j[version == 1 ? 'w' : 'hw'];
+    if (version < _version) {
+      throw const WireError('the invite is of an earlier version of Kast');
+    }
+    final writer = j['hw'];
     if (writer is! String || !isKeyPair(writer)) {
       throw const WireError('the invite holds no key to write with');
     }
     final record = _recordKeyOf(j, 'k');
-    if (version == 1) {
-      return InviteCode(
-        id,
-        record,
-        writer,
-        // A code from before the count travelled in it
-        _int(j, 'n', min: minSlots, max: maxSideSlots, orElse: 32),
-      );
-    }
     final identity = j['i'];
     if (identity is! String || !isPublicKey(identity)) {
       throw const WireError('the invite names nobody');
     }
-    return InviteCode.own(
+    return InviteCode(
       id,
       record,
       writer,
@@ -1859,7 +1921,10 @@ class InviteCode {
     );
   }
 
-  /// The code for an invite of the second kind
+  /// 3 since conversations have sessions: the two before it are not taken
+  static const _version = 3;
+
+  /// The code for an invite
   static String encode({
     required String id,
     required String record,
@@ -1871,7 +1936,7 @@ class InviteCode {
       .encode(
         utf8.encode(
           jsonEncode({
-            'v': 2,
+            'v': _version,
             'id': id,
             'k': record,
             'hw': writer,
@@ -1883,30 +1948,25 @@ class InviteCode {
       )
       .replaceAll('=', '');
 
-  /// 1: both sides write to the inviter's record, the invited one with a
-  /// key that is in the code. 2: the invited side has a record of its own,
-  /// and the key in the code only writes where that record is announced.
-  final int version;
-
   /// The conversation's id
   final String id;
 
   /// The inviter's record
   final String record;
 
-  /// The key pair in the code: version 1, what the invited side writes
-  /// with; version 2, what it announces itself with
+  /// The key pair in the code, which writes nothing but the place where the
+  /// invited side announces itself
   final String writer;
 
   /// Subkeys per side
   final int slots;
 
-  /// Version 2: what only the two who hold the code know. A relay opens the
-  /// record for a phone and learns the key to write with, but never this.
-  final Uint8List? secret;
+  /// What only the two who hold the code know. A relay opens the record for
+  /// a phone and learns the key to write with, but never this.
+  final Uint8List secret;
 
-  /// Version 2: the inviter's identity key
-  final String? identity;
+  /// The inviter's identity key
+  final String identity;
 }
 
 /// The text an invited side's announcement is signed and keyed over: the
