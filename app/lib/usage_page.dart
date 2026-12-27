@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'chat_engine.dart';
+import 'l10n.dart';
 import 'usage.dart';
 
 /// Settings → Data usage: what Kast has sent and received, by day
@@ -16,7 +17,15 @@ class UsagePage extends StatefulWidget {
 }
 
 class _UsagePageState extends State<UsagePage> {
-  static const _weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  static List<String> get _weekdays => [
+    tr.pgWeekdayMon,
+    tr.pgWeekdayTue,
+    tr.pgWeekdayWed,
+    tr.pgWeekdayThu,
+    tr.pgWeekdayFri,
+    tr.pgWeekdaySat,
+    tr.pgWeekdaySun,
+  ];
 
   Timer? _timer;
 
@@ -42,19 +51,16 @@ class _UsagePageState extends State<UsagePage> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Reset the count?'),
-        content: const Text(
-          'The totals on this page start again from zero. Nothing else '
-          'changes.',
-        ),
+        title: Text(tr.pgResetCountTitle),
+        content: Text(tr.pgResetCountBody),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
+            child: Text(tr.pgCancel),
           ),
           FilledButton(
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Reset'),
+            child: Text(tr.pgReset),
           ),
         ],
       ),
@@ -68,9 +74,9 @@ class _UsagePageState extends State<UsagePage> {
   /// "Received 1.2 MB · sent 300 kB", then what part was metered or relayed
   String _split(UsageDay d) {
     final lines = [
-      'Received ${usageBytes(d.received)} · sent ${usageBytes(d.sent)}',
-      if (d.metered > 0) '${usageBytes(d.metered)} on metered networks',
-      if (d.relay > 0) '${usageBytes(d.relay)} while using your relay',
+      tr.pgReceivedSent(usageBytes(d.received), usageBytes(d.sent)),
+      if (d.metered > 0) tr.pgOnMetered(usageBytes(d.metered)),
+      if (d.relay > 0) tr.pgWhileRelay(usageBytes(d.relay)),
     ];
     return lines.join('\n');
   }
@@ -99,7 +105,7 @@ class _UsagePageState extends State<UsagePage> {
     );
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Data usage')),
+      appBar: AppBar(title: Text(tr.pgDataUsage)),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.only(bottom: 24),
@@ -115,7 +121,7 @@ class _UsagePageState extends State<UsagePage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Today',
+                    tr.pgToday,
                     style: theme.textTheme.labelLarge?.copyWith(
                       color: scheme.onSecondaryContainer,
                     ),
@@ -138,12 +144,12 @@ class _UsagePageState extends State<UsagePage> {
                 ],
               ),
             ),
-            period('Last 7 days', usage.last(7, now)),
-            period('Last 30 days', usage.last(30, now)),
-            period('Last ${Usage.keepDays} days', usage.all),
+            period(tr.pgLastDays(7), usage.last(7, now)),
+            period(tr.pgLastDays(30), usage.last(30, now)),
+            period(tr.pgLastDays(Usage.keepDays), usage.all),
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 20, 24, 8),
-              child: Text('Day by day', style: theme.textTheme.titleSmall),
+              child: Text(tr.pgDayByDay, style: theme.textTheme.titleSmall),
             ),
             for (final (day, d) in week.reversed)
               Padding(
@@ -152,16 +158,21 @@ class _UsagePageState extends State<UsagePage> {
                   vertical: 6,
                 ),
                 child: Semantics(
-                  label:
-                      '${_weekdays[day.weekday - 1]} ${day.day}: '
-                      '${usageBytes(d.total)}',
+                  label: tr.pgWeekdayDayAmount(
+                    _weekdays[day.weekday - 1],
+                    day.day,
+                    usageBytes(d.total),
+                  ),
                   excludeSemantics: true,
                   child: Row(
                     children: [
                       SizedBox(
                         width: 64,
                         child: Text(
-                          '${_weekdays[day.weekday - 1]} ${day.day}',
+                          tr.pgWeekdayAndDay(
+                            _weekdays[day.weekday - 1],
+                            day.day,
+                          ),
                           style: theme.textTheme.bodyMedium,
                         ),
                       ),
@@ -192,11 +203,7 @@ class _UsagePageState extends State<UsagePage> {
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 20, 24, 8),
               child: Text(
-                'This is what Android counts for Kast: everything the app '
-                'sends and receives, pictures and calls included, on Wi-Fi '
-                'and on mobile data.'
-                '${since == null ? '' : ' Counted since $since.'} '
-                'The count stays on this phone.',
+                since == null ? tr.pgUsageAbout : tr.pgUsageAboutSince(since),
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: scheme.onSurfaceVariant,
                 ),
@@ -209,7 +216,7 @@ class _UsagePageState extends State<UsagePage> {
                 child: TextButton.icon(
                   onPressed: _reset,
                   icon: const Icon(Icons.restart_alt),
-                  label: const Text('Reset the count'),
+                  label: Text(tr.pgResetCount),
                 ),
               ),
             ),

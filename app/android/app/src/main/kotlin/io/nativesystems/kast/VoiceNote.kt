@@ -28,7 +28,7 @@ object VoiceNote {
     /** Start recording. Returns what prevents it, or null. */
     @Synchronized
     fun start(context: Context): String? {
-        if (recorder != null) return "Already recording"
+        if (recorder != null) return Texts.get(context, R.string.voice_already)
         stopPlaying()
         // Opus is half the size of AAC for speech; it needs Android 10
         val opus = Build.VERSION.SDK_INT >= 29
@@ -65,7 +65,7 @@ object VoiceNote {
         } catch (e: Exception) {
             try { made.release() } catch (_: Exception) {}
             file.delete()
-            return "The microphone could not be used"
+            return Texts.get(context, R.string.microphone_failed)
         }
         recorder = made
         recording = file

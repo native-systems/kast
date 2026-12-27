@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="channel_connection">الاتصال</string>
+    <string name="connected_title">‏Kast متصل</string>
+    <string name="connected_text">في انتظار الرسائل</string>
+    <string name="call_with">مكالمة مع %1$s</string>
+    <string name="call_a_contact">جهة اتصال</string>
+    <string name="call_return">انقر للعودة إلى المكالمة</string>
+    <string name="channel_metered">الشبكات ذات التعرفة المحدودة</string>
+    <string name="metered_title">تم إيقاف Kast مؤقتًا على شبكة ذات تعرفة محدودة</string>
+    <string name="metered_text">هل تريد استخدام هذه الشبكة لمواصلة تلقي الرسائل؟</string>
+    <string name="metered_use">استخدام هذه الشبكة</string>
+    <string name="metered_stay">إبقاء الإيقاف المؤقت</string>
+    <string name="call_needs_android_10">تتطلب المكالمات Android 10 أو إصدارًا أحدث</string>
+    <string name="call_no_constant_rate">لا يمكن لهذا الهاتف ترميز المكالمات بمعدل ثابت</string>
+    <string name="microphone_unavailable">الميكروفون غير متاح</string>
+    <string name="microphone_denied">غير مسموح لتطبيق Kast باستخدام الميكروفون</string>
+    <string name="call_cannot">لا يمكن لهذا الهاتف إجراء مكالمات: %1$s</string>
+    <string name="voice_not_in_call">غير متاح أثناء المكالمة</string>
+    <string name="voice_already">التسجيل جارٍ بالفعل</string>
+    <string name="microphone_failed">تعذّر استخدام الميكروفون</string>
+    <string name="file_too_large">الملف كبير جدًا: الحد الأقصى 8 MB</string>
+    <string name="file_unreadable">تعذّرت قراءة الملف</string>
+</resources>

@@ -16,6 +16,8 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'l10n.dart';
+
 const _native = MethodChannel('kast/native');
 
 /// Whether a host is a Tor hidden service, which only Tor can reach
@@ -63,14 +65,14 @@ class Tor {
       }
     } on PlatformException catch (e) {
       await stop();
-      throw SocketException('Tor could not be started: ${e.message}');
+      throw SocketException(tr.pgTorNotStarted('${e.message}'));
     } on MissingPluginException {
       await stop();
-      throw const SocketException('Tor is not part of this build');
+      throw SocketException(tr.pgTorNotInBuild);
     }
     final reached = progress.value ?? 0;
     await stop();
-    throw SocketException('Tor did not connect (stopped at $reached%)');
+    throw SocketException(tr.pgTorNoConnect(reached));
   }
 
   /// Stop Tor. The next connection that needs it starts it again.
@@ -134,7 +136,7 @@ Future<Socket> torConnect(String host, int port, {required bool tls}) async {
   } on SocketException {
     // Tor is gone: start it afresh the next time
     unawaited(Tor.stop());
-    throw const SocketException('Tor is not running');
+    throw SocketException(tr.pgTorNotRunning);
   }
   final reader = _Reader(socket);
   try {
@@ -143,7 +145,7 @@ Future<Socket> torConnect(String host, int port, {required bool tls}) async {
     socket.add([5, 1, 0]);
     final hello = await reader.take(2);
     if (hello[0] != 5 || hello[1] != 0) {
-      throw const SocketException('Tor did not accept the connection');
+      throw SocketException(tr.pgTorNotAccepted);
     }
     socket.add([5, 1, 0, 3, name.length, ...name, port >> 8, port & 0xff]);
     final head = await reader.take(4);
@@ -155,7 +157,7 @@ Future<Socket> torConnect(String host, int port, {required bool tls}) async {
       1 => 6,
       4 => 18,
       3 => (await reader.take(1))[0] + 2,
-      _ => throw const SocketException('Tor answered strangely'),
+      _ => throw SocketException(tr.pgTorStrange),
     };
     await reader.take(rest);
   } on Object {
@@ -168,11 +170,11 @@ Future<Socket> torConnect(String host, int port, {required bool tls}) async {
 }
 
 String _refusal(int code, String host) => switch (code) {
-  3 => 'Tor has no network',
-  4 => isOnion(host) ? 'Tor did not find $host' : 'Tor could not reach $host',
-  5 => '$host refused the connection',
-  6 => 'Tor timed out reaching $host',
-  _ => 'Tor could not connect to $host (code $code)',
+  3 => tr.pgTorNoNetwork,
+  4 => isOnion(host) ? tr.pgTorNotFound(host) : tr.pgTorUnreachable(host),
+  5 => tr.pgHostRefused(host),
+  6 => tr.pgTorTimedOut(host),
+  _ => tr.pgTorCode(host, code),
 };
 
 /// Reads exact numbers of bytes from a socket while a connection is being
@@ -185,7 +187,7 @@ class _Reader {
         _check();
       },
       onError: (Object e) => _fail(e),
-      onDone: () => _fail(const SocketException('Tor closed the connection')),
+      onDone: () => _fail(SocketException(tr.pgTorClosed)),
     );
   }
 
@@ -201,7 +203,7 @@ class _Reader {
     _check();
     return waiting.future.timeout(
       torConnectTimeout,
-      onTimeout: () => throw const SocketException('Tor did not answer'),
+      onTimeout: () => throw SocketException(tr.pgTorNoAnswer),
     );
   }
 

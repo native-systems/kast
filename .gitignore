@@ -19,3 +19,6 @@
 *.key
 key.properties
 *.env
+
+# Made from lib/l10n/*.arb at every build
+/app/lib/l10n/gen/

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'backup_page.dart';
 import 'chat_engine.dart';
+import 'l10n.dart';
 import 'logo.dart';
 
 /// The first thing a new user sees: a few words, then one idea per page for
@@ -31,28 +32,25 @@ class _WelcomePageState extends State<WelcomePage>
 
   /// Each page: an icon, the words in the text colour, the words in the
   /// accent colour, and a sentence. The first has no icon or sentence.
-  static const List<(IconData?, String, String, String?)> _pages = [
-    (null, 'Private\nmessages.', 'No accounts.\nNo servers.', null),
+  static List<(IconData?, String, String, String?)> get _pages => [
+    (null, tr.pgWelcomePrivate, tr.pgWelcomeNoServers, null),
     (
       Icons.hub_outlined,
-      'Straight',
-      'between\nphones.',
-      'Messages travel over Veilid, a network run by the people who use it. '
-          'No phone number: you add someone by showing them a code.',
+      tr.pgWelcomeStraight,
+      tr.pgWelcomeBetweenPhones,
+      tr.pgWelcomeVeilid,
     ),
     (
       Icons.lock_outline,
-      'Only those',
-      'you write to\ncan read.',
-      'Messages, pictures, voice messages, files and calls are encrypted '
-          'end to end.',
+      tr.pgWelcomeOnlyThose,
+      tr.pgWelcomeCanRead,
+      tr.pgWelcomeEncrypted,
     ),
     (
       Icons.schedule,
-      'You decide',
-      'when it\nconnects.',
-      'Messages wait in the network while you are away. Kast connects only '
-          'while it is open, unless you choose otherwise.',
+      tr.pgWelcomeYouDecide,
+      tr.pgWelcomeWhenConnects,
+      tr.pgWelcomeWaiting,
     ),
   ];
 
@@ -162,7 +160,7 @@ class _WelcomePageState extends State<WelcomePage>
                       Semantics(
                         button: true,
                         selected: i == current,
-                        label: 'Page ${i + 1} of ${_pages.length}',
+                        label: tr.pgPageOf(i + 1, _pages.length),
                         child: InkResponse(
                           radius: 20,
                           onTap: () => _go(i),
@@ -198,7 +196,7 @@ class _WelcomePageState extends State<WelcomePage>
                         foregroundColor: Colors.black,
                       ),
                       onPressed: widget.engine.setWelcomed,
-                      child: const Text('Get started'),
+                      child: Text(tr.pgGetStarted),
                     ),
                   ),
                 ),
@@ -207,7 +205,7 @@ class _WelcomePageState extends State<WelcomePage>
                   child: TextButton(
                     // A restored profile counts as welcomed
                     onPressed: () => restoreFlow(context, widget.engine),
-                    child: const Text('Restore from a backup'),
+                    child: Text(tr.pgRestoreFromBackup),
                   ),
                 ),
               ],
@@ -292,7 +290,7 @@ class _WelcomePageState extends State<WelcomePage>
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        'Swipe to see how',
+                        tr.pgSwipe,
                         style: theme.textTheme.titleSmall?.copyWith(
                           color: scheme.primary,
                         ),

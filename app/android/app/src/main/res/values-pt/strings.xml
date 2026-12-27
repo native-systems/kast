@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="channel_connection">Conexão</string>
+    <string name="connected_title">O Kast está conectado</string>
+    <string name="connected_text">Aguardando mensagens</string>
+    <string name="call_with">Ligação com %1$s</string>
+    <string name="call_a_contact">um contato</string>
+    <string name="call_return">Toque para voltar à ligação</string>
+    <string name="channel_metered">Redes limitadas</string>
+    <string name="metered_title">O Kast está pausado em uma rede limitada</string>
+    <string name="metered_text">Usar esta rede para continuar recebendo mensagens?</string>
+    <string name="metered_use">Usar esta rede</string>
+    <string name="metered_stay">Manter pausado</string>
+    <string name="call_needs_android_10">As ligações exigem o Android 10 ou mais recente</string>
+    <string name="call_no_constant_rate">Este smartphone não consegue codificar ligações a uma taxa constante</string>
+    <string name="microphone_unavailable">O microfone não está disponível</string>
+    <string name="microphone_denied">O Kast não tem permissão para usar o microfone</string>
+    <string name="call_cannot">Este smartphone não pode fazer ligações: %1$s</string>
+    <string name="voice_not_in_call">Indisponível durante uma ligação</string>
+    <string name="voice_already">Já está gravando</string>
+    <string name="microphone_failed">Não foi possível usar o microfone</string>
+    <string name="file_too_large">O arquivo é muito grande: máximo de 8 MB</string>
+    <string name="file_unreadable">Não foi possível ler o arquivo</string>
+</resources>

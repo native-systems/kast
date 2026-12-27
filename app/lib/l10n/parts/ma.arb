@@ -1,0 +1,555 @@
+{
+  "maBuiltAt": "built {time}",
+  "@maBuiltAt": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "maVersion": "Version {version}",
+  "@maVersion": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "maSomethingWrong": "Something went wrong: {error}",
+  "@maSomethingWrong": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "maUsePictureSent": "Use the picture {name} sent",
+  "@maUsePictureSent": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "maShowingPictureSent": "Showing the picture {name} sent",
+  "@maShowingPictureSent": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "maPictureChangedNotTold": "Picture changed on this phone only. {name} is not told.",
+  "@maPictureChangedNotTold": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "maDeleteTitle": "Delete {name}?",
+  "@maDeleteTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "maDeleteContactBody": "The conversation and its messages are removed from this phone and cannot be recovered. {name} is not told.",
+  "@maDeleteContactBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "maPreviewYou": "You: {message}",
+  "@maPreviewYou": {
+    "placeholders": {
+      "message": {
+        "type": "String"
+      }
+    }
+  },
+  "maPreviewFrom": "{name}: {message}",
+  "@maPreviewFrom": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "message": {
+        "type": "String"
+      }
+    }
+  },
+  "maYouPrefix": "You: ",
+  "maSenderPrefix": "{name}: ",
+  "@maSenderPrefix": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "maPictureCount": "{count, plural, =1{1 picture} other{{count} pictures}}",
+  "@maPictureCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "maFileCount": "{count, plural, =1{1 file} other{{count} files}}",
+  "@maFileCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "maQuotedText": "“{text}”",
+  "@maQuotedText": {
+    "placeholders": {
+      "text": {
+        "type": "String"
+      }
+    }
+  },
+  "maNothingFound": "Nothing found for “{query}”",
+  "@maNothingFound": {
+    "placeholders": {
+      "query": {
+        "type": "String"
+      }
+    }
+  },
+  "maOnlyMostRecent": "{count, plural, other{Only the {count} most recent messages are listed; add a word to narrow the search.}}",
+  "@maOnlyMostRecent": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "maRateMegabytes": "{rate} MB/s",
+  "@maRateMegabytes": {
+    "placeholders": {
+      "rate": {
+        "type": "String"
+      }
+    }
+  },
+  "maRateKilobytes": "{rate} kB/s",
+  "@maRateKilobytes": {
+    "placeholders": {
+      "rate": {
+        "type": "int"
+      }
+    }
+  },
+  "maRelayNotAnsweringBanner": "Your relay at {host} is not answering. Nothing is sent or received until it does; Kast keeps trying. Pause it to connect without it meanwhile.",
+  "@maRelayNotAnsweringBanner": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "maContactJoined": "{name} joined",
+  "@maContactJoined": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "maInviteTitle": "Invite {name}",
+  "@maInviteTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "maAskToScan": "Ask {name} to open Kast, tap the add-contact button and scan this code.",
+  "@maAskToScan": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "maWaitingToJoin": "Waiting for {name} to join…",
+  "@maWaitingToJoin": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "maOnlyShareWith": "Only share this with {name}: whoever uses it first joins the conversation.",
+  "@maOnlyShareWith": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "maCheckEveryMinutes": "{minutes, plural, other{Check every {minutes} minutes}}",
+  "@maCheckEveryMinutes": {
+    "placeholders": {
+      "minutes": {
+        "type": "int"
+      }
+    }
+  },
+  "maStayConnectedBody": "Messages will arrive and notify you at once while the app is closed. Staying connected uses a lot of data, hundreds of megabytes per hour, and more battery, so it is best kept for Wi-Fi.",
+  "maStayConnectedBodyMetered": "Messages will arrive and notify you at once while the app is closed. Staying connected uses a lot of data, hundreds of megabytes per hour, and more battery, so it is best kept for Wi-Fi.\n\nMetered networks are set to \"{policy}\", so this will also apply on mobile data and phone hotspots.",
+  "@maStayConnectedBodyMetered": {
+    "placeholders": {
+      "policy": {
+        "type": "String"
+      }
+    }
+  },
+  "maMeteredNow": "{policy} · this network is metered",
+  "@maMeteredNow": {
+    "placeholders": {
+      "policy": {
+        "type": "String"
+      }
+    }
+  },
+  "maRelayInUse": "In use: {host}",
+  "@maRelayInUse": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "maRelayPausedHost": "Paused: {host}",
+  "@maRelayPausedHost": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "maRelayNotAnsweringHost": "Not answering: {host}",
+  "@maRelayNotAnsweringHost": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "maRelayConnectingHost": "Connecting: {host}",
+  "@maRelayConnectingHost": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "maTorBody": "Your relay and your contacts’ relays then do not see this phone’s network address. Slower, and calls lag. A relay with an address ending in .onion is always reached this way.",
+  "maTorBodyNoRelay": "Your relay and your contacts’ relays then do not see this phone’s network address. Slower, and calls lag. A relay with an address ending in .onion is always reached this way. Without a personal relay, the Veilid network still sees this phone’s address.",
+  "maTorStarting": "Tor is starting: {progress}%",
+  "@maTorStarting": {
+    "placeholders": {
+      "progress": {
+        "type": "int"
+      }
+    }
+  },
+  "maTorConnected": "Tor is connected.",
+  "maUsageToday": "Today: {amount}",
+  "@maUsageToday": {
+    "placeholders": {
+      "amount": {
+        "type": "String"
+      }
+    }
+  },
+  "maTooLong": "{count, plural, other{Message too long by about {count} characters}}",
+  "@maTooLong": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "maSendToName": "Send to {name}?",
+  "@maSendToName": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "maFileError": "{name}: {error}",
+  "@maFileError": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "maFileUnreadable": "{name}: could not be read",
+  "@maFileUnreadable": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "maMoreLeftOut": "{count, plural, other{{count} more left out: ten at a time at most}}",
+  "@maMoreLeftOut": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "maNotJoinedYet": "{name} has not joined yet",
+  "@maNotJoinedYet": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "maEmptyGroupChat": "Only the members of {name} can read what is written here.\nSay hello.",
+  "@maEmptyGroupChat": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "maEmptyChat": "Messages here are end-to-end encrypted.\nSay hello to {name}.",
+  "@maEmptyChat": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "maWaitingFor": "Waiting for {name}",
+  "@maWaitingFor": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "maToday": "Today",
+  "maYesterday": "Yesterday",
+  "maName": "Name",
+  "maMeteredConnectTitle": "Connect on a metered network?",
+  "maMeteredConnectBody": "This network is metered: mobile data, or Wi-Fi shared from a phone. While connected, Kast uses about 7 MB per minute.",
+  "maCancel": "Cancel",
+  "maConnect": "Connect",
+  "maChooseAnotherPicture": "Choose another picture",
+  "maRemovePicture": "Remove the picture",
+  "maPictureRemoved": "Picture removed",
+  "maPictureChanged": "Picture changed on this phone only",
+  "maRenameContact": "Rename contact",
+  "maOnlyYouSeeName": "Only you see this name.",
+  "maSave": "Save",
+  "maDeleteGroupBody": "The group and its messages are removed from this phone and cannot be recovered. If you are connected, the other members are told that you left.",
+  "maDelete": "Delete",
+  "maNoMessagesYet": "No messages yet",
+  "maSayHello": "Say hello",
+  "maInviteNotAccepted": "Invite not accepted yet",
+  "maDraftPrefix": "Draft: ",
+  "maUnarchive": "Unarchive",
+  "maArchive": "Archive",
+  "maRename": "Rename",
+  "maArchived": "Archived",
+  "maNoArchived": "No archived conversations",
+  "maArchivedComeBack": "A conversation comes back to the main list when a new message arrives in it.",
+  "maArchivedStay": "Conversations stay here when new messages arrive. Settings can change that.",
+  "maSendTo": "Send to…",
+  "maNobodyToSendTo": "There is nobody to send this to yet.",
+  "maGroup": "Group",
+  "maSearch": "Search",
+  "maClearSearch": "Clear the search",
+  "maConversations": "Conversations",
+  "maMessages": "Messages",
+  "maInviteSomeone": "Invite someone",
+  "maWhoInviting": "Who are you inviting? Only you see this name. Next you get a code for them to scan.",
+  "maCreateInvite": "Create invite",
+  "maCreatingConversation": "Creating a private conversation…",
+  "maJoiningConversation": "Joining the conversation…",
+  "maInviteScanned": "Invite scanned",
+  "maWhoseInvite": "Whose invite is this? Only you see this name.",
+  "maJoinConversation": "Join conversation",
+  "maConnectFirst": "Connect first to add a contact",
+  "maAddContactFirst": "Add a contact first; groups are made of contacts",
+  "maNewGroup": "New group",
+  "maNameGroupHint": "Name the group and choose who to invite. They join the next time they are connected.",
+  "maCreateGroup": "Create group",
+  "maCreatingGroup": "Creating the group…",
+  "maNewContact": "New contact",
+  "maShowCode": "Show a code for them to scan",
+  "maScanInvite": "Scan an invite",
+  "maUseCamera": "Use the camera on their code",
+  "maPasteInviteCode": "Paste an invite code",
+  "maIfSentAsText": "If they sent it to you as text",
+  "maSeveralContacts": "A conversation with several contacts",
+  "maSettings": "Settings",
+  "maConnectedRelayTor": "Connected via your relay · Tor",
+  "maConnectedRelay": "Connected via your relay",
+  "maConnectedRelayPaused": "Connected · relay paused",
+  "maConnected": "Connected",
+  "maRelayNotReachable": "Relay not reachable",
+  "maConnectingRelay": "Connecting to your relay…",
+  "maConnecting": "Connecting…",
+  "maOffline": "Offline",
+  "maPaused": "Paused",
+  "maCouldNotStart": "Could not start",
+  "maYouAreOffline": "You are offline. Messages will arrive when you reconnect.",
+  "maGoOnline": "Go online",
+  "maMeteredOff": "Kast is set not to use metered networks.",
+  "maNotConnectedMetered": "Not connected: this network is metered.",
+  "maPausedMetered": "Paused to save data on a metered network.",
+  "maPauseRelay": "Pause relay",
+  "maConnectedOnMetered": "Connected on a metered network.",
+  "maDisconnect": "Disconnect",
+  "maPause": "Pause",
+  "maStripMeteredOff": "Not connected · metered networks are off",
+  "maStripMetered": "Not connected · metered network",
+  "maStripRelayDown": "Not connected · your relay is not answering",
+  "maGroupName": "Group name",
+  "maNoConversationsYet": "No conversations yet",
+  "maEmptyListBody": "Kast sends messages straight between phones, with no server in between. Add a contact with the button at the top.",
+  "maInviteQrCode": "Invite QR code",
+  "maCopyInviteCode": "Copy invite code",
+  "maInviteCopiedCleared": "Invite code copied. The clipboard is cleared in a minute.",
+  "maInviteCopied": "Invite code copied",
+  "maClipboardEmpty": "The clipboard is empty",
+  "maPasteInvite": "Paste an invite",
+  "maPasteInviteHint": "Use the code your contact sent you. Only you see the name you give them.",
+  "maTheirName": "Their name",
+  "maInviteCode": "Invite code",
+  "maPasteFromClipboard": "Paste from clipboard",
+  "maCameraUnavailable": "The camera is not available. Allow camera access for Kast in the phone's settings, or paste the code instead.",
+  "maPointCamera": "Point the camera at the invite code",
+  "maPolicyUse": "Use like any network",
+  "maPolicyAsk": "Ask first",
+  "maPolicyManual": "Connect manually",
+  "maPolicyNever": "Never use",
+  "maOnMeteredNetworks": "On metered networks",
+  "maMeteredExplained": "Mobile data, or Wi-Fi shared from a phone.",
+  "maPolicyUseHint": "Connect and receive while closed exactly as on Wi-Fi.",
+  "maPolicyAskHint": "Pause, then ask in the app or with a notification before using the network.",
+  "maPolicyManualHint": "Stay disconnected until you tap Connect in the app. Nothing is received while Kast is closed.",
+  "maPolicyNeverHint": "Stay disconnected until you are back on an unmetered network.",
+  "maStayOnMeteredTitle": "Stay connected on metered networks?",
+  "maStayOnMeteredBody": "Kast is set to stay connected while closed. With this choice it will do so on mobile data and phone hotspots too, which uses hundreds of megabytes per hour.",
+  "maUseAnyway": "Use anyway",
+  "maStayConnected": "Stay connected",
+  "maOnlyWhenOpen": "Only when Kast is open",
+  "maCheckEveryHour": "Check every hour",
+  "maReceiveClosedTitle": "Receive while Kast is closed",
+  "maOnlyWhenOpenHint": "Messages wait until you open the app. Uses the least data.",
+  "maCheckOftenHint": "Connects briefly, fetches messages and notifies you.",
+  "maCheckHourHint": "The same, less often. Android may delay checks while the phone is idle.",
+  "maStayConnectedHint": "Messages arrive at once. Uses hundreds of megabytes per hour.",
+  "maStayConnectedQuestion": "Stay connected?",
+  "maYourProfile": "Your profile",
+  "maAddNameAndPicture": "Add a name and a picture for your contacts to see",
+  "maYourNameAndPicture": "Your name and picture, as your contacts see them",
+  "maConnection": "Connection",
+  "maRelayPaused": "Your relay is paused",
+  "maConnectedToRelay": "Connected to your relay",
+  "maRelayNotAnswering": "Your relay is not answering",
+  "maRelayPausedHint": "This phone joins the network itself for now, as if no relay were set, with the settings below. Switch on to use your relay again.",
+  "maRelayActiveHint": "Kast stays connected to your relay, also while closed and on metered networks: it takes little data. Switch off to set the relay aside and connect without it, for instance when it is down.",
+  "maOnline": "Online",
+  "maConnectedToNetwork": "Connected to the network",
+  "maOffNothing": "Off: nothing is sent or received",
+  "maOffMeteredNever": "Off: set not to use metered networks",
+  "maOffMeteredManual": "Off on this metered network: switch on to connect",
+  "maPausedMeteredSwitch": "Paused on a metered network: switch on to connect",
+  "maReceiveWhileClosed": "Receive while closed",
+  "maMeteredNetworks": "Metered networks",
+  "maPersonalRelay": "Personal relay",
+  "maNoRelay": "None: this phone joins the network itself",
+  "maReachThroughTor": "Reach relays through Tor",
+  "maHideWhenOnline": "Hide when I’m online",
+  "maHideWhenOnlineHint": "Contacts always see you as away. Messages then do not arrive instantly: they reach you a few seconds later, and the sender sees one tick, not two.",
+  "maDataUsage": "Data usage",
+  "maPrivacySecurity": "Privacy and security",
+  "maStoredUnencrypted": "Stored without encryption",
+  "maChangesNotSaved": "Changes are not being saved",
+  "maHideNotificationText": "Hide message text in notifications",
+  "maHideNotificationTextHint": "Notifications say who wrote, not what. Useful when the lock screen shows notifications.",
+  "maSuggestContacts": "Suggest contacts when sharing",
+  "maSuggestContactsHint": "When you share something from another app, Android offers the contacts you wrote with last. Their names and pictures are given to the phone’s system for that, and also appear when the Kast icon is pressed long.",
+  "maBlockScreenshots": "Block screenshots",
+  "maBlockScreenshotsHint": "Kast cannot be captured or recorded, and its preview in the list of recent apps is blank.",
+  "maPgpKey": "OpenPGP key",
+  "maNoPgpKey": "None. Needed only for extra encryption with OpenPGP.",
+  "maExtraEncryption": "Extra encryption",
+  "maExtraEncryptionHint": "A second layer with a shared secret, post-quantum keys or OpenPGP keys is set per contact, from the menu of a conversation.",
+  "maAppearance": "Appearance",
+  "maOpenLinks": "Open links with a tap",
+  "maOpenLinksHint": "A web address in a message is underlined and opens when tapped, after a question. When off, addresses are plain text, and a long press on the message offers to open them.",
+  "maUnarchiveOnMessage": "Unarchive on new message",
+  "maUnarchiveOnMessageHint": "An archived conversation returns to the main list when a message arrives in it. When off, it stays archived and you are still notified.",
+  "maBackup": "Backup",
+  "maBackupHint": "Save or restore conversations, contacts and settings",
+  "maAdvanced": "Advanced",
+  "maShowDelivery": "Show delivery details",
+  "maShowDeliveryHint": "Under each message, show how it travelled and how long it took.",
+  "maDebugLog": "Write a debug log",
+  "maDebugLogHint": "Copies the activity log to the phone’s system log, with the names of your contacts in it. For troubleshooting with a computer; leave off otherwise.",
+  "maActivityLog": "Activity log",
+  "maActivityLogHint": "What the app is doing on the network",
+  "maAbout": "About",
+  "maPrivateByDesign": "Private by design",
+  "maPrivateByDesignBody": "Messages are end-to-end encrypted and travel peer to peer over the Veilid network. There are no accounts and no servers. Your conversations are stored encrypted on this phone and are left out of backups.",
+  "maHowFilesTravel": "How pictures and files travel",
+  "maHowFilesTravelBody": "Pictures and files go over Veilid, up to 8 MB each. With a contact who uses a relay of yours or theirs, they go through it instead, much faster. See Personal relay above, and the contact’s details.",
+  "maNotReviewed": "Not yet independently reviewed",
+  "maNotReviewedBody": "Kast is new. Its encryption has not been audited by anyone outside the project, so do not rely on it yet where your safety depends on it. The project’s SECURITY document lists what it protects and where the protection stops.",
+  "maShareKast": "Share Kast",
+  "maShareKastHint": "Give this app to someone beside you, without the internet, and see how to check it",
+  "maCopyLog": "Copy the log",
+  "maLogCopied": "Log copied. Read it before you send it to anyone.",
+  "maNothingRecorded": "Nothing was recorded",
+  "maCameraNotOpened": "The camera could not be opened",
+  "maSend": "Send",
+  "maNothingToSend": "Nothing to send",
+  "maClose": "Close",
+  "maCamera": "Camera",
+  "maCameraHint": "Take a photo and send it",
+  "maPicture": "Picture",
+  "maPictureHint": "Scaled down, shown in the conversation",
+  "maFile": "File",
+  "maFileHint": "Any file up to 8 MB, sent as it is",
+  "maSendingVoice": "Sending voice message…",
+  "maSendingPicture": "Sending picture…",
+  "maSendingFile": "Sending file…",
+  "maCanWriteAfterScan": "You can write as soon as they scan your invite.",
+  "maShowInvite": "Show invite",
+  "maExtraEncryptionOn": "Extra encryption is on",
+  "maCall": "Call",
+  "maGroupDetails": "Group details",
+  "maContactDetails": "Contact details",
+  "maAttachTooltip": "Attach a picture or a file",
+  "maMessageHint": "Message",
+  "maNoLongerInGroup": "You are no longer in this group",
+  "maFinishExtra": "Finish setting up extra encryption",
+  "maWaitingNetwork": "Waiting for network",
+  "maRecordVoice": "Record a voice message",
+  "maDeleteGroupLastAdmin": "The group and its messages are removed from this phone and cannot be recovered. If you are connected, the other members are told that you left. You are its only admin: nobody will be able to add or remove members any more.",
+  "maMakeGroupAgain": "Make the group again",
+  "maStartAgain": "Start again with a new invite",
+  "maWaitingGroupKeys": "Waiting for the group’s keys"
+}

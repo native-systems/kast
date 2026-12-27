@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="channel_connection">Verbindung</string>
+    <string name="connected_title">Kast ist verbunden</string>
+    <string name="connected_text">Wartet auf Nachrichten</string>
+    <string name="call_with">Anruf mit %1$s</string>
+    <string name="call_a_contact">einem Kontakt</string>
+    <string name="call_return">Tippen, um zum Anruf zurückzukehren</string>
+    <string name="channel_metered">Kostenpflichtige Netzwerke</string>
+    <string name="metered_title">Kast ist in einem kostenpflichtigen Netzwerk pausiert</string>
+    <string name="metered_text">Dieses Netzwerk nutzen, um weiter Nachrichten zu empfangen?</string>
+    <string name="metered_use">Netzwerk nutzen</string>
+    <string name="metered_stay">Pausiert lassen</string>
+    <string name="call_needs_android_10">Für Anrufe ist Android 10 oder höher erforderlich</string>
+    <string name="call_no_constant_rate">Dieses Smartphone kann Anrufe nicht mit konstanter Bitrate codieren</string>
+    <string name="microphone_unavailable">Das Mikrofon ist nicht verfügbar</string>
+    <string name="microphone_denied">Kast darf das Mikrofon nicht verwenden</string>
+    <string name="call_cannot">Mit diesem Smartphone sind keine Anrufe möglich: %1$s</string>
+    <string name="voice_not_in_call">Während eines Anrufs nicht möglich</string>
+    <string name="voice_already">Aufnahme läuft bereits</string>
+    <string name="microphone_failed">Das Mikrofon konnte nicht verwendet werden</string>
+    <string name="file_too_large">Datei zu groß: maximal 8 MB</string>
+    <string name="file_unreadable">Die Datei konnte nicht gelesen werden</string>
+</resources>

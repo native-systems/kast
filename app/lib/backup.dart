@@ -20,6 +20,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'l10n.dart';
+
 const backupMagic = 'KASTBAK1';
 const backupSaltLength = 16;
 const backupPrefixLength = 16;
@@ -153,7 +155,7 @@ class BackupReader {
                 allowInvalid: true,
               ) !=
               backupMagic) {
-        throw const BackupException('This file is not a Kast backup');
+        throw BackupException(tr.enNotABackup);
       }
       return BackupReader._(
         input,
@@ -186,15 +188,15 @@ class BackupReader {
     if (_sawLast) return null;
     final lengthBytes = await _in.read(4);
     if (lengthBytes.length != 4) {
-      throw const BackupException('The backup is incomplete');
+      throw BackupException(tr.enBackupIncomplete);
     }
     final length = ByteData.sublistView(lengthBytes).getUint32(0);
     if (length > _maxSealed) {
-      throw const BackupException('The backup is damaged');
+      throw BackupException(tr.enBackupDamaged);
     }
     final sealed = await _in.read(length);
     if (sealed.length != length) {
-      throw const BackupException('The backup is incomplete');
+      throw BackupException(tr.enBackupIncomplete);
     }
     final nonce = backupNonce(_prefix, _frame);
     // A frame says itself whether it is the last: try what the file's length
@@ -209,9 +211,7 @@ class BackupReader {
         );
         if (last != atEnd) {
           throw BackupException(
-            last
-                ? 'The backup has something after its end'
-                : 'The backup is incomplete',
+            last ? tr.enBackupTrailing : tr.enBackupIncomplete,
           );
         }
         _frame++;
@@ -224,9 +224,7 @@ class BackupReader {
       }
     }
     throw BackupException(
-      _frame == 0
-          ? 'Wrong passphrase, or the backup is damaged'
-          : 'The backup is damaged',
+      _frame == 0 ? tr.enBackupWrongPassphrase : tr.enBackupDamaged,
     );
   }
 
@@ -238,7 +236,7 @@ class BackupReader {
       if (_at == _buffer.length) {
         final next = await _next();
         if (next == null) {
-          throw const BackupException('The backup is incomplete');
+          throw BackupException(tr.enBackupIncomplete);
         }
         _buffer = next;
         _at = 0;
@@ -255,13 +253,13 @@ class BackupReader {
   Future<Map<String, dynamic>> manifest() async {
     final length = ByteData.sublistView(await _take(4)).getUint32(0);
     if (length > 256 << 20) {
-      throw const BackupException('The backup is damaged');
+      throw BackupException(tr.enBackupDamaged);
     }
     try {
       return jsonDecode(utf8.decode(await _take(length)))
           as Map<String, dynamic>;
     } on FormatException {
-      throw const BackupException('The backup is damaged');
+      throw BackupException(tr.enBackupDamaged);
     }
   }
 
@@ -285,7 +283,7 @@ class BackupReader {
   Future<void> finish() async {
     try {
       if (_at != _buffer.length || await _next() != null || !_sawLast) {
-        throw const BackupException('The backup has something after its end');
+        throw BackupException(tr.enBackupTrailing);
       }
     } finally {
       await close();

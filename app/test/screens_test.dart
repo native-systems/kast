@@ -10,6 +10,7 @@ import 'package:kast_app/backup_page.dart';
 import 'package:kast_app/chat_engine.dart';
 import 'package:kast_app/extra_layer.dart';
 import 'package:kast_app/extra_pages.dart';
+import 'package:kast_app/l10n.dart';
 import 'package:kast_app/main.dart';
 import 'package:kast_app/relay.dart' show sha256Hex;
 import 'package:kast_app/relay_page.dart';
@@ -1384,5 +1385,27 @@ void main() {
     expect(find.text('Get started'), findsNothing);
     expect(find.text('Maya'), findsOneWidget);
     await _close(tester);
+  });
+
+  testWidgets('the list and a chat draw in every language', (tester) async {
+    addTearDown(() => useLanguage('en'));
+    WelcomePage.everyStart = false;
+    for (final language in languages) {
+      final engine = _engine()
+        ..profileLoaded = true
+        ..welcomed = true;
+      useLanguage(language);
+      engine.language.value = language;
+      await _show(tester, engine);
+      // An old message's date and a tooltip come from Flutter's own texts
+      expect(tester.takeException(), isNull, reason: language);
+      expect(find.text('Maya'), findsOneWidget, reason: language);
+      await tester.tap(find.text('Maya'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(tester.takeException(), isNull, reason: language);
+      expect(find.text('Hello there'), findsWidgets, reason: language);
+      await _close(tester);
+    }
   });
 }

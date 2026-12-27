@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="channel_connection">कनेक्शन</string>
+    <string name="connected_title">Kast कनेक्ट है</string>
+    <string name="connected_text">मैसेज का इंतज़ार किया जा रहा है</string>
+    <string name="call_with">%1$s के साथ कॉल</string>
+    <string name="call_a_contact">किसी संपर्क</string>
+    <string name="call_return">कॉल पर वापस जाने के लिए टैप करें</string>
+    <string name="channel_metered">मीटर वाले नेटवर्क</string>
+    <string name="metered_title">मीटर वाले नेटवर्क पर Kast रुका हुआ है</string>
+    <string name="metered_text">मैसेज पाते रहने के लिए इस नेटवर्क का इस्तेमाल करें?</string>
+    <string name="metered_use">इस नेटवर्क का इस्तेमाल करें</string>
+    <string name="metered_stay">रुका रहने दें</string>
+    <string name="call_needs_android_10">कॉल के लिए Android 10 या उसके बाद का वर्शन चाहिए</string>
+    <string name="call_no_constant_rate">यह फ़ोन एक समान बिटरेट पर कॉल एन्कोड नहीं कर सकता</string>
+    <string name="microphone_unavailable">माइक्रोफ़ोन उपलब्ध नहीं है</string>
+    <string name="microphone_denied">Kast को माइक्रोफ़ोन इस्तेमाल करने की अनुमति नहीं है</string>
+    <string name="call_cannot">इस फ़ोन से कॉल नहीं किए जा सकते: %1$s</string>
+    <string name="voice_not_in_call">कॉल के दौरान उपलब्ध नहीं</string>
+    <string name="voice_already">रिकॉर्डिंग पहले से चालू है</string>
+    <string name="microphone_failed">माइक्रोफ़ोन इस्तेमाल नहीं किया जा सका</string>
+    <string name="file_too_large">फ़ाइल बहुत बड़ी है: ज़्यादा से ज़्यादा 8 MB</string>
+    <string name="file_unreadable">फ़ाइल पढ़ी नहीं जा सकी</string>
+</resources>

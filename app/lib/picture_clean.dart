@@ -9,6 +9,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'l10n.dart';
 import 'picture_scan.dart';
 
 const _native = MethodChannel('kast/native');
@@ -41,7 +42,7 @@ Future<String> cleanPicture(
     });
   } on Object catch (_) {}
   if (made == null) {
-    throw const FormatException('That picture could not be read');
+    throw FormatException(tr.pgPictureUnreadable);
   }
   // Not taken on trust: the new file is looked through as well
   List<String>? extras;
@@ -51,8 +52,9 @@ Future<String> cleanPicture(
   if (extras == null || extras.isNotEmpty) {
     _remove(made);
     throw FormatException(
-      'The picture was not sent: it could not be freed of what it holds '
-      'besides the picture${extras == null ? '' : ' (${extras.join(', ')})'}',
+      extras == null
+          ? tr.pgPictureNotFreed
+          : tr.pgPictureNotFreedOf(extras.join(', ')),
     );
   }
   return made;
@@ -71,7 +73,7 @@ Future<String> barePicture(
   try {
     bytes = await File(path).readAsBytes();
   } on Object {
-    throw const FormatException('That picture could not be read');
+    throw FormatException(tr.pgPictureUnreadable);
   }
   if (isGif(bytes)) return path;
   final extras = pictureExtras(bytes);

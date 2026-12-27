@@ -25,7 +25,7 @@ class KeepAliveService : Service() {
         MainActivity.engine(this)
         val channel = "kast_service"
         getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(channel, "Connection", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(channel, Texts.get(this, R.string.channel_connection), NotificationManager.IMPORTANCE_LOW)
         )
         val open = PendingIntent.getActivity(
             this, 0,
@@ -34,8 +34,8 @@ class KeepAliveService : Service() {
         )
         val notification = NotificationCompat.Builder(this, channel)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Kast is connected")
-            .setContentText("Listening for messages")
+            .setContentTitle(Texts.get(this, R.string.connected_title))
+            .setContentText(Texts.get(this, R.string.connected_text))
             .setContentIntent(open)
             .setOngoing(true)
             .build()
