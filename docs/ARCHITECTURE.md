@@ -64,23 +64,52 @@ read by someone who has its key, which members receive through their encrypted
 one-to-one conversations. Group messages travel through the DHT only, without
 the direct route.
 
-**Group key.** A record key is known to whoever stores or fetches the record
+**Group keys.** A record key is known to whoever stores or fetches the record
 for a member, a personal relay in particular, so it is not what keeps a group
-private. The creator makes a random 256-bit key and sends it with the
-invitation. Every message, and the private part of every header (member list,
-name, removed members, move proof), is sealed with XChaCha20-Poly1305 under it
-and stored as `{"gk":1,"n":nonce,"c":sealed}`. The associated data is
-`kast-group|m|<group id>|<tag of the head record>` for a message and
-`kast-group|h|…` for a header, so a sealed value cannot be replayed in another
-record or group. What stays outside the seal is what readers need before they
-have the key or to follow records: version, page links, acknowledgements,
-`first`, `left`. A group that has a key rejects unsealed values. A group made
-before keys existed is moved by its creator's app, once, to get one.
+private. Two kinds of key do that:
+
+- The *group key*, random, sent with the invitation. It seals the private
+  part of every header (member list, name, removed members, move proof,
+  current epoch) as `{"gk":1,"n":nonce,"c":sealed}`, with
+  `kast-group|h|<group id>|<tag of the head record>` as associated data.
+- The *message keys* (`app/lib/group_keys.dart`, `src/group_keys.rs`; both are
+  tested against the same digest). The creator makes a 32-byte secret per
+  *epoch* and sends it to each member over their conversation, as the control
+  message `{"t":"epoch","gid","e","s"}`. Each member derives one chain per
+  writer with HKDF-SHA256, under `kast-g2|chain|<group id>|<epoch>|<tag>`, and
+  deletes the secret. The chain then moves on as in the one-to-one ratchet.
+
+An epoch is the time in milliseconds, or one more than the highest known. The
+private part of the creator's header holds `ep`: the epoch `e` and the tags `w`
+of the writers it was made for. A secret is turned into chains only once that
+header names its epoch or a later one, so that all members do it for the same
+writers, and a member writes only in an epoch that was named.
+
+A message is stored as `{"gk":2,"e","w","f","n","c"}`: epoch, the writer's tag
+in it, the number of the first message in that chain, nonce and ciphertext. The
+associated data is
+`kast-g2|msg|<group id>|<tag of the head record>|e|w|f|<number>`. The writer's
+tag must be one that member goes or went by. The profile is saved with the
+chain moved on before a message leaves the device.
+
+The creator keeps the secret for members who could not be told yet (`owed`)
+and tries again. A member whose keys are behind asks with
+`{"t":"want","gid"}`: the app at once after a restore, otherwise after two
+minutes; the Linux client after visiting the creator's conversation twice in
+vain. The creator's app answers with a new epoch, at most one a minute. A
+message of an epoch that has not arrived is left unread until it does, or for
+ten minutes if the creator's header does not name that epoch.
+
+What stays outside the seal is what readers need before they have the key or
+to follow records: version, page links, acknowledgements, `first`, `left`.
+Unsealed values are rejected. Groups made by earlier versions are kept as
+history only.
 
 **Leaving and removal.** Whoever was in a group holds the keys of its
 records. When the creator removes a member, or sees that one left, the group
-moves: the creator makes a new head record and a new group key, proves the move in the old one
-(`moved`, a hash of the new record's key), and sends both new keys to each
+moves: the creator makes a new head record, a new group key and a new epoch,
+proves the move in the old record
+(`moved`, a hash of the new record's key), and sends the new keys to each
 remaining member over their one-to-one conversation. Each member checks the
 proof, makes a new head record and sends its key back; the new header lists
 them with a short tag of the record each replaces (`w`). Message numbers carry
@@ -185,6 +214,7 @@ client holds comparable limits.
 | Numbers kept one by one ahead of a gap | 4096 |
 | Subkeys a side of a conversation / of a group record | 2 to 512 / 2 to 1024 |
 | Members in a group's list | 256 |
+| A group's epochs kept / secrets waiting for the creator's header | 64 / 64 |
 | Invitations waiting from one contact | 8 |
 | Text of a message | 32768 UTF-16 units |
 | Names / member names / file names | 60 / 40 / 100 characters, one line, without hidden or direction-changing characters |

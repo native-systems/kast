@@ -857,8 +857,10 @@ Widget _conversationTile(
   final text = Theme.of(context).textTheme;
   final last = c.lastShown;
   final preview = last == null
-      ? (c.isGroup
+      ? (c.isGroup && !c.outdated
             ? 'No messages yet'
+            : c.isGroup
+            ? 'Make the group again'
             : c.outdated
             ? 'Start again with a new invite'
             : c.peerJoined
@@ -4131,7 +4133,11 @@ class _ChatPageState extends State<ChatPage> {
                                     : !extraReady
                                     ? 'Finish setting up extra encryption'
                                     : conv.outdated
-                                    ? 'Start again with a new invite'
+                                    ? (conv.isGroup
+                                          ? 'Make the group again'
+                                          : 'Start again with a new invite')
+                                    : conv.isGroup && !conv.ready
+                                    ? 'Waiting for the group’s keys'
                                     : conv.peerJoined
                                     ? 'Waiting for network'
                                     : 'Waiting for ${conv.name}',
@@ -5076,28 +5082,21 @@ class _LatestButton extends StatelessWidget {
   }
 }
 
-/// What protects a message of [conv], as message details say it. For a
-/// group this goes by what the app does: in a group with a key, every
-/// message is sealed with that key, which the members alone hold; in one
-/// made before groups had keys, only the keys of its records stand between
-/// a message and whoever holds them, a personal relay among them.
+/// What protects a message of [conv], as message details say it.
 String messageProtection(Conversation conv) {
   final group = conv.group;
   if (group == null) {
     return 'End-to-end, with a key of its own: X25519 and ML-KEM-768 key '
         'agreement, XChaCha20-Poly1305, signed with Ed25519';
   }
-  if (group.key == null) {
-    return 'By the keys of the group’s records alone (XChaCha20-Poly1305), '
-        'which a personal relay holds too: this group has no key of its own '
-        'yet. Not signed per message.';
+  if (conv.outdated) {
+    return 'With the one key the group had in an earlier version, or by the '
+        'keys of its records alone. Not signed per message.';
   }
-  return 'Sealed with the group’s key, which only its members hold '
-      '(XChaCha20-Poly1305). Not signed per message: that it comes from '
-      'this member rests on their record, which only they can write.'
-      '${group.plainBefore ? ' The group had no key before it last moved: '
-                'what was sent before then, or by a member who had not '
-                'followed yet, had the keys of the records alone.' : ''}';
+  return 'With a key of its own (XChaCha20-Poly1305), from a secret that the '
+      'group’s creator sent its members one by one. Not signed per message: '
+      'that it comes from this member rests on their record, which only they '
+      'can write.';
 }
 
 /// Whose message it is, in words
@@ -5481,6 +5480,12 @@ class _PictureViewState extends State<_PictureView> {
   final group = conv.group;
   if (group != null) {
     if (group.closed) return ('You were removed from this group', false);
+    if (conv.outdated) {
+      return ('From an earlier version · make the group again', false);
+    }
+    if (!conv.ready) {
+      return ('Waiting for keys from the group’s creator', false);
+    }
     final waiting = group.invited.length;
     // Members still on their way to the group's new records count too
     final count =
@@ -6936,24 +6941,23 @@ class _DetailsPageState extends State<DetailsPage> {
         '$sent sent, ${conv.messages.length - sent} received',
       ),
       _section('Encryption'),
-      if (conv.group?.key != null)
+      if (!conv.outdated)
         _row(
           Icons.lock_outline,
-          'Sealed with the group’s key',
-          'Messages, pictures, files and the members’ names are sealed '
-              'with a key only the members hold; a relay cannot read them. '
-              'When someone leaves or is removed, the group moves to new '
-              'records and a new key. Messages are not signed one by one, '
-              'and extra encryption does not apply.',
+          'A new key for every message',
+          'Only the members can read messages, pictures, files and each '
+              'other’s names; a relay cannot. Whoever joins later cannot '
+              'read what was said before. When someone leaves or is '
+              'removed, the group moves to new records and new keys. '
+              'Messages are not signed one by one, and extra encryption '
+              'does not apply.',
         )
       else
         _row(
           Icons.lock_open_outlined,
-          'Protected by record keys only',
-          'This group was made before groups had a key of their own: '
-              'whoever holds its records’ keys, such as a personal relay, '
-              'can read it. It moves to new keys once its creator’s app '
-              'opens it.',
+          'From an earlier version',
+          'What was said is kept. Nothing more is sent or received here: '
+              'its creator has to make the group again.',
         ),
       _key('Your record in this group', _public(conv.record)),
       for (final m in group.members.values)

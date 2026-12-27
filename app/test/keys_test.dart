@@ -8,6 +8,8 @@ import 'dart:typed_data';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart' hide EnginePhase;
 import 'package:kast_app/chat_engine.dart';
+import 'package:kast_app/group_move.dart';
+import 'package:kast_app/group_keys.dart';
 import 'package:kast_app/ratchet_crypto.dart';
 import 'package:kast_app/wire.dart';
 import 'package:veilid/veilid.dart';
@@ -394,5 +396,268 @@ void main() {
     expect(heard(old), ['one']);
     expect(of(old).outdated, isTrue);
     expect(of(old).open || of(old).ready, isFalse);
+  });
+
+  group('in a group', () {
+    late ChatEngine cal;
+    late List<ChatEngine> all;
+
+    Conversation contact(ChatEngine e, String name) =>
+        e.conversations.firstWhere((c) => !c.isGroup && c.name == name);
+    Conversation trip(ChatEngine e) =>
+        e.conversations.firstWhere((c) => c.isGroup);
+    Future<void> tell(ChatEngine e, String text) => e.send(trip(e), text);
+    List<String> read(ChatEngine e) => [
+      for (final m in trip(e).messages)
+        if (!m.mine && !m.event) m.extra == 'unreadable' ? '?' : m.text,
+    ];
+    Future<void> round([int times = 6]) async {
+      for (var i = 0; i < times; i++) {
+        for (final e in all) {
+          await e.catchUp();
+        }
+      }
+    }
+
+    Future<void> join(ChatEngine e) async {
+      final from = contact(e, 'Ann');
+      expect(await e.joinGroup(from, from.invites.keys.single), isNull);
+    }
+
+    /// Ann has a group with Ben, and Cal is a contact of hers
+    setUp(() async {
+      cal = ChatEngine()
+        ..runOn(net, cs, Directory('${dir.path}/cal')..createSync());
+      all = [ann, ben, cal];
+      final code = await ann.createInvite('Cal');
+      await cal.acceptInvite('Ann', code);
+      await round(3);
+      await ann.createGroup('Trip', [contact(ann, 'Ben')]);
+      await round(2);
+      await join(ben);
+      expect(trip(ben).ready, isFalse);
+      await round();
+      expect(trip(ben).ready, isTrue);
+    });
+
+    Future<void> addCal() async {
+      await ann.inviteToGroup(trip(ann), contact(ann, 'Cal'));
+      await round(2);
+      await join(cal);
+      await round();
+      expect(trip(cal).ready, isTrue);
+    }
+
+    int newest(ChatEngine e) => trip(e).group!.keys.newest;
+    void expectSettled() {
+      expect({for (final e in all) newest(e)}, hasLength(1));
+      expect(trip(ann).group!.keys.owed, isEmpty);
+      for (final e in all) {
+        expect(trip(e).group!.keys.waiting, isFalse);
+      }
+    }
+
+    test('everyone reads everyone, and who joins later not what was '
+        'said before', () async {
+      await tell(ann, 'before');
+      await tell(ben, 'also before');
+      await round();
+      await addCal();
+      await tell(ann, 'one');
+      await tell(ben, 'two');
+      await tell(cal, 'three');
+      await round();
+      expect(read(ann), ['also before', 'two', 'three']);
+      expect(read(ben), ['before', 'one', 'three']);
+      expect(read(cal), unorderedEquals(['one', 'two']));
+      expectSettled();
+    });
+
+    test('a message written with keys from before a join is still read by '
+        'those who were there', () async {
+      await ann.inviteToGroup(trip(ann), contact(ann, 'Cal'));
+      await round(2);
+      await join(cal);
+      // Ann lets Cal in; Ben has not looked since
+      await ann.catchUp();
+      await ann.catchUp();
+      await tell(ben, 'not for Cal');
+      await round();
+      await tell(ben, 'for all');
+      await round();
+      expect(read(ann), ['not for Cal', 'for all']);
+      expect(read(cal), ['for all']);
+      expectSettled();
+    });
+
+    test('keys that were used are replaced once they are old', () async {
+      await round();
+      final first = trip(ann).group!.keys.newest;
+      ann.epochAge = -1000;
+      await round();
+      expect(trip(ann).group!.keys.newest, first, reason: 'nothing written');
+      await tell(ben, 'one');
+      await round();
+      final second = trip(ann).group!.keys.newest;
+      expect(second, greaterThan(first));
+      await round();
+      expect(trip(ann).group!.keys.newest, second, reason: 'not used since');
+      expect(trip(ben).group!.keys.newest, second);
+      await tell(ben, 'two');
+      ann.epochAge = 24 * 3600 * 1000;
+      await round();
+      expect(read(ann), ['one', 'two']);
+      expect(trip(ann).group!.keys.newest, second, reason: 'not old yet');
+      expect(trip(ann).group!.keys.owed, isEmpty);
+    });
+
+    test('messages whose keys come later wait for them', () async {
+      final keys = trip(ann).group!.keys;
+      final before = keys.newest;
+      keys.due = true;
+      ann.epochPauseOff = true;
+      await ann.catchUp();
+      expect(keys.newest, greaterThan(before));
+      await tell(ann, 'early');
+      // Ben sees the message, and not yet what came over the conversation
+      await ben.syncOnly(trip(ben));
+      expect(read(ben), isEmpty);
+      expect(trip(ben).group!.members.values.single.seenFloor, 0);
+      await round();
+      expect(read(ben), ['early']);
+    });
+
+    test('a recorded message does not open for whoever takes a phone '
+        'later', () async {
+      await tell(ann, 'secret');
+      final recorded = GroupMessage.decode(net.records[trip(ann).record]![1]!);
+      Future<String> steal(ChatEngine e) async => utf8.decode(
+        await GroupKeys.fromJson(
+          jsonDecode(jsonEncode(trip(e).group!.keys.toJson()))
+              as Map<String, dynamic>,
+        ).open(
+          VeilidRatchet(cs),
+          gid: trip(ann).id,
+          head: headTag(trip(ann).record),
+          seq: 1,
+          epoch: recorded.epoch,
+          writer: recorded.writer,
+          first: recorded.first,
+          nonce: recorded.nonce,
+          body: recorded.body,
+        ),
+      );
+      expect(await steal(ben), contains('secret'));
+      await expectLater(steal(ann), throwsA(anything));
+      await round();
+      expect(read(ben), ['secret']);
+      await expectLater(steal(ben), throwsA(anything));
+    });
+
+    test('whoever is removed reads nothing more, and the others go '
+        'on', () async {
+      await addCal();
+      await tell(ben, 'with Ben');
+      await round();
+      final had = GroupKeys.fromJson(
+        jsonDecode(jsonEncode(trip(ben).group!.keys.toJson()))
+            as Map<String, dynamic>,
+      );
+      final bens = trip(ann).group!.members.values
+          .firstWhere((m) => m.name == 'Ben');
+      await ann.removeMember(trip(ann), bens.head);
+      await round(10);
+      await tell(ann, 'without Ben');
+      await tell(cal, 'same here');
+      await round();
+      expect(read(cal), ['with Ben', 'without Ben']);
+      expect(read(ann), ['with Ben', 'same here']);
+      expect(read(ben), isEmpty);
+      expect(had.standing(newest(ann)), EpochStanding.ahead);
+      expect(newest(cal), newest(ann));
+      // Someone new among those who moved
+      await tell(cal, 'once more');
+      await round();
+      expect(read(ann).last, 'once more');
+    });
+
+    test('a member who restores a backup is given new keys', () async {
+      await addCal();
+      await tell(ben, 'one');
+      await round();
+      await ben.startAgain(fromBackup: true);
+      expect(trip(ben).ready, isFalse);
+      expect(jsonEncode(trip(ben).toJson()), isNot(contains('"chains"')));
+      await tell(ann, 'while away');
+      ann.epochPauseOff = true;
+      await round(8);
+      expect(trip(ben).ready, isTrue);
+      await tell(ben, 'back');
+      await tell(cal, 'hello Ben');
+      await round();
+      expect(read(ann), ['one', 'back', 'hello Ben']);
+      expect(read(ben), ['?', 'hello Ben']);
+      expectSettled();
+    });
+
+    test('a creator who restores a backup makes new keys', () async {
+      await tell(ben, 'one');
+      await round();
+      await ann.startAgain(fromBackup: true);
+      await tell(ben, 'while away');
+      await round(8);
+      await tell(ann, 'back');
+      await tell(ben, 'welcome');
+      await round();
+      expect(read(ben), ['back']);
+      expect(read(ann).first, 'one');
+      expect(read(ann).last, 'welcome');
+      expect(newest(ann), newest(ben));
+    });
+
+    test('keys are taken from the creator alone', () async {
+      await addCal();
+      final before = newest(ben);
+      // Ben and Cal become contacts, and Cal sends Ben a secret of his own
+      final code = await cal.createInvite('Ben');
+      await ben.acceptInvite('Cal', code);
+      await round(3);
+      await cal.sendControl(contact(cal, 'Ben'), {
+        't': 'epoch',
+        'gid': trip(cal).id,
+        'e': before + 1000,
+        's': base64.encode(List.filled(32, 7)),
+      });
+      await round();
+      expect(newest(ben), before);
+      expect(trip(ben).group!.keys.waiting, isFalse);
+    });
+
+    test('it goes on after every phone was started again', () async {
+      await addCal();
+      await tell(ann, 'one');
+      for (final e in all) {
+        await e.startAgain(fromBackup: false);
+      }
+      await round();
+      await tell(cal, 'two');
+      await tell(ann, 'three');
+      await round();
+      expect(read(ben), unorderedEquals(['one', 'two', 'three']));
+      expectSettled();
+    });
+
+    test('a message moved to another place or changed is not read', () async {
+      await tell(ann, 'one');
+      final record = net.records[trip(ann).record]!;
+      record[2] = record[1]!;
+      final j = jsonDecode(utf8.decode(record[1]!)) as Map<String, dynamic>;
+      record[1] = utf8.encode(jsonEncode({...j, 'f': 2}));
+      await round();
+      expect(read(ben), isEmpty);
+      record[1] = utf8.encode(jsonEncode(j));
+      await round();
+      expect(read(ben), ['one']);
+    });
   });
 }

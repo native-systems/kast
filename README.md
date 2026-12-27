@@ -192,9 +192,10 @@ client in `src/` (Rust) and the relay in `relay/` (Rust).
 ## Limits
 
 - **Not audited.** See above, and [SECURITY.md](SECURITY.md#known-gaps).
-- **No forward secrecy in groups.** One-to-one messages each have a key of
-  their own, deleted once read. A group has one key until its members change:
-  whoever obtains it can read the group's traffic that they recorded.
+- **Groups recover slowly from a key theft.** Every message has a key of its
+  own, deleted once read, in conversations and in groups. But someone who
+  copied a group member's keys can follow the group until its creator's device
+  hands out new ones: about once a day, and only while it is online.
 - **Heavy data use while connected**, about 7 MB a minute on screen. Staying
   connected in the background is realistic on Wi-Fi only.
 - **No push notifications.** In the default mode nothing is received, and
@@ -207,8 +208,8 @@ client in `src/` (Rust) and the relay in `relay/` (Rust).
 - **Invite codes are bearer secrets until used.** Whoever uses one first
   takes the invitee's place; the real invitee is then told the invite was
   used. Compare safety codes to rule it out. A used code opens nothing.
-- **Conversations made with 1.0.0-beta.1 or beta.2 have to be started again**
-  once you build from this source, on both sides: see the
+- **Conversations and groups made with 1.0.0-beta.1 or beta.2 have to be
+  started again** once you build from this source, on all sides: see the
   [changelog](CHANGELOG.md).
 - **About 1,000 unread messages per contact are kept in the network.** Someone
   who stays away for more loses the oldest. How long the network keeps the
@@ -216,10 +217,9 @@ client in `src/` (Rust) and the relay in `relay/` (Rust).
 - **Groups are simple.** An invitation waits until you join or decline it.
   Only the creator adds and removes members, a group
   holds about 20 people, and delivery takes seconds because it goes through
-  the DHT. Group messages are sealed with one key shared by the members,
-  not signed one by one. When someone leaves or is removed the group moves
-  to new records and a new key, which needs the creator's device to be
-  online. See
+  the DHT. Group messages are not signed one by one. New members, removals and new
+  keys all need the creator's device to be online, and someone who joins
+  cannot read what was written before. See
   [SECURITY.md](SECURITY.md#groups).
 - **Pictures and files over Veilid are slow**, and stay in the network until
   it drops them. The app sends a picture as its pixels alone, without location

@@ -2,20 +2,23 @@
 
 ## Unreleased
 
-- **Conversations have to be started again, and both sides must update.**
+- **Conversations and groups have to be started again, and everyone in them
+  must update.**
   Those made with 1.0.0-beta.1 or beta.2 keep their history, but nothing is
-  sent or received in them. Send a new invite. Groups travel over these
-  conversations: members who have not started again are not told of changes.
-- One-to-one messages each have a key of their own, deleted once the message
-  is read (a Double Ratchet). Someone who recorded your messages and later
+  sent or received in them. Send a new invite, then make the group again.
+- Messages each have a key of their own, deleted once the message is read,
+  in conversations (a Double Ratchet) and in groups. Someone who recorded your messages and later
   takes your phone cannot open those it had read, apart from the history the
-  phone shows. See SECURITY.md, "Keys that change". Groups do not have this.
+  phone shows. See SECURITY.md, "Keys that change" and "Groups".
+- Groups get new keys when someone joins, leaves or is removed, and about once
+  a day while the creator's device is running. Someone who joins cannot read
+  earlier messages, and can write once the creator's device has let them in.
 - ML-KEM-768 is part of the key agreement of every conversation, so messages
   recorded today should stay closed to a future quantum computer without
   extra encryption.
 - A backup holds no message keys. After a restore, the two sides agree on new
   ones by themselves.
-- Linux client: `kast renew <contact>`, for a profile put back from a copy.
+- Linux client: `kast renew <contact or group>`, for a profile put back from a copy.
 - Invites of earlier versions are refused, with a message that says why.
 
 ## 1.0.0-beta.2

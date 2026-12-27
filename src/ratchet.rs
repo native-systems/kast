@@ -40,10 +40,10 @@ pub type Key = [u8; 32];
 pub const RATCHET_DOMAIN: &str = "kast-r1";
 /// How far one message can be ahead of the last one in its chain: far more
 /// than anyone leaves unread, and still a moment's work
-const MAX_CHAIN_STEPS: u64 = 100_000;
+pub(crate) const MAX_CHAIN_STEPS: u64 = 100_000;
 /// Keys kept for messages that were passed over and may still come. A writer
 /// keeps about a thousand unread messages.
-const MAX_KEPT_KEYS: usize = 2000;
+pub(crate) const MAX_KEPT_KEYS: usize = 2000;
 
 fn hmac(key: &[u8], parts: &[&[u8]]) -> Key {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
@@ -54,7 +54,7 @@ fn hmac(key: &[u8], parts: &[&[u8]]) -> Key {
 }
 
 /// HKDF-SHA256 (RFC 5869), of 64 bytes in two halves
-fn hkdf(salt: &[u8], secret: &[u8], info: &str) -> (Key, Key) {
+pub(crate) fn hkdf(salt: &[u8], secret: &[u8], info: &str) -> (Key, Key) {
     let prk = hmac(salt, &[secret]);
     let one = hmac(&prk, &[info.as_bytes(), &[1]]);
     let two = hmac(&prk, &[&one, info.as_bytes(), &[2]]);
@@ -68,12 +68,12 @@ fn step(root: &Key, agreed: &Key) -> (Key, Key) {
 
 /// One step of a chain: the key of the message it stands at, and the chain
 /// after it. Neither leads back to what was before.
-fn advance(chain: &Key) -> (Key, Key) {
+pub(crate) fn advance(chain: &Key) -> (Key, Key) {
     (hmac(chain, &[&[1]]), hmac(chain, &[&[2]]))
 }
 
 /// Keys and other bytes are kept and sent in base64.
-mod b64 {
+pub(crate) mod b64 {
     use serde::{Deserialize, Deserializer, Serializer};
 
     pub fn serialize<S: Serializer, B: AsRef<[u8]>>(bytes: &B, s: S) -> Result<S::Ok, S::Error> {
@@ -92,7 +92,7 @@ mod b64 {
 
 /// A key as it is kept in the profile
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
-struct Kept(#[serde(with = "b64")] Key);
+pub(crate) struct Kept(#[serde(with = "b64")] pub(crate) Key);
 
 /// One-time keys that the other side can start a session with: an X25519 key,
 /// and an ML-KEM-768 key in base64

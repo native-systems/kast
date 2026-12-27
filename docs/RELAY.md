@@ -30,8 +30,7 @@ work on the network:
 
 - It **cannot read** messages, pictures, files or calls, with one contact
   or in a group, nor a group's name or its members' names. Those are sealed
-  on the phone with keys the relay is never given. (A group made before
-  group keys existed is the exception, until it has moved to new keys.)
+  on the phone with keys the relay is never given.
 - It **sees** which conversations you have, when you write and receive and
   how much, your phone's network address, and each conversation's counters
   and routes.

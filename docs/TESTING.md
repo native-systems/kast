@@ -413,3 +413,23 @@ Not tested on the network: restoring a backup in the app, both sides starting
 a session at once, the change through a personal relay, and calls (the first
 two are covered by tests over a stand-in for the network); a real phone; any
 use longer than a few minutes; reading the keys out of a real profile.
+
+### Keys that change, in groups
+
+On the public Veilid network on 2026-12-28, with three Linux profiles (Ann, who
+made the groups, Ben and Cal) and a release build of the app for x86-64 on the
+emulator. Single runs.
+
+| Test | Result |
+|---|---|
+| A group of two Linux profiles: create, join, a message each way | Both arrived, about 2 s after sending |
+| A group of Ann and Ben, which Cal and then the app joined | Ben got the new keys each time without doing anything. All four read what was written after the last join; Cal and the app could not read what was written before they joined, as intended |
+| Ben removed | Cal and the app followed to the new keys, and the three wrote to each other. Ben's client said it had been removed and showed nothing written afterwards. Ben did receive a message the app had written before the removal |
+| Cal's client told of the move | It did not look for the new keys until `chat ann` was run. Changed so that it looks by itself; after a second removal it followed on opening the group |
+| Ann's and Cal's profiles put back from older copies, then `renew team` on each | New keys were made and sent. Afterwards Ann, Cal and the app each wrote a message that the other two read. Messages exchanged between the copy and the renewal were reported as unreadable |
+| Time for a Linux member to open a group with new keys | 13 to 35 s |
+
+Not tested on the network: the daily change of keys; restoring a backup in the
+app; a creator who stays away for long; a group through a personal relay; more
+than four members; a real phone. The first two are covered by tests over a
+stand-in for the network (the daily change with a shortened day).

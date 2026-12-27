@@ -16,12 +16,12 @@ anything that matters.
 | Question | Answer |
 | --- | --- |
 | Who can read a one-to-one message? | The two people in the conversation. |
-| Who can read a group message? | Whoever holds the group's key: its members. See [Groups](#groups). |
+| Who can read a group message? | The members of the group when it was written. See [Groups](#groups). |
 | Is there a server? | Not unless you add one. Messages are stored in Veilid's distributed hash table (DHT) and sent over Veilid routes. You can set up a [personal relay](#personal-relay), a server of yours that joins Veilid in your phone's place and carries pictures, files and calls; none is used otherwise. |
 | What can a personal relay read? | Not your messages, pictures, files or calls, with one contact or in a group. It sees who you talk to and when. See [Personal relay](#personal-relay). |
 | What does the network see? | Encrypted values, their sizes and the times they change. Not names, not text. See [What others can observe](#what-others-can-observe). |
 | Does it resist a future quantum computer? | One-to-one messages recorded today should stay confidential: ML-KEM-768 is part of how their keys are agreed. Signatures do not resist one. See [Keys that change](#keys-that-change). |
-| Is past traffic safe if a phone is seized later? | One-to-one: yes, for messages the phone had read, except what its history still shows. Groups: no. See [Keys that change](#keys-that-change). |
+| Is past traffic safe if a phone is seized later? | Yes, for messages the phone had read, except what its history still shows. This holds in groups too, with more exceptions. See [Keys that change](#keys-that-change) and [Groups](#groups). |
 
 ## What Kast defends against
 
@@ -167,7 +167,7 @@ inviter's offer when accepting.
   impersonate either side.
 - Someone who holds an identity's secret key can start a new session in its
   owner's name.
-- Groups have no ratchet: see [Groups](#groups).
+- Groups work differently, and recover more slowly: see [Groups](#groups).
 
 **New sessions.** A backup holds no session keys, since going back to old
 ones would undo all of this. After a restore the two sides agree on new keys
@@ -242,21 +242,36 @@ chose for themselves when it knows it, shows names that are unique in the
 group and never "You", and gives a member a contact's picture only where this
 phone recorded that they are that contact, not because the names match.
 
-**The group key.** The creator makes a random 256-bit key for the group and
-sends it to each member inside the invitation, which is an ordinary
-one-to-one message: signed, encrypted, and never readable by a relay. Every
-member seals what they write to the group with that key (XChaCha20-Poly1305,
-a random nonce per value):
+**A key for every message.** Members often have no conversation with each
+other, only with the creator, so the keys come from there. The creator makes a
+random 256-bit secret and sends it to each member in their one-to-one
+conversation, which has a ratchet of its own. The time one secret is in use is
+an *epoch*. From the secret each member works out one chain of keys per
+writer, and deletes the secret. A chain moves on through HMAC-SHA256 with
+every message and cannot be turned back, and each message is sealed with its
+own key (XChaCha20-Poly1305), with its pictures' and files' keys inside it.
 
-- each **message**, with its pictures' and files' keys inside it;
-- in the header, the **members and their names**, the **group's name**, the
-  list of **removed members** and the **proof of a move**.
+A new epoch begins when
+
+- the group is made, or someone joins;
+- a member is removed or has left;
+- the creator restored a backup, or a member who lost their keys asks;
+- the current one is more than a day old and was used, the next time the
+  creator's device has the group open.
+
+The creator's header names the current epoch and the writers it was made for,
+and a member writes only in the epoch named there.
+
+**The group key.** The invitation also carries a random 256-bit key that stays
+the same until the group next moves. It seals no messages, only the private
+part of each header: the **members and their names**, the **group's name**,
+the list of **removed members**, the **current epoch** and the **proof of a
+move**. Whoever obtains it can read those, and no message.
 
 Each sealed value is bound to the group, to the record it is written in and
-to its kind (`kast-group|m or h|<group id>|<tag of the record>` as
-associated data), so a message cannot be replayed in another member's
-record or passed off as a header. A group that has a key accepts nothing
-unsealed.
+to its kind, and a message also to its epoch, writer and number, so it cannot
+be replayed in another member's record or passed off as a header. Nothing
+unsealed is accepted.
 
 What stays readable to whoever holds a record's key, such as a personal
 relay: the message counter, the read confirmations (which name the other
@@ -265,23 +280,36 @@ member left.
 
 What this gives and does not give:
 
-- Holding a record's key is no longer enough to read a group or to write in
-  it. A personal relay holds those keys and not the group key.
+- **Forward secrecy.** A phone taken today does not hold the keys of messages
+  it has read. As in a conversation, the history it shows is not protected,
+  and the key of a message that has not arrived is kept until it does.
+- **Recovery is slow.** Someone who copied a member's keys once can follow
+  the group until the next epoch: about a day while the group is in use and
+  the creator's device is running, and without limit while it is not. Whoever
+  also copied that member's one-to-one keys must first be shut out of the
+  conversation with the creator, as described under
+  [Keys that change](#keys-that-change).
+- **Everything rests on the creator**, who makes every secret. If the creator
+  is away, messages still each have their own key, but nobody can be let in,
+  and no new epoch begins.
+- **Secrets wait on the creator's device.** Until a member has been sent the
+  secret of an epoch, the creator keeps it. Whoever takes that device in the
+  meantime can work out the keys of every message of that epoch.
+- Someone who joins cannot read what was written before.
+- Holding a record's key is not enough to read a group or to write in
+  it. A personal relay holds those keys and none of the others.
 - A member cannot write as another member, since the records have different
   owners. Messages carry no signature of their own, so this rests on the
-  record's owner key, as before.
-- There is no forward secrecy: the key lasts until the group next moves.
+  record's owner key: every member can work out every writer's keys, and one
+  who also obtained another's record keys could write as them.
 - The extra encryption layer does not apply to groups.
-- **A group made before group keys existed has none** and works as before,
-  readable by whoever holds its record keys, until it moves. The app moves
-  such a group by itself the first time its creator's phone opens it; the
-  Linux client does so only when its creator next removes someone. The move
-  needs every member to run a version that knows group keys.
+- **Groups made with earlier versions are closed.** Their history stays
+  readable on the phone, and nothing is sent or received in them.
 
 ### Removing a member, and leaving
 
-A removed member still holds the group key and the keys of every record the
-group used. So
+A removed member still holds the keys of the current epoch and of every record
+the group used. So
 when the creator removes someone, or sees that someone left, the group
 **moves to new records**:
 
@@ -289,9 +317,10 @@ when the creator removes someone, or sees that someone left, the group
    one, which only the creator can write: the list of removed members, and
    `moved`, the SHA-256 of `kast-move|<new record key>`. The hash shows that
    a move happened and lets it be checked, without revealing the new record.
-2. The creator makes a new group key and sends it, with the new record's
-   key, to each remaining member through their one-to-one conversation,
-   signed and encrypted like any message.
+2. The creator makes a new group key and a new epoch, and sends them, with
+   the new record's key, to each remaining member through their one-to-one
+   conversation, signed and encrypted like any message. The members stop
+   writing in the epochs before it.
 3. A member's app acts on it only if it came over the conversation with the
    creator, through which the invitation arrived, and the creator's old record
    carries the matching `moved` value. Word of a move from anyone else is
@@ -312,8 +341,8 @@ each member as they follow, which needs them to come online.
 What this does and does not give:
 
 - The removed member, even with a modified client, cannot read what is
-  written to the new records. They were never told the new records or the
-  new group key.
+  written to the new records. They were never told the new records, the
+  new group key or the secret of the new epoch.
 - They keep everything they received before, and can still read what a
   member who has not yet followed writes.
 - A member who leaves triggers the same move, but only once the creator's
@@ -322,8 +351,6 @@ What this does and does not give:
 - If the creator leaves, the group ends: nobody else can move it.
 - The removed member can see, from the old record, that they were removed
   and that the group moved.
-- This is a change of records, not a ratchet: there is still no forward
-  secrecy inside a group between two moves.
 
 ## Pictures
 
@@ -448,16 +475,16 @@ address at which your contacts reach you directly.
 | One-to-one messages, pictures, files | cannot read: sealed with a key agreed between the two identities |
 | Anything under the extra layer | cannot read |
 | Calls | cannot hear: sealed with a key sent in the conversation |
-| Group messages, group pictures and files, member names, the group's name | cannot read: sealed with the group key, which travels only inside one-to-one messages. A group made before group keys existed is readable until it moves |
-| Group headers | can read: message counters, read confirmations by record, the keys of extra pages, whether you left |
+| Group messages, group pictures and files, member names, the group's name | cannot read: sealed with keys that travel only inside one-to-one messages |
+| Group headers | can read: message counters, read confirmations by record, the keys of extra pages, whether you left. On each message: its epoch and its writer's tag |
 | Conversation headers | can read: message counters, read confirmations, routes, public identity keys, the keys of extra pages |
 | Who you talk to, when, how much | sees all of it, for every conversation, and your phone's address |
 | Forging a one-to-one message from you | cannot: it lacks your identity key |
 | Putting its own key in place of a contact's | cannot: the inviter's key is in the invite code, and the invitee's announcement needs the code's secret |
-| Posting in a group as you, or removing members | cannot: it lacks the group key, and the app accepts nothing unsealed |
+| Posting in a group as you, or removing members | cannot: it lacks the keys, and the app accepts nothing unsealed |
 | Withholding, delaying, dropping | can, in both directions, without either side being able to tell at once |
 | Damaging your records | can: it could overwrite a header or a message with rubbish; your contact's app would reject it, and the conversation would stall |
-| Changing the counts in your headers | cannot go unnoticed: a conversation's header is signed with your identity key, and a group header's counts are vouched for by its sealed part, which needs the group's key. A group that has no key, made before groups had them, is not covered |
+| Changing the counts in your headers | cannot go unnoticed: a conversation's header is signed with your identity key, and a group header's counts are vouched for by its sealed part, which needs the group's key |
 
 A relay run by someone else is therefore someone who can map your contacts,
 and see how large and how active your groups are. Kast's relay is built to be run by its user. The
@@ -633,7 +660,7 @@ leaves room for roughly 900 characters of text.
   that arrives outside the layer is ignored.
 - Some things travel outside the layer, under the base encryption only:
   requests to delete, relay offers and answers, group control messages
-  (invitations, replies, moves) and your profile.
+  (invitations, replies, moves, new secrets) and your profile.
 - The app asks before it replaces a key that is set, or switches the layer off
   or to another kind.
 - A message that cannot be opened is never shown as text.
@@ -730,6 +757,10 @@ pictures and files of conversations.
   fetched again only as far as the network still holds them. A group whose
   records were replaced after the backup (a member was removed, or you left)
   is closed, because the keys of its new records were never in the backup.
+  Other groups get new message keys: the creator's phone makes a new epoch
+  after a restore, and any other member's asks the creator for one, and can
+  write once the creator's device has answered. Group messages from before
+  that which had not been read stay unreadable.
 - **One phone at a time.** Nothing stops a backup from being restored on two
   phones. Both would then write as you into the same records and overwrite
   each other; contacts would see messages missing. A backup is also a way
@@ -780,13 +811,15 @@ roughly in order of weight.
 
 1. **No independent review** of the protocol, of this code, or of the pure
    Dart cryptographic libraries.
-2. **The ratchet is new and little tried.** It was written for Kast, after
+2. **The ratchet and the groups' keys are new and little tried.** The
+   ratchet was written for Kast, after
    Signal's design but not with Signal's library, and the way a session
    starts is Kast's own. See [Keys that change](#keys-that-change) for what
    it leaves out, and [docs/TESTING.md](docs/TESTING.md#keys-that-change).
-3. **Groups are weaker** than one-to-one conversations: one key shared by
-   all members, no signature per message, no forward secrecy between two
-   moves.
+3. **Groups are weaker** than one-to-one conversations: no signature per
+   message, keys that recover from a theft only when a new epoch begins, and
+   a creator whose device must be online for that. The way groups change
+   keys is Kast's own design, not a published one.
 4. **There is no official signed release.** A release build without a signing
    key stops; it is signed with Android's debug key only when
    `KAST_DEBUG_SIGNED=1` asks for that, and anyone who has that key can make an
@@ -812,9 +845,9 @@ roughly in order of weight.
 10. **The relay speaks plain HTTP** unless it is put behind a proxy
     that adds HTTPS, and the app does not refuse an `http://` address. A
     relay can withhold, replay or drop what it carries.
-11. **Group keys are new and little tried**: see
-    [docs/TESTING.md](docs/TESTING.md#group-keys). A group made before
-    them stays readable to a personal relay until it has moved.
+11. **Large groups are untried.** The changing keys were used on the real
+    network with four members at most, for minutes: see
+    [docs/TESTING.md](docs/TESTING.md#keys-that-change-in-groups).
 12. **The personal relay has been tried only briefly**: see
     [docs/TESTING.md](docs/TESTING.md#personal-relay). The relay's HTTPS
     side was never exercised, and neither was a relay under load or one
@@ -834,10 +867,11 @@ numbering and nonces, which requests a relay passes on and to where, the binding
 second layer to its message, ML-KEM round trips, the agreement of both
 clients on an ML-KEM key's fingerprint, and OpenPGP sealing, signing and
 rejection of a wrong signer or recipient (`cargo test`, and `flutter test` in
-`app/`). The ratchet is tested in both languages against one digest, and two
+`app/`). The ratchet and the groups' keys are each tested in both languages
+against one digest, and two or three
 app engines talk over a stand-in for the network, through lost keys,
-restored backups and an interruption. There are 338 tests of the app, among them tests that give
-`wire.dart` hostile input, 61 of the Linux client and 58 of the relay, which
+restored backups and an interruption. There are 356 tests of the app, among them tests that give
+`wire.dart` hostile input, 70 of the Linux client and 58 of the relay, which
 include a suite that attacks its HTTP server running in the test process.
 
 After the security changes of December 2026 the Linux client held a

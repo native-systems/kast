@@ -91,7 +91,7 @@ Uint8List hkdf(List<int> salt, List<int> secret, String info, int length) {
 
 /// One step of a chain: the key of the message it stands at, and the chain
 /// after it. Neither leads back to what was before.
-(Uint8List key, Uint8List next) _advance(Uint8List chain) =>
+(Uint8List key, Uint8List next) advanceChain(Uint8List chain) =>
     (_hmac(chain, const [1]), _hmac(chain, const [2]));
 
 /// One-time keys that the other side can start a session with
@@ -453,9 +453,9 @@ class Session {
     }
     var chain = _send;
     for (; at < seq; at++) {
-      chain = _advance(chain).$2;
+      chain = advanceChain(chain).$2;
     }
-    final (key, next) = _advance(chain);
+    final (key, next) = advanceChain(chain);
     final place = SealedMessage(
       epoch: epoch,
       key: _ownPublic,
@@ -512,7 +512,7 @@ class Session {
         throw RatchetError('#$seq is too far ahead');
       }
       for (; at < to; at++) {
-        final (key, next) = _advance(chain);
+        final (key, next) = advanceChain(chain);
         if (to - at <= maxKeptKeys) kept['$under|$at'] = key;
         chain = next;
       }
@@ -552,7 +552,7 @@ class Session {
         sent: (null, null),
       );
     }
-    final (key, next) = _advance(chain);
+    final (key, next) = advanceChain(chain);
     final plain = await crypto.open(key, message.nonce, message.body, ad);
     while (kept.length > maxKeptKeys) {
       kept.remove(kept.keys.first);

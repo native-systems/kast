@@ -689,8 +689,40 @@ String peerIdentityOf(Map<String, dynamic> header) {
   return id;
 }
 
-/// Something sealed with a group's key: a message, or the private part of
-/// a header
+/// A group message as stored: encrypted with a key of its own. Which one is
+/// said by the epoch, the tag of the writer's chain and where that began.
+class GroupMessage {
+  GroupMessage._(this.epoch, this.writer, this.first, this.nonce, this.body);
+
+  factory GroupMessage.decode(List<int> data) {
+    final j = decodeObject(data);
+    if (j['gk'] != 2) {
+      throw const WireError('it is not sealed with the keys of the group');
+    }
+    return GroupMessage._(
+      _int(j, 'e', min: 1, max: maxHeaderCount),
+      _tagOf(j['w']),
+      _int(j, 'f', min: 1, max: maxSeq),
+      _bytes(j, 'n', length: 24),
+      _bytes(j, 'c'),
+    );
+  }
+
+  final int epoch;
+  final String writer;
+  final int first;
+  final Uint8List nonce;
+  final Uint8List body;
+}
+
+/// The most sealing adds to a group message in base64
+const groupEnvelopeBytes = 140;
+
+String _tagOf(Object? value) => value is String && _tag.hasMatch(value)
+    ? value
+    : throw const WireError('it names no writer');
+
+/// The private part of a group header, sealed with the group's key
 class Sealed {
   Sealed(this.nonce, this.body);
 
@@ -726,6 +758,8 @@ class GroupPrivate {
     this.name,
     this.count,
     this.digest,
+    this.epoch = 0,
+    this.writers = const {},
   });
 
   /// [ours] says whether a record is one of ours other than our own head in
@@ -789,7 +823,20 @@ class GroupPrivate {
     if ((digest == null) != (count == null)) {
       throw const WireError('a vouched header has "hc" and "hd", both');
     }
+    var epoch = 0;
+    var writers = const <String>{};
+    if (j['ep'] != null) {
+      final ep = _object(j['ep'], '"ep"');
+      epoch = _int(ep, 'e', min: 1, max: maxHeaderCount);
+      final tags = ep['w'];
+      if (tags is! List || tags.length > 2 * maxMembers) {
+        throw const WireError('"ep" does not list its writers');
+      }
+      writers = tags.map(_tagOf).toSet();
+    }
     return GroupPrivate(
+      epoch: epoch,
+      writers: writers,
       members: members,
       removed: removed,
       moved: moved,
@@ -806,6 +853,11 @@ class GroupPrivate {
   /// BLAKE3 of [groupHeaderText] over the header's open part: what only a
   /// member can seal says what the open part has to be
   final Uint8List? digest;
+
+  /// The creator only: the epoch of keys now in use, and the tags of the
+  /// writers it was made for; 0 and none if it is not said
+  final int epoch;
+  final Set<String> writers;
 
   final List<MemberEntry> members;
 
@@ -887,11 +939,6 @@ class GroupHeader extends Outbox {
   final Sealed? sealed;
 
   final Map<String, dynamic> _plain;
-
-  /// The members-only part of a group that has no key, where it is written
-  /// beside the rest
-  GroupPrivate plain({required bool Function(String) ours}) =>
-      GroupPrivate.parse(_plain, ours: ours);
 
   /// The text the sealed part's digest is over, for the header read from
   /// the record [head] and the count the sealed part gives
@@ -1531,6 +1578,14 @@ sealed class GroupCtl {
           admin: _recordKeyOf(j, 'admin'),
           key: _groupKey(j),
         );
+      case 'epoch':
+        return GroupEpochKeys(
+          gid,
+          epoch: _int(j, 'e', min: 1, max: maxHeaderCount),
+          secret: _bytes(j, 's', length: 32),
+        );
+      case 'want':
+        return GroupWant(gid);
       default:
         return GroupOther(gid);
     }
@@ -1580,6 +1635,19 @@ class GroupMove extends GroupCtl {
 }
 
 /// A group message of a kind this version does not know
+/// From the creator: the secret that the message keys of an epoch come from
+class GroupEpochKeys extends GroupCtl {
+  GroupEpochKeys(super.gid, {required this.epoch, required this.secret});
+
+  final int epoch;
+  final Uint8List secret;
+}
+
+/// To the creator: the sender has no keys, and asks for new ones
+class GroupWant extends GroupCtl {
+  GroupWant(super.gid);
+}
+
 class GroupOther extends GroupCtl {
   GroupOther(super.gid);
 }

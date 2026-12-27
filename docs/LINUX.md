@@ -22,6 +22,7 @@ Build it with `cargo build`, then:
 ./target/debug/kast -p alice send bob --file report.pdf   # any file up to 8 MiB, under its own name
 ./target/debug/kast -p alice unsend bob 12                # ask bob's client to remove your message #12
 ./target/debug/kast -p alice renew bob                    # agree on new keys, after putting alice's profile back from a copy
+./target/debug/kast -p alice renew team                   # the same for a group
 ./target/debug/kast -p alice profile bob --as Alice --picture me.jpg   # tell bob your name and picture
 ```
 
@@ -40,7 +41,11 @@ when the invited profile next runs `chat` with the inviter. No group is joined
 until you say so: `invitations` lists what waits, under names made of letters,
 digits, `-`, `_` and `.`, which `group-join` and `group-decline` take.
 Declining tells nobody. The creator learns of a join when it next runs `chat`
-with that contact.
+with that contact, and sends the group's new keys when that command ends. Until
+they arrive the new member cannot write in the group.
+
+Group keys travel in the conversation with the creator. When some are missing,
+`chat <group>` closes the group for a moment to look there, and says so.
 
 Commands that change a profile run one at a time (`profile.lock`): while
 `chat` is open, `send` and other such commands on the same profile are refused.
@@ -49,7 +54,10 @@ Each message has a key of its own, and the profile moves on with every one.
 A profile put back from an older copy is therefore behind: run `renew` for
 each contact before anything else. It carries on from the message number the
 network shows and agrees on new keys. Messages that had been read after the
-copy was made cannot be read again, and are reported as unreadable.
+copy was made cannot be read again, and are reported as unreadable. Do the
+same for each group, with `renew <group>`: the creator's client makes new
+keys, any other member's asks the creator for them. If the group moved to new
+records after the copy was made, it cannot be renewed.
 
 A relay's address must be `http://` or `https://` with a host and no user name,
 query or fragment. A relay a contact proposes waits for your `accept` or

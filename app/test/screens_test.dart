@@ -1164,8 +1164,8 @@ void main() {
     expect(inviteId(''), isNull);
   });
 
-  test('message details say what protects a message, group key or not', () {
-    Conversation group(GroupState state) => Conversation(
+  test('message details say what protects a message', () {
+    Conversation group() => Conversation(
       name: 'Trip',
       id: 'conv-trip',
       record: '$_a:$_b',
@@ -1173,35 +1173,14 @@ void main() {
       side: 0,
       identity: '',
       slots: 64,
-      group: state,
+      group: GroupState(title: 'Trip', admin: 'VLD0:$_c')..key = 'a2V5',
     );
-    // A group with a key: sealed with it, and not by the records' keys
-    final keyed = messageProtection(
-      group(GroupState(title: 'Trip', admin: 'VLD0:$_c')..key = 'a2V5'),
-    );
-    expect(keyed, contains('Sealed with the group’s key'));
-    expect(keyed, contains('only its members hold'));
-    expect(keyed, contains('Not signed per message'));
-    expect(keyed, isNot(contains('record keys')));
-    expect(keyed, isNot(contains('relay')));
-    expect(keyed, isNot(contains('before it last moved')));
-    // One that got its key at its last move says what came before
-    final moved = messageProtection(
-      group(
-        GroupState(title: 'Trip', admin: 'VLD0:$_c')
-          ..key = 'a2V5'
-          ..plainBefore = true,
-      ),
-    );
-    expect(moved, contains('Sealed with the group’s key'));
-    expect(moved, contains('before it last moved'));
-    // A group from before keys: the records' keys alone
-    final old = messageProtection(
-      group(GroupState(title: 'Trip', admin: 'VLD0:$_c')),
-    );
-    expect(old, contains('keys of the group’s records alone'));
-    expect(old, contains('relay'));
-    expect(old, isNot(contains('Sealed with the group’s key')));
+    final now = messageProtection(group());
+    expect(now, contains('With a key of its own'));
+    expect(now, contains('Not signed per message'));
+    final old = messageProtection(group()..outdated = true);
+    expect(old, contains('earlier version'));
+    expect(old, isNot(contains('a key of its own')));
     // And one contact
     expect(
       messageProtection(_contact('Maya', 'conv-maya')),
